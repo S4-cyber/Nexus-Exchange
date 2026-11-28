@@ -16,10 +16,10 @@ def _autocommit(db):
 
 def initialize(db):
     _autocommit(db)
-    db.execute("PRAGMA synchronous=FULL")
-    db.execute("""CREATE TABLE IF NOT EXISTS advisory_launch_v1 (
+    db.execute("PRAGMA main.synchronous=FULL")
+    db.execute("""CREATE TABLE IF NOT EXISTS main.advisory_launch_v1 (
         slot INTEGER PRIMARY KEY CHECK(slot=1), reservation_id TEXT NOT NULL)""")
-    pending(db)
+    validate_snapshot(db)
 
 
 def _read(db):
@@ -30,7 +30,7 @@ def _read(db):
         CASE WHEN typeof(reservation_id)='text'
              AND length(CAST(reservation_id AS BLOB))=64
              THEN CAST(reservation_id AS BLOB) END
-        FROM advisory_launch_v1 LIMIT 2""").fetchall()
+        FROM main.advisory_launch_v1 LIMIT 2""").fetchall()
     if not rows:
         return None
     if len(rows) != 1 or rows[0][0] != 1:
@@ -50,21 +50,41 @@ def pending(db):
 
 
 
-def validate_snapshot(db):
-    """Validate an optional offline marker without initializing or clearing it."""
-    schema = db.execute("SELECT type FROM sqlite_master WHERE name=?",
+def _schema_present(db):
+    # Inspect the durable database explicitly, never a TEMP shadow table.
+    schema = db.execute("SELECT type='table' FROM main.sqlite_master WHERE name=?",
                         ("advisory_launch_v1",)).fetchone()
     if schema is None:
         return False
-    if schema != ("table",) or db.execute("PRAGMA table_xinfo(advisory_launch_v1)").fetchall() != [
-        (0, "slot", "INTEGER", 0, None, 1, 0),
-        (1, "reservation_id", "TEXT", 1, None, 0, 0),
-    ]:
+    # Return only numeric metadata to preserve bounded token decoding even
+    # when the connection has a custom text_factory.
+    columns = db.execute("""SELECT COUNT(*), SUM(CASE
+        WHEN cid=0 AND name='slot' AND type='INTEGER' AND "notnull"=0
+             AND dflt_value IS NULL AND pk=1 AND hidden=0 THEN 1
+        WHEN cid=1 AND name='reservation_id' AND type='TEXT' AND "notnull"=1
+             AND dflt_value IS NULL AND pk=0 AND hidden=0 THEN 1
+        ELSE 0 END) FROM pragma_table_xinfo('advisory_launch_v1','main')""").fetchone()
+    if schema != (1,) or columns != (2, 2):
         raise ValueError("invalid advisory launch schema")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
-                  "AND tbl_name='advisory_launch_v1' LIMIT 1").fetchone():
-        raise ValueError("unexpected advisory launch trigger")
-    return pending(db)
+    # TEMP triggers can target a durable main table as well.
+    for catalog in ("main.sqlite_master", "temp.sqlite_master"):
+        if db.execute(f"SELECT 1 FROM {catalog} WHERE type='trigger' "
+                      "AND tbl_name='advisory_launch_v1' COLLATE NOCASE LIMIT 1").fetchone():
+            raise ValueError("unexpected advisory launch trigger")
+    return True
+
+
+def validate_snapshot(db):
+    """Validate an optional offline marker without initializing or clearing it."""
+    return _schema_present(db) and pending(db)
+
+
+def _require_mutable_schema(db):
+    try:
+        if not _schema_present(db):
+            raise ValueError("missing advisory launch schema")
+    except ValueError as exc:
+        raise PermissionError(str(exc)) from None
 
 
 @contextmanager
@@ -72,6 +92,7 @@ def _mutation(db):
     _autocommit(db)
     db.execute("BEGIN IMMEDIATE")
     try:
+        _require_mutable_schema(db)
         yield
         db.execute("COMMIT")
     except BaseException:
@@ -85,7 +106,7 @@ def arm(db, token):
     with _mutation(db):
         if pending(db):
             raise PermissionError("previous advisory cleanup unconfirmed")
-        result = db.execute("INSERT INTO advisory_launch_v1 VALUES (1,?)", (token,))
+        result = db.execute("INSERT INTO main.advisory_launch_v1 VALUES (1,?)", (token,))
         if result.rowcount != 1 or _read(db) != token:
             raise PermissionError("advisory launch marker not persisted")
 
@@ -97,6 +118,6 @@ def clear(db, token):
     with _mutation(db):
         if _read(db) != token:
             raise PermissionError("advisory launch reservation mismatch")
-        result = db.execute("DELETE FROM advisory_launch_v1 WHERE slot=1 AND reservation_id=?", (token,))
+        result = db.execute("DELETE FROM main.advisory_launch_v1 WHERE slot=1 AND reservation_id=?", (token,))
         if result.rowcount != 1 or pending(db):
             raise PermissionError("advisory launch marker changed")

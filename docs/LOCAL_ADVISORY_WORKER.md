@@ -208,3 +208,19 @@ and Windows packaging, runs 46174254729 and 46174254691.
 Four new private red tests followed by fourteen green selected tests
 (Python 3.13.5; exact relevant source blobs, real spawned fixture; not full
 repository regression). Full hosted verification of this increment pending.
+
+
+## Durable launch marker schema boundary (GRI-7)
+
+The launch interlock now explicitly addresses the main SQLite table, so a
+connection-local TEMP shadow table cannot masquerade as cleared quarantine.
+Initialization checks the existing schema; arm/clear validate table layout
+and reject triggers in main and temp catalogs within the same immediate
+transaction before any marker mutation. Numeric-only schema metadata preserves
+bounded corrupt-token decoding. The read-only pending predicate observes
+main-table token presence; it is not a schema clearance or process-death proof.
+This is a local defense for cooperating runtime ownership, not protection
+against a hostile administrator, arbitrary database tampering, or OS-level
+process-tree containment. The fixed synthetic worker and existing authority
+and recovery gates are unchanged. Four private red/green fixture methods
+passed after seven original failures; full hosted verification pending.
