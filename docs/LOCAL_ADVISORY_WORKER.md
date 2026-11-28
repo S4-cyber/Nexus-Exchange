@@ -171,3 +171,19 @@ https://github.com/S4-cyber/Nexus-Exchange/actions/runs/45740121846
 and https://github.com/S4-cyber/Nexus-Exchange/actions/runs/45740121869.
 New code and tests are one batch; local checkout DNS failed, new CI pending.
 No model inference, live action or release acceptance.
+
+
+## Final supervisor cleanup boundary (GRI-7)
+
+Successful fixture completion now requires the final process cleanup to
+return, a fresh literal-false halt check, and a monotonic elapsed duration
+within the existing parent deadline. Success metrics include cleanup time.
+On failure, cleanup still runs even when the deadline has elapsed; a cleanup
+fault retains its distinct classification and cannot be replaced by a later
+halt or timeout. This is not a guarantee that OS process cleanup itself has a
+hard real-time bound, nor evidence of process-tree containment or a real
+inference sandbox. No new model, permissions, dependencies or retry budget.
+
+Four isolated tests using a real owned spawned child and substituted advisory
+dependencies passed after three reproduced failures. Full local checkout DNS
+unavailable; hosted full regression is required for the new increment.

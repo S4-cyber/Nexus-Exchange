@@ -158,12 +158,19 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
         elapsed = monotonic_ns() - start
         if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
             raise ProcessDenied("WORKER_DEADLINE")
-        return dict(format="nexus-advisory-fixture-process-v1", worker_pid=pid,
-                    child_process_completed=True, worker_exit_code=0,
-                    parent_elapsed_ms=(elapsed+999999)//1000000, review=review,
-                    response=reply, **dict.fromkeys(_FLAGS, False))
     finally:
         _cleanup(process)
+    # Cleanup is part of successful completion, not a separate grace period.
+    # On a failure, the finally block still drains the child; an uncertain
+    # cleanup must retain its distinct fault classification.
+    _check_halt(halt_check)
+    elapsed = monotonic_ns() - start
+    if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
+        raise ProcessDenied("WORKER_DEADLINE")
+    return dict(format="nexus-advisory-fixture-process-v1", worker_pid=pid,
+                child_process_completed=True, worker_exit_code=0,
+                parent_elapsed_ms=(elapsed+999999)//1000000, review=review,
+                response=reply, **dict.fromkeys(_FLAGS, False))
 
 
 def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None):
