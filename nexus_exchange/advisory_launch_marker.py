@@ -69,7 +69,7 @@ def pending(db):
 
 def _schema_present(db):
     # Inspect the durable database explicitly, never a TEMP shadow table.
-    schema = db.execute("SELECT type='table' FROM main.sqlite_master WHERE name=?",
+    schema = db.execute("SELECT type='table' FROM main.sqlite_master WHERE name=? COLLATE NOCASE",
                         ("advisory_launch_v1",)).fetchone()
     if schema is None:
         return False
@@ -88,6 +88,16 @@ def _schema_present(db):
         if db.execute(f"SELECT 1 FROM {catalog} WHERE type='trigger' "
                       "AND tbl_name='advisory_launch_v1' COLLATE NOCASE LIMIT 1").fetchone():
             raise ValueError("unexpected advisory launch trigger")
+    # SQLite may apply foreign-key actions without a user-defined trigger.
+    # The marker is a private interlock, not a parent or child of other data.
+    # Inspect declarations even when foreign key enforcement is disabled.
+    if db.execute("""SELECT 1 FROM main.sqlite_master AS m
+        JOIN pragma_foreign_key_list(m.name, 'main') AS fk
+        WHERE m.type='table' AND (
+            m.name='advisory_launch_v1' COLLATE NOCASE OR
+            fk."table"='advisory_launch_v1' COLLATE NOCASE)
+        LIMIT 1""").fetchone():
+        raise ValueError("unexpected advisory launch foreign key")
     return True
 
 

@@ -241,3 +241,17 @@ process-tree containment or protection from a hostile database owner.
 No change to recovery clearance, three-attempt ceiling or commercial
 authority. Five private SQLite fixture methods passed after seven
 reproduced assertion/subtest failures; full hosted verification pending.
+
+
+## Relational isolation of the durable launch marker (GRI-7 / GRI-9)
+
+SQLite resolves identifiers case-insensitively; an offline snapshot containing
+a case-variant marker must not be interpreted as a legacy database without a
+marker. In addition to existing schema and trigger checks, reject main-schema
+foreign-key declarations into or out of the launch marker regardless of the
+connection's foreign-key enforcement setting. This avoids implicit cascading
+changes to unrelated data on reservation clearance. Unrelated foreign keys
+remain permitted; return only numeric schema metadata. Five focused owned
+SQLite tests passed after reproducing the defect. Hosted full regression is
+pending. This is not a hostile-database sandbox, process-tree containment,
+or permission to clear unresolved recovery state.
