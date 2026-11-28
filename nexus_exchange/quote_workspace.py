@@ -55,10 +55,12 @@ class QuoteReview:
     def __init__(self, workspace):
         self.workspace = workspace
         self._staged = []
+        self._stage_revision = 0
         self._last_result = None
 
     def clear(self):
         self._staged.clear()
+        self._stage_revision += 1
         self._last_result = None
 
     def _scoped_correspondence(self, draft_id, fields):
@@ -115,6 +117,7 @@ class QuoteReview:
                         declaration=declaration)
         self.workspace._permit()
         self._staged.append(deepcopy((entry, snapshot)))
+        self._stage_revision += 1
         self._last_result = None
 
     def summary(self):
@@ -250,6 +253,56 @@ class QuoteReview:
         if self._staged != staged or self.workspace.plan_id != plan:
             raise ValueError("staged declarations changed")
         return text
+
+    def launch_history_advisory(self, confirm):
+        """One explicit synthetic attempt for the exact staged RFQ and history.
+
+        Preparation does not reserve an attempt. The owner runtime freezes the
+        declarations and rechecks the pin before dispatch and after cleanup.
+        """
+        from .advisory_history_pin import validate_history_pin
+        self._last_result = None
+        self.workspace._permit()
+        if not callable(confirm):
+            raise ValueError("explicit confirmation callback required")
+        plan = _hash(self.workspace.plan_id)
+        revision = self._stage_revision
+        staged = deepcopy(self._staged)
+        comparison = self._compare(confirmed=True)
+
+        def unchanged():
+            self.workspace._permit()
+            if (self.workspace.plan_id != plan or self._stage_revision != revision
+                    or self._staged != staged):
+                raise ValueError("staged declarations changed; prepare again")
+
+        unchanged()
+        preview = self.workspace.action("advisory_history_prepare", plan,
+            history_entries=[deepcopy(entry) for entry, _ in staged])
+        unchanged()
+        if (type(preview) is not dict or set(preview) != {
+                "preview_id", "plan_id", "next_attempt", "snapshot_sha256",
+                "synthetic_only", "external_authority", "dispatch_enabled", "history_pin"}
+                or preview["plan_id"] != plan
+                or type(preview["preview_id"]) is not str
+                or re.fullmatch("[0-9a-f]{32}", preview["preview_id"]) is None
+                or type(preview["next_attempt"]) is not int
+                or not 1 <= preview["next_attempt"] <= 3
+                or preview["synthetic_only"] is not True
+                or preview["external_authority"] is not False
+                or preview["dispatch_enabled"] is not False):
+            raise ValueError("invalid history-bound synthetic advisory preview")
+        _hash(preview["snapshot_sha256"])
+        pin = validate_history_pin(preview["history_pin"])
+        if pin["plan_id"] != plan or pin["rfq_scope_sha256"] != comparison["scope_sha256"]:
+            raise ValueError("advisory preview outside staged RFQ scope")
+        preview_id = preview["preview_id"]
+        if confirm(deepcopy(preview)) is not True:
+            return None
+        unchanged()
+        # No post-dispatch idle check: the root owns polling while busy.
+        return self.workspace.action("advisory_history_start", plan,
+                                     preview_id=preview_id, confirmed=True)
 
     def retained_history(self):
         return self._persistent_history("list")
@@ -456,6 +509,30 @@ def mount_quote_review(parent, workspace, selected_draft, supplier_fields):
         except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError) as exc:
             error(exc)
 
+    def launch_history_advisory():
+        try:
+            epoch = review_epoch
+
+            def confirm(preview):
+                pin = preview["history_pin"]
+                message = ("Run one fixed synthetic advisory attempt ("
+                           + str(preview["next_attempt"]) + " of 3)? No model, supplier "
+                           "selection, external action or commercial authority.\n\n"
+                           "RFQ scope: " + pin["rfq_scope_sha256"]
+                           + "\nHistorical membership: " + pin["scope_history_sha256"]
+                           + "\nRecall: " + pin["recall_sha256"])
+                write("SYNTHETIC ADVISORY CONSENT — history not revalidated\n" + message)
+                accepted = messagebox.askyesno("Run history-bound synthetic advisory",
+                    message, parent=parent, default="no")
+                if review_epoch != epoch or not parent.winfo_exists():
+                    raise ValueError("staged review closed or cleared")
+                return accepted
+
+            return review.launch_history_advisory(confirm)
+        except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError, tk.TclError) as exc:
+            if parent.winfo_exists():
+                error(exc)
+
     def export_history():
         try:
             pin = review.history_pin()
@@ -568,6 +645,8 @@ def mount_quote_review(parent, workspace, selected_draft, supplier_fields):
         ttk.Button(buttons, text=label, command=callback).pack(side="left", padx=3)
     ttk.Button(parent, text="Inspect Council history for staged RFQ",
                command=council_context).pack(anchor="w", padx=5, pady=2)
+    ttk.Button(parent, text="Run synthetic advisory for staged RFQ",
+               command=launch_history_advisory).pack(anchor="w", padx=5, pady=2)
     ttk.Button(parent, text="Inspect historical review files",
                command=inspect_history).pack(anchor="w", padx=5, pady=2)
     search_controls = ttk.Frame(parent)

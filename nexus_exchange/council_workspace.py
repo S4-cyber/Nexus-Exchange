@@ -61,6 +61,13 @@ def validate_advisory_completion(report, ticket):
             or any(review.get(flag) is not False for flag in flags)
             or _digest(review)!=row.get("review_sha256")):
         raise ValueError("advisory completion does not match reservation")
+    if "history_pin" in ticket or "history_pin" in review:
+        from .advisory_history_pin import match_history_pins
+        # A history-bound result must match the root's reserved display pin;
+        # an unbound result must not silently acquire a historical pin.
+        match_history_pins(ticket.get("history_pin"), review.get("history_pin"))
+        if "history_pin" not in ticket or "history_pin" not in review or ticket["history_pin"] is None:
+            raise ValueError("advisory history pin missing")
     return report
 
 

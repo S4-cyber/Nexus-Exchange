@@ -450,6 +450,10 @@ def main(*, data_directory=None, gui_smoke=False):
         if council_blocked():
             raise PermissionError("Operator halted or desktop worker active")
         try:
+            if action=="advisory_history_prepare" and set(inputs)=={"history_entries"}:
+                return stop.prepare_advisory_process(plan_id,history_entries=inputs["history_entries"])
+            if action=="advisory_history_start" and set(inputs)=={"preview_id","confirmed"}:
+                return start_advisory(plan_id,**inputs)
             if action in ("quote_history_list", "quote_history_retain", "quote_history_forget",
                           "quote_history_council_recall"):
                 return stop.quote_history_action(action.removeprefix("quote_history_"),plan_id,**inputs)

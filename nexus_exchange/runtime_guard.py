@@ -353,7 +353,10 @@ class RuntimeGuard:
             self._advisory_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="advisory-fixture")
             self._advisory_job=self._advisory_executor.submit(
                 _supervise,reserved["request"],halt_check=self.is_set,timeout_ms=DEFAULT_PARENT_MS)
-            return dict(reserved["ticket"],external_authority=False)
+            display_ticket=dict(reserved["ticket"],external_authority=False)
+            if history_pin is not None:
+                display_ticket["history_pin"]=dict(history_pin)
+            return display_ticket
         except BaseException:
             self._advisory_fault(uncertain=armed)
             if self._advisory_executor is not None:

@@ -364,3 +364,93 @@ class QuoteWorkspaceTests(unittest.TestCase):
             self.workspace.action = substituted
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 self.review.council_history_context(confirmed=True)
+
+    def _history_advisory_route(self):
+        original = self.workspace.action
+
+        def route(action, plan, **inputs):
+            if action == "advisory_history_prepare":
+                return self.guard.prepare_advisory_process(plan, **inputs)
+            if action == "advisory_history_start":
+                return self.guard.start_prepared_advisory_process(plan, **inputs)
+            return original(action, plan, **inputs)
+
+        self.workspace.action = Mock(side_effect=route)
+        return self.workspace.action
+
+    def test_history_advisory_decline_and_changed_stage_never_reserve(self):
+        from nexus_exchange.advisory_attempts import DB_NAME
+        a, b = self.fixture.entry(1, 1000), self.fixture.entry(2, 800)
+        self.stage(a)
+        self.stage(b)
+        action = self._history_advisory_route()
+        for consent in (False, None, 1, "yes"):
+            self.assertIsNone(self.review.launch_history_advisory(lambda preview: consent))
+        def restage(preview):
+            self.review.clear()
+            self.stage(a)
+            self.stage(b)
+            return True
+        with self.assertRaisesRegex(ValueError, "staged declarations changed"):
+            self.review.launch_history_advisory(restage)
+        self.assertFalse(any(call.args[0] == "advisory_history_start" for call in action.call_args_list))
+        self.assertFalse((self.fixture.fixture.directory / DB_NAME).exists())
+        self.assertFalse(self.guard.advisory_process_pending())
+
+    def test_history_advisory_rejects_forged_preview_before_consent(self):
+        from copy import deepcopy
+        a, b = self.fixture.entry(1, 1000), self.fixture.entry(2, 800)
+        self.stage(a)
+        self.stage(b)
+        action = self._history_advisory_route()
+        original = action.side_effect
+        confirm = Mock(return_value=True)
+        for field, value in (("rfq_scope_sha256", "f"*64), ("external_authority", True)):
+            def substituted(operation, plan, **inputs):
+                result = original(operation, plan, **inputs)
+                if operation == "advisory_history_prepare":
+                    result = deepcopy(result)
+                    result["history_pin"][field] = value
+                return result
+            action.side_effect = substituted
+            with self.assertRaises(ValueError):
+                self.review.launch_history_advisory(confirm)
+        confirm.assert_not_called()
+        self.assertFalse(self.guard.advisory_process_pending())
+
+    def test_history_advisory_dispatch_and_root_completion_pin(self):
+        from copy import deepcopy
+        from nexus_exchange.council_workspace import validate_advisory_completion
+        from nexus_exchange.local_advisory import _digest
+        a, b = self.fixture.entry(1, 1000), self.fixture.entry(2, 800)
+        self.stage(a)
+        self.stage(b)
+        self._history_advisory_route()
+        consented = []
+
+        def confirm(preview):
+            consented.append(deepcopy(preview["history_pin"]))
+            preview["history_pin"]["scope_history_sha256"] = "f"*64
+            return True
+
+        try:
+            ticket = self.review.launch_history_advisory(confirm)
+            self.assertEqual(ticket["history_pin"], consented[0])
+            report = self.fixture._collect_advice()
+            self.assertIs(validate_advisory_completion(report, ticket), report)
+            self.assertEqual(report["review"]["history_pin"], consented[0])
+            for missing in (True, False):
+                changed = deepcopy(report)
+                if missing:
+                    changed["review"].pop("history_pin")
+                else:
+                    changed["review"]["history_pin"]["scope_history_sha256"] = "f"*64
+                changed["attempts"][-1]["review_sha256"] = _digest(changed["review"])
+                with self.assertRaises(ValueError):
+                    validate_advisory_completion(changed, ticket)
+            unbound = dict(ticket)
+            unbound.pop("history_pin")
+            with self.assertRaises(ValueError):
+                validate_advisory_completion(report, unbound)
+        finally:
+            self.fixture._drain_advice()
