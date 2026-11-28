@@ -146,4 +146,9 @@ def review_response(raw,request,snapshot,*,now,approved=None,halted=None,history
             raise ValueError("advisory request differs from exact Council projection")
     except (KeyError,TypeError,ValueError,OverflowError,RecursionError):
         raise ValueError("invalid or stale advisory request") from None
-    return _parse_advice(raw,expected)
+    review = _parse_advice(raw,expected)
+    # The fixed synthetic worker must return its entire canonical transcript.
+    # Recheck independently at owner review, not just in its supervisor.
+    from .advisory_fixture_transcript import verify_fixed_fixture_transcript
+    verify_fixed_fixture_transcript(raw,expected)
+    return review

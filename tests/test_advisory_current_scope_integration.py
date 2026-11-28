@@ -65,3 +65,34 @@ class CurrentScopeIntegrationTests(unittest.TestCase):
             review_current_response(raw,request,original,fresh,now=now,approved=True,halted=False)
         with self.assertRaises(PermissionError):
             review_current_response(raw,request,original,refresh(original),now=now,approved=True,halted=None)
+
+    def test_fixed_worker_transcript_rechecked_at_durable_completion(self):
+        from nexus_exchange.advisory_process import FIXTURE_MODEL_SHA256
+        from nexus_exchange.local_advisory import _json
+        original=snapshot(reference=True)
+        fresh=refresh(original)
+        now=NOW+timedelta(microseconds=100)
+        with tempfile.TemporaryDirectory() as root:
+            with AdvisoryAttemptStore(Path(root)/"local-advisory.sqlite3") as store:
+                reservation=store.reserve(original,FIXTURE_MODEL_SHA256,now=NOW,approved=True,halted=False)
+                request=reservation["request"]
+                advice=[dict(field=row["field"],reason=row["state"],
+                    reference_id=row["reference_ids"][0] if row["reference_ids"] else None)
+                    for row in request["fields"]]
+                def canonical(rows):
+                    return _json(dict(format="nexus-local-advice-response-v1",
+                        request_sha256=request["request_sha256"],model_sha256=request["model_sha256"],
+                        advice=rows)).encode("ascii")
+                def complete(raw):
+                    return store.complete_current(reservation["ticket"],request,original,fresh,raw,
+                        now=now,approved=True,halted=False,worker_drained=True)
+                for raw in (canonical([]), canonical(advice[:-1]), canonical(list(reversed(advice))),
+                            wire(request,advice)):
+                    with self.assertRaisesRegex(ValueError,"fixed synthetic advisory transcript mismatch"):
+                        complete(raw)
+                    self.assertEqual(store.status(original["plan_id"],halted=False)["state"],"RESERVED")
+                    self.assertFalse(store.db.in_transaction)
+                result=complete(canonical(advice))
+                self.assertEqual(result["state"],"REVIEWED")
+                self.assertEqual(result["review"]["advice"],advice)
+                self.assertFalse(result["review"]["external_authority"])

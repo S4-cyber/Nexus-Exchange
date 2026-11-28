@@ -7,7 +7,6 @@ import json
 import multiprocessing
 import os
 from datetime import datetime, timezone
-from hashlib import sha256
 from time import monotonic_ns
 
 from .local_advisory import (
@@ -15,7 +14,7 @@ from .local_advisory import (
     _permit, build_request, review_response,
 )
 
-FIXTURE_MODEL_SHA256 = sha256(b"nexus-owned-advisory-fixture-v1;not-model-weights").hexdigest()
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 MAX_PARENT_MS = 15000
 DEFAULT_PARENT_MS = 12000
 _FLAGS = ("network_enabled", "model_executed", "dispatch_enabled",
