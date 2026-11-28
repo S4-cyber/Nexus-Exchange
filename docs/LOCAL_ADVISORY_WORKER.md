@@ -255,3 +255,20 @@ remain permitted; return only numeric schema metadata. Five focused owned
 SQLite tests passed after reproducing the defect. Hosted full regression is
 pending. This is not a hostile-database sandbox, process-tree containment,
 or permission to clear unresolved recovery state.
+
+## Atomic initialization and abrupt-exit fixture (GRI-7 / GRI-9)
+
+Marker creation, durability checks and schema/row validation now share an
+immediate transaction. Rejected initialization rolls back any new schema
+objects rather than leaving a partial marker; existing invalid rows are
+preserved for recovery. The same transaction helper is used for arm/clear,
+with their existing permission checks unchanged. The synchronous setting is
+still established before the transaction.
+
+An owned subprocess fixture commits a reservation and exits abruptly
+without closing its connection. A new connection observes the original
+reservation and rejects replacement in both DELETE and WAL modes. Four
+focused local methods passed after reproducing the two initialization
+defects; hosted full regression pending. This demonstrates persistence on
+process exit, not child containment, hardware power-loss resistance or
+authority to clear unresolved recovery state.

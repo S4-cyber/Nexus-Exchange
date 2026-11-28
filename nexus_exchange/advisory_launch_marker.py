@@ -33,10 +33,13 @@ def _require_durability(db):
 def initialize(db):
     _autocommit(db)
     db.execute("PRAGMA main.synchronous=FULL")
-    _require_durability(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS main.advisory_launch_v1 (
-        slot INTEGER PRIMARY KEY CHECK(slot=1), reservation_id TEXT NOT NULL)""")
-    validate_snapshot(db)
+    # Schema creation and verification must be atomic, including a rejected
+    # legacy schema with an existing foreign key into the absent marker.
+    with _immediate_transaction(db):
+        _require_durability(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS main.advisory_launch_v1 (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), reservation_id TEXT NOT NULL)""")
+        validate_snapshot(db)
 
 
 def _read(db):
@@ -115,18 +118,24 @@ def _require_mutable_schema(db):
 
 
 @contextmanager
-def _mutation(db):
+def _immediate_transaction(db):
     _autocommit(db)
     db.execute("BEGIN IMMEDIATE")
     try:
-        _require_durability(db)
-        _require_mutable_schema(db)
         yield
         db.execute("COMMIT")
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+
+
+@contextmanager
+def _mutation(db):
+    with _immediate_transaction(db):
+        _require_durability(db)
+        _require_mutable_schema(db)
+        yield
 
 
 def arm(db, token):
