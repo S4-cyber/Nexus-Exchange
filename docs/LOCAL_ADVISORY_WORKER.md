@@ -187,3 +187,24 @@ inference sandbox. No new model, permissions, dependencies or retry budget.
 Four isolated tests using a real owned spawned child and substituted advisory
 dependencies passed after three reproduced failures. Full local checkout DNS
 unavailable; hosted full regression is required for the new increment.
+
+
+## Single supervisor budget including pre-launch preparation (GRI-7)
+
+Canonical request validation and copy, spawn context and bounded IPC setup now
+consume the same supervisor budget as worker execution and cleanup. Check
+remaining time after request preparation before allocating IPC, and after
+setup and the fresh halt check before starting the process. If setup exceeds
+the deadline, close the unstarted process object and deny with
+WORKER_DEADLINE. A clock value preceding the recorded start likewise denies.
+The original final cleanup checks and failure precedence remain intact.
+This is cooperative deadline enforcement, not an OS-level hard deadline on
+potentially blocking system operations, and does not cover owner-side
+preparation before the supervisor is entered. No changes to authority,
+retry ceiling, recovery or actual inference.
+
+Prior exact head 6b84dfcedc16fba2fb2867f70120df84fd0a468a passed both Python jobs (1,217 tests, one skip each)
+and Windows packaging, runs 46174254729 and 46174254691.
+Four new private red tests followed by fourteen green selected tests
+(Python 3.13.5; exact relevant source blobs, real spawned fixture; not full
+repository regression). Full hosted verification of this increment pending.
