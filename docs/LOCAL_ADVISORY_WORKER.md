@@ -224,3 +224,20 @@ against a hostile administrator, arbitrary database tampering, or OS-level
 process-tree containment. The fixed synthetic worker and existing authority
 and recovery gates are unchanged. Four private red/green fixture methods
 passed after seven original failures; full hosted verification pending.
+
+
+## Launch marker durability settings (GRI-7)
+
+Disk-backed marker changes now require SQLite FULL or EXTRA synchronous
+settings and DELETE, TRUNCATE, PERSIST or WAL journaling. Initialization
+retains its existing FULL configuration and rejects volatile journaling
+before creating the marker. Arm/clear recheck the settings inside the
+existing immediate transaction and fail without mutating the reservation
+when settings are unsafe. Numeric metadata avoids decoding stored file
+paths. The pathless MEMORY fixture exception is not durable storage.
+Read-only snapshot inspection remains independent of write settings.
+This is a configuration guard, not a hardware power-loss test, OS
+process-tree containment or protection from a hostile database owner.
+No change to recovery clearance, three-attempt ceiling or commercial
+authority. Five private SQLite fixture methods passed after seven
+reproduced assertion/subtest failures; full hosted verification pending.
