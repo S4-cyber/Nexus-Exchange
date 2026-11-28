@@ -99,3 +99,86 @@ class QuoteRuntimeTests(unittest.TestCase):
             store.save(profile(hours_per_week=30), halted=False)
         with self.assertRaises(ValueError):
             self.action("quote_compare", entries=entries, confirmed=True)
+
+    def _history_fixture(self):
+        from nexus_exchange.quote_history import historical_receipt
+        from nexus_exchange.operator_drafts import _json
+        entries = [self.entry(1, 1000), self.entry(2, 800)]
+        result = self.action("quote_compare", entries=entries, confirmed=True)
+        receipt = historical_receipt(result, result)
+        document = (_json(receipt) + "\n").encode("ascii")
+        return entries, document, receipt["receipt_sha256"]
+
+    def _collect_advice(self):
+        from time import monotonic, sleep
+        deadline = monotonic() + 20
+        while monotonic() < deadline:
+            result = self.guard.poll_advisory_process()
+            if result is not None:
+                return result
+            sleep(0.01)
+        self.fail("synthetic advisory supervisor did not finish")
+
+    def _drain_advice(self):
+        if self.guard.advisory_process_pending():
+            self.guard.set()
+            self.guard.drain_advisory_process()
+
+    def test_history_bound_preview_rejects_membership_change_before_reservation(self):
+        from nexus_exchange.advisory_attempts import DB_NAME
+        entries, document, _ = self._history_fixture()
+        key = self.fixture.key
+        preview = self.guard.prepare_advisory_process(key, history_entries=entries)
+        self.assertFalse((self.fixture.directory / DB_NAME).exists())
+        self.guard.quote_history_action("retain", key, documents=[document], confirmed=True)
+        with self.assertRaisesRegex(ValueError, "historical scope or membership changed"):
+            self.guard.start_prepared_advisory_process(key, preview["preview_id"], confirmed=True)
+        self.assertFalse((self.fixture.directory / DB_NAME).exists())
+        self.assertFalse(self.guard.advisory_process_pending())
+        self.assertTrue(self.guard.is_set())
+
+    def test_history_bound_worker_uses_frozen_declarations_and_rechecks_after_cleanup(self):
+        from nexus_exchange.advisory_attempts import AdvisoryAttemptStore, DB_NAME
+        entries, document, _ = self._history_fixture()
+        key = self.fixture.key
+        self.guard.quote_history_action("retain", key, documents=[document], confirmed=True)
+        preview = self.guard.prepare_advisory_process(key, history_entries=entries)
+        expected = dict(preview["history_pin"])
+        entries.clear()
+        preview["history_pin"]["scope_history_sha256"] = "a"*64
+        self.guard.start_prepared_advisory_process(key, preview["preview_id"], confirmed=True)
+        try:
+            result = self._collect_advice()
+            self.assertEqual(result["state"], "REVIEWED")
+            self.assertEqual(result["review"]["history_pin"], expected)
+            self.assertFalse(result["review"]["external_authority"])
+            self.assertFalse(self.guard.status()["advisory_cleanup_unconfirmed"])
+            with AdvisoryAttemptStore(self.fixture.directory / DB_NAME, existing_only=True) as store:
+                self.assertEqual(store.status(key, halted=False)["attempts_used"], 1)
+        finally:
+            self._drain_advice()
+
+    def test_history_bound_worker_withholds_result_on_post_launch_membership_drift(self):
+        from nexus_exchange.advisory_attempts import AdvisoryAttemptStore, DB_NAME
+        from nexus_exchange.quote_history_store import local_history_action
+        entries, document, receipt_id = self._history_fixture()
+        key = self.fixture.key
+        self.guard.quote_history_action("retain", key, documents=[document], confirmed=True)
+        preview = self.guard.prepare_advisory_process(key, history_entries=entries)
+        self.guard.start_prepared_advisory_process(key, preview["preview_id"], confirmed=True)
+        try:
+            with self.assertRaises(PermissionError):
+                self.guard.quote_history_action("forget", key, receipt_ids=[receipt_id], confirmed=True)
+            # Simulate an outside local writer bypassing the cooperating owner.
+            local_history_action(self.fixture.directory, "forget", key,
+                                 receipt_ids=[receipt_id], confirmed=True, permit=lambda:None)
+            with self.assertRaisesRegex(ValueError, "historical scope or membership changed"):
+                self._collect_advice()
+            self.assertTrue(self.guard.is_set())
+            self.assertFalse(self.guard.status()["advisory_cleanup_unconfirmed"])
+            with AdvisoryAttemptStore(self.fixture.directory / DB_NAME, existing_only=True) as store:
+                state = store.status(key, halted=False)
+                self.assertEqual((state["state"], state["attempts_used"]), ("RESERVED", 1))
+            self.assertEqual(self.guard.recover_advisory()["recovered"], 1)
+        finally:
+            self._drain_advice()

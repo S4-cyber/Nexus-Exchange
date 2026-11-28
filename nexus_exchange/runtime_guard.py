@@ -209,7 +209,37 @@ class RuntimeGuard:
         if uncertain:
             self._faulted=True
 
-    def prepare_advisory_process(self,plan_id):
+    def _advisory_history_snapshot(self,plan_id,entries_json):
+        """Reconstruct the pin from owner-held declarations and fresh local stores."""
+        import json
+        from .operator_scenarios import OperatorScenario
+        from .quote_history_store import local_history_action
+        from .council_history_context import build_council_history_context
+        from .advisory_history_pin import build_history_pin
+        entries=json.loads(entries_json)
+        council=ScenarioCouncil(self._directory,halt_check=self.is_set,clock=self._clock)
+        operator=OperatorScenario(self._directory,halt_check=self.is_set,clock=self._clock)
+        latest=None
+
+        def permit():
+            self._require_owner()
+            if self._faulted or self.is_set():
+                raise PermissionError("advisory history halted or faulted")
+
+        def inspect():
+            nonlocal latest
+            latest=council.inspect(plan_id)
+            return latest
+
+        context=build_council_history_context(plan_id,limit=8,confirmed=True,
+            inspect=inspect,compare=lambda:operator.quote_compare(plan_id,entries,confirmed=True),
+            read_history=lambda:local_history_action(self._directory,"list",plan_id,permit=permit),
+            permit=permit,clock=self._clock)
+        pin=build_history_pin(context,latest,halted=self.is_set())
+        permit()
+        return latest,pin
+
+    def prepare_advisory_process(self,plan_id,*,history_entries=None):
         """Owner-only, one-use in-memory consent preview; no ledger or child created."""
         self._require_idle()
         self._advisory_preview=None
@@ -217,8 +247,25 @@ class RuntimeGuard:
             raise PermissionError("Advisory unavailable while halted or faulted")
         if launch_marker.pending(self.events.db) or self._council_pending() or self._advisory_pending():
             raise PermissionError("outstanding reservation requires halted recovery")
-        original=ScenarioCouncil(self._directory,halt_check=self.is_set,
-                                 clock=self._clock).inspect(plan_id)
+        entries_json=None
+        history_pin=None
+        if history_entries is None:
+            original=ScenarioCouncil(self._directory,halt_check=self.is_set,
+                                     clock=self._clock).inspect(plan_id)
+        else:
+            from .local_advisory import _json, MAX_REQUEST_BYTES
+            from .quote_comparison import MAX_QUOTES
+            if type(history_entries) is not list or not 2<=len(history_entries)<=MAX_QUOTES:
+                raise ValueError("bounded staged RFQ declarations required")
+            entries_json=_json(history_entries)
+            if len(entries_json.encode("ascii"))>MAX_REQUEST_BYTES:
+                raise ValueError("staged RFQ declarations exceed byte budget")
+            # Freeze the selected declarations; do not transmit them to the child.
+            self._advisory_active=True
+            try:
+                original,history_pin=self._advisory_history_snapshot(plan_id,entries_json)
+            finally:
+                self._advisory_active=False
         path=self._advisory_path()
         budget=dict(state="NOT_STARTED",attempts_used=0,next_attempt=1)
         if path is not None:
@@ -229,13 +276,18 @@ class RuntimeGuard:
         from .advisory_process import FIXTURE_MODEL_SHA256
         from .local_advisory import build_request
         # Validate the complete bounded request before offering consent.
+        history_kwargs={} if history_pin is None else {"history_pin":history_pin}
         build_request(original,FIXTURE_MODEL_SHA256,budget["next_attempt"],
-                      now=self._clock(),approved=True,halted=self.is_set())
+                      now=self._clock(),approved=True,halted=self.is_set(),**history_kwargs)
         preview_id=uuid4().hex
-        self._advisory_preview=(preview_id,original,budget["next_attempt"],self._read()["revision"])
-        return dict(preview_id=preview_id,plan_id=plan_id,next_attempt=budget["next_attempt"],
-                    snapshot_sha256=original["snapshot_sha256"],synthetic_only=True,
-                    external_authority=False,dispatch_enabled=False)
+        self._advisory_preview=(preview_id,original,budget["next_attempt"],self._read()["revision"],
+                                entries_json,history_pin)
+        preview=dict(preview_id=preview_id,plan_id=plan_id,next_attempt=budget["next_attempt"],
+                     snapshot_sha256=original["snapshot_sha256"],synthetic_only=True,
+                     external_authority=False,dispatch_enabled=False)
+        if history_pin is not None:
+            preview["history_pin"]=dict(history_pin)
+        return preview
 
     def start_prepared_advisory_process(self,plan_id,preview_id,*,confirmed=None):
         """Consume exactly one owner-held preview; no automatic retries."""
@@ -269,8 +321,15 @@ class RuntimeGuard:
                 raise PermissionError("previous advisory cleanup unconfirmed")
             if self._council_pending() or self._advisory_pending():
                 raise PermissionError("outstanding reservation requires halted recovery")
-            original=ScenarioCouncil(self._directory,halt_check=self.is_set,
-                                     clock=self._clock).inspect(plan_id)
+            entries_json=None if prepared is None else prepared[4]
+            history_pin=None
+            if entries_json is None:
+                original=ScenarioCouncil(self._directory,halt_check=self.is_set,
+                                         clock=self._clock).inspect(plan_id)
+            else:
+                from .advisory_history_pin import match_history_pins
+                original,history_pin=self._advisory_history_snapshot(plan_id,entries_json)
+                match_history_pins(prepared[5],history_pin)
             if self.is_set():
                 raise PermissionError("advisory halted before reservation")
             expected_attempt=None
@@ -282,9 +341,11 @@ class RuntimeGuard:
             path=self._advisory_path()
             with AdvisoryAttemptStore(path or self._directory/ADVISORY_DB,
                                       existing_only=path is not None) as store:
+                history_kwargs={} if history_pin is None else {"history_pin":history_pin}
                 reserved=store.reserve(original,FIXTURE_MODEL_SHA256,now=self._clock(),
-                                       approved=True,halted=self.is_set(),expected_attempt=expected_attempt)
-            self._advisory_reservation=(original,reserved)
+                                       approved=True,halted=self.is_set(),expected_attempt=expected_attempt,
+                                       **history_kwargs)
+            self._advisory_reservation=(original,reserved,entries_json,history_pin)
             # Commit BEFORE even submitting the worker. Crash between marker
             # and launch is intentionally a conservative false-positive hold.
             launch_marker.arm(self.events.db,reserved["ticket"]["reservation_id"])
@@ -313,7 +374,7 @@ class RuntimeGuard:
         from .advisory_process import ProcessDenied
         cleanup_confirmed=False
         try:
-            original,reserved=self._advisory_reservation
+            original,reserved,entries_json,history_pin=self._advisory_reservation
             token=reserved["ticket"]["reservation_id"]
             try:
                 report=job.result()
@@ -334,8 +395,16 @@ class RuntimeGuard:
             cleanup_confirmed=True
             if self.is_set():
                 raise PermissionError("advisory result withheld after halt")
-            current=ScenarioCouncil(self._directory,halt_check=self.is_set,
-                                    clock=self._clock).inspect(reserved["ticket"]["plan_id"])
+            plan_id=reserved["ticket"]["plan_id"]
+            history_kwargs={}
+            if entries_json is None:
+                current=ScenarioCouncil(self._directory,halt_check=self.is_set,
+                                        clock=self._clock).inspect(plan_id)
+            else:
+                # The supervisor joined and the marker cleared. Reconstruct from
+                # local RFQ and receipt stores, never from child-supplied state.
+                current,current_pin=self._advisory_history_snapshot(plan_id,entries_json)
+                history_kwargs=dict(history_pin=history_pin,current_history_pin=current_pin)
             if self.is_set():
                 raise PermissionError("advisory halted before completion")
             path=self._advisory_path()
@@ -344,7 +413,7 @@ class RuntimeGuard:
             with AdvisoryAttemptStore(path,existing_only=True) as store:
                 result=store.complete_current(reserved["ticket"],reserved["request"],
                     original,current,report["response"],now=self._clock(),
-                    approved=True,halted=self.is_set(),worker_drained=True)
+                    approved=True,halted=self.is_set(),worker_drained=True,**history_kwargs)
             if self.is_set():
                 raise PermissionError("advisory result withheld after halt")
             return result
