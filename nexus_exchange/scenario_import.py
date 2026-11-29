@@ -47,12 +47,13 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     if type(key) is not str or not re.fullmatch("[0-9a-f]{64}",key):
         raise ValueError("invalid opportunity key")
     stamp = _timestamp(data["retrieved_at"])
+    # Scope before limiting: unrelated observations must not displace or
+    # invalidate the selected release. Never fall back to an older snapshot.
     with OpportunityArchive(archive_path) as archive:
-        history = archive.recent(now=now,limit=100)
-    matches = [r.observation for r in history if r.observation.opportunity.key==key]
-    if not matches:
-        raise ValueError("opportunity absent from newest 100 observations")
-    observation = matches[0]
+        history = archive.history_for(key,now=now,limit=1)
+    if not history:
+        raise ValueError("opportunity absent from archive")
+    observation = history[0].observation
     if observation.opportunity.retrieved_at != stamp:
         raise ValueError("selected observation is absent or superseded")
     result = assess_deal(observation.opportunity,data["buyer"],data["supplier"],
