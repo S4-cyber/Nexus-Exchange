@@ -13,6 +13,9 @@ _FIELDS = frozenset('source external_id title source_url retrieved_at deadline c
 def _text(value, limit):
     if type(value) is not str or not value.strip() or len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError('invalid text')
+    # JSON escapes can represent lone surrogates, but UTF-8/SQLite cannot.
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        raise ValueError('invalid Unicode text')
     return value.strip()
 
 

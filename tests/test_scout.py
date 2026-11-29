@@ -80,3 +80,29 @@ class ScoutTests(unittest.TestCase):
         a = normalize(fixture(retrieved_at='2026-11-24T15:00:00+01:30'))
         b = normalize(fixture(retrieved_at='2026-11-24T13:30:00Z'))
         self.assertEqual(deduplicate([a, b]), (a,))
+
+    def test_non_scalar_text_rejected_before_persistence(self):
+        import json
+
+        for field in ('source', 'external_id', 'title', 'source_url'):
+            for codepoint in (0xD800, 0xDFFF):
+                raw = fixture()
+                raw[field] += chr(codepoint)
+                # Escaped lone surrogates can enter through valid JSON syntax.
+                decoded = json.loads(json.dumps(raw))
+                with self.subTest(field=field, codepoint=codepoint), self.assertRaises(ValueError):
+                    normalize(decoded)
+
+    def test_unicode_provenance_round_trips_through_sqlite(self):
+        import sqlite3
+        from contextlib import closing
+
+        raw = fixture(source='Caf\u00e9', external_id='\u6771\u4eac-1',
+                      title='Supply \U0001f680', source_url='https://example.org/\u00e9')
+        item = normalize(raw)
+        fields = (item.source, item.external_id, item.title, item.source_url)
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE evidence (source TEXT, external_id TEXT, title TEXT, url TEXT)')
+            db.execute('INSERT INTO evidence VALUES (?, ?, ?, ?)', fields)
+            self.assertEqual(db.execute('SELECT * FROM evidence').fetchone(), fields)
+        self.assertEqual(deduplicate([item, normalize(raw)]), (item,))
