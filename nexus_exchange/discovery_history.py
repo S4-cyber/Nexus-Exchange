@@ -32,10 +32,10 @@ _PHRASES={"csv sorting","json to csv","csv quality report","csv reconciliation"}
 
 
 def initialize(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS scout_search_receipts_v1(
+    db.execute("""CREATE TABLE IF NOT EXISTS main.scout_search_receipts_v1(
         task_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL,
         payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL)""")
-    db.execute("""CREATE INDEX IF NOT EXISTS scout_search_recent_v1
+    db.execute("""CREATE INDEX IF NOT EXISTS main.scout_search_recent_v1
         ON scout_search_receipts_v1(completed_at DESC,task_id)""")
 
 
@@ -187,9 +187,9 @@ def insert_receipt(db,discovery,report,records,inserted,*,now):
     encoded=_json(payload)
     if len(encoded)>MAX_PAYLOAD:
         raise ValueError("Search receipt exceeds bound.")
-    if db.execute("SELECT COUNT(*) FROM scout_search_receipts_v1").fetchone()[0]>=MAX_RECEIPTS:
+    if db.execute("SELECT COUNT(*) FROM main.scout_search_receipts_v1").fetchone()[0]>=MAX_RECEIPTS:
         raise ArchiveCapacityError("Search history capacity review required.")
-    db.execute("INSERT INTO scout_search_receipts_v1 VALUES (?,?,?,?)",
+    db.execute("INSERT INTO main.scout_search_receipts_v1 VALUES (?,?,?,?)",
                (payload["task_id"],payload["completed_at"],encoded,_digest(encoded)))
 
 
@@ -200,7 +200,7 @@ def _verify_archive(db,payload,cache):
     for source,key,stamp,digest in payload["observation_refs"]:
         identity=(source,key,stamp)
         if identity not in cache:
-            row=db.execute("""SELECT payload,payload_sha256 FROM scout_observations_v1
+            row=db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
                 WHERE source=? AND lead_key=? AND retrieved_at=?""",identity).fetchone()
             if row is None:
                 raise ValueError("Search receipt observation missing from archive.")
@@ -231,7 +231,7 @@ def read_history(db,*,now,limit=100,halted=None):
     db.execute("BEGIN")
     try:
         cursor=db.execute("""SELECT task_id,completed_at,payload,payload_sha256
-            FROM scout_search_receipts_v1 ORDER BY completed_at DESC,task_id LIMIT ?""",
+            FROM main.scout_search_receipts_v1 ORDER BY completed_at DESC,task_id LIMIT ?""",
             (MAX_RECEIPTS+1,))
         try:
             for task,stamp,encoded,digest in cursor:
@@ -272,7 +272,7 @@ def review_receipt(db,task_id,expected_sha256,*,now,halted=None):
     db.execute("BEGIN")
     try:
         row=db.execute("""SELECT completed_at,payload,payload_sha256
-            FROM scout_search_receipts_v1 WHERE task_id=?""",(task_id,)).fetchone()
+            FROM main.scout_search_receipts_v1 WHERE task_id=?""",(task_id,)).fetchone()
         if row is None:
             raise ValueError("Selected search receipt not found.")
         stamp,encoded,digest=row
@@ -286,12 +286,12 @@ def review_receipt(db,task_id,expected_sha256,*,now,halted=None):
         _verify_archive(db,value,{})
         observations=[]
         for source,key,retrieved,ref_digest in value["observation_refs"]:
-            exact=db.execute("""SELECT payload,payload_sha256 FROM scout_observations_v1
+            exact=db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
                 WHERE source=? AND lead_key=? AND retrieved_at=?""",
                 (source,key,retrieved)).fetchone()
             p=_restore(*exact)
             latest=db.execute("""SELECT retrieved_at,payload,payload_sha256
-                FROM scout_observations_v1 WHERE source=? AND lead_key=?
+                FROM main.scout_observations_v1 WHERE source=? AND lead_key=?
                 ORDER BY retrieved_at DESC LIMIT 1""",(source,key)).fetchone()
             latest_stamp,latest_payload,latest_digest=latest
             newest=_restore(latest_payload,latest_digest)

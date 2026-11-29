@@ -156,11 +156,11 @@ class LeadStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS scout_observations_v1(
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.scout_observations_v1(
                 source TEXT NOT NULL, lead_key TEXT NOT NULL, retrieved_at TEXT NOT NULL,
                 payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
                 PRIMARY KEY(source,lead_key,retrieved_at))""")
-            self.db.execute("""CREATE INDEX IF NOT EXISTS scout_recent_v1
+            self.db.execute("""CREATE INDEX IF NOT EXISTS main.scout_recent_v1
                 ON scout_observations_v1(retrieved_at DESC,source,lead_key)""")
             from .discovery_history import initialize
             initialize(self.db)
@@ -191,9 +191,9 @@ class LeadStore:
         inserted=0
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            count=self.db.execute("SELECT COUNT(*) FROM scout_observations_v1").fetchone()[0]
+            count=self.db.execute("SELECT COUNT(*) FROM main.scout_observations_v1").fetchone()[0]
             for source,key,stamp,payload,digest in records:
-                prior=self.db.execute("""SELECT payload,payload_sha256 FROM scout_observations_v1
+                prior=self.db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
                     WHERE source=? AND lead_key=? AND retrieved_at=?""",(source,key,stamp)).fetchone()
                 if prior is not None:
                     if prior!=(payload,digest):
@@ -201,7 +201,7 @@ class LeadStore:
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ArchiveCapacityError("lead archive capacity review required")
-                self.db.execute("INSERT INTO scout_observations_v1 VALUES (?,?,?,?,?)",
+                self.db.execute("INSERT INTO main.scout_observations_v1 VALUES (?,?,?,?,?)",
                     (source,key,stamp,payload,digest))
                 inserted+=1
             if discovery is not None:
@@ -260,7 +260,7 @@ class LeadStore:
         uk_latest={}
         uk_ties={}
         records=self.db.execute("""SELECT source,lead_key,retrieved_at,payload,payload_sha256
-            FROM scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
+            FROM main.scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
         try:
             for count,(src,key,stamp,encoded,digest) in enumerate(records,1):
                 if count>MAX_ROWS:

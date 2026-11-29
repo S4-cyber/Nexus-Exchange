@@ -49,6 +49,38 @@ class LeadStoreTests(unittest.TestCase):
             self.assertEqual(store.browse(now=NOW,limit=2,halted=False)["returned"],2)
             self.assertNotIn(sam.KEY,json.dumps(result))
 
+    def test_temp_shadow_cannot_hide_or_divert_observations(self):
+        report=reports()[0]
+        newer=copy.deepcopy(report)
+        later=NOW+timedelta(minutes=1)
+        newer["leads"][0]["retrieved_at"]=later.isoformat()
+        newer["leads"][0]["title"]="Updated persistent title"
+        with LeadStore(self.path) as store:
+            store.record(report,now=NOW,halted=False)
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1 WHERE 0")
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],1)
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
+            self.assertEqual(store.record(newer,now=later,halted=False),1)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.scout_observations_v1").fetchone()[0],0)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.scout_observations_v1").fetchone()[0],2)
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.browse(now=later,halted=False)["leads"][0]["title"],
+                             "Updated persistent title")
+
+    def test_temp_shadow_cannot_bypass_conflict(self):
+        report=reports()[0]
+        conflicting=copy.deepcopy(report)
+        conflicting["leads"][0]["title"]="Conflicting title"
+        with LeadStore(self.path) as store:
+            store.record(report,now=NOW,halted=False)
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1 WHERE 0")
+            with self.assertRaisesRegex(ValueError,"conflicting observation"):
+                store.record(conflicting,now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.scout_observations_v1").fetchone()[0],0)
+
     def test_replay_and_latest_observation(self):
         report=reports()[0]
         newer=copy.deepcopy(report)

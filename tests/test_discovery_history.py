@@ -53,6 +53,39 @@ class SearchHistoryTests(unittest.TestCase):
             self.assertFalse(hint["automatic_skip"])
             self.assertIn("may still confirm",hint_text(hint))
 
+    def test_receipt_shadow_cannot_hide_or_divert_search_history(self):
+        from nexus_exchange.discovery_history import review_receipt
+        with LeadStore(self.path) as store:
+            self.record(store)
+            for table in ("scout_observations_v1","scout_search_receipts_v1"):
+                store.db.execute("CREATE TEMP TABLE "+table+" AS SELECT * FROM main."+table+" WHERE 0")
+            history=store.search_history(now=NOW,halted=False)
+            self.assertEqual(history["total"],1)
+            row=history["rows"][0]
+            self.assertTrue(row["local_archive_consistent"])
+            review=review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertTrue(review["local_archive_consistent"])
+            self.assertEqual(self.record(store,context=dict(self.ctx,task_id="2"*32)),0)
+            for table in ("scout_observations_v1","scout_search_receipts_v1"):
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp."+table).fetchone()[0],0)
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],2)
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],2)
+
+    def test_shadow_copy_cannot_conceal_missing_persistent_reference(self):
+        from nexus_exchange.discovery_history import review_receipt
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1")
+            store.db.execute("DELETE FROM main.scout_observations_v1")
+            with self.assertRaisesRegex(ValueError,"missing from archive"):
+                store.search_history(now=NOW,halted=False)
+            with self.assertRaisesRegex(ValueError,"missing from archive"):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+
     def test_history_snapshot_survives_concurrent_archive_change(self):
         import sqlite3
         from nexus_exchange.discovery_history import _verify_archive
