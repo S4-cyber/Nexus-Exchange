@@ -138,13 +138,36 @@ def _project(fmt,lead,hashes,truncated):
         raise ValueError("lead payload exceeds limit")
     return payload,encoded
 
+def bounded_payload_columns(limit):
+    """Project only bounded TEXT bytes; invalid storage becomes NULL."""
+    if type(limit) is not int or not 1 <= limit <= 32768:
+        raise ValueError("invalid stored payload limit")
+    return (f"CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<={limit} "
+            "THEN CAST(payload AS BLOB) END, "
+            "CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64 "
+            "THEN CAST(payload_sha256 AS BLOB) END")
+
+
+def stored_pair(encoded,digest,*,error):
+    """Decode bounded canonical ASCII without SQLite implicit UTF-8 decoding."""
+    if type(encoded) is not bytes or type(digest) is not bytes:
+        raise ValueError(error)
+    try:
+        return encoded.decode("ascii"),digest.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ValueError(error) from exc
+
+
 def _restore(encoded,digest):
     if type(encoded) is not str or len(encoded)>MAX_PAYLOAD or _digest(encoded)!=digest:
         raise ValueError("stored observation integrity mismatch")
-    p=json.loads(encoded)
-    lead=dict(p,research_candidate=p["research_candidate_at_collection"],
-        execution_eligible=False,external_authority=False,cash_exposure=None)
-    restored,canonical=_project(p["format"],lead,p["page_sha256"],p["collection_truncated"])
+    try:
+        p=json.loads(encoded)
+        lead=dict(p,research_candidate=p["research_candidate_at_collection"],
+            execution_eligible=False,external_authority=False,cash_exposure=None)
+        restored,canonical=_project(p["format"],lead,p["page_sha256"],p["collection_truncated"])
+    except (KeyError,TypeError,RecursionError,OverflowError) as exc:
+        raise ValueError("stored observation schema mismatch") from exc
     if canonical!=encoded:
         raise ValueError("stored observation schema mismatch")
     return restored
@@ -263,12 +286,13 @@ class LeadStore:
         latest={}
         uk_latest={}
         uk_ties={}
-        records=self.db.execute("""SELECT source,lead_key,retrieved_at,payload,payload_sha256
+        records=self.db.execute(f"""SELECT source,lead_key,retrieved_at,{bounded_payload_columns(MAX_PAYLOAD)}
             FROM main.scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
         try:
             for count,(src,key,stamp,encoded,digest) in enumerate(records,1):
                 if count>MAX_ROWS:
                     raise ValueError("archive exceeds configured capacity")
+                encoded,digest=stored_pair(encoded,digest,error="stored observation integrity mismatch")
                 p=_restore(encoded,digest)
                 if (p["source"],p["key"],p["retrieved_at"])!=(src,key,stamp):
                     raise ValueError("stored identity mismatch")

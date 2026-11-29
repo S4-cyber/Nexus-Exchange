@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import json
 import re
 
-from .lead_store import ArchiveCapacityError, _json, _digest, _now, _permit, _hashes, MAX_BATCH, SOURCES, _restore, MAX_AGE
+from .lead_store import ArchiveCapacityError, _json, _digest, _now, _permit, _hashes, MAX_BATCH, SOURCES, _restore, MAX_AGE, bounded_payload_columns, stored_pair, MAX_PAYLOAD as MAX_OBSERVATION_PAYLOAD
 from .scout import _timestamp
 
 LEGACY_FORMAT="nexus-scout-search-receipt-v1"
@@ -201,17 +201,25 @@ def _verify_archive(db,payload,cache):
     for source,key,stamp,digest in payload["observation_refs"]:
         identity=(source,key,stamp)
         if identity not in cache:
-            row=db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
+            row=db.execute(f"""SELECT {bounded_payload_columns(MAX_OBSERVATION_PAYLOAD)} FROM main.scout_observations_v1
                 WHERE source=? AND lead_key=? AND retrieved_at=?""",identity).fetchone()
             if row is None:
                 raise ValueError("Search receipt observation missing from archive.")
-            restored=_restore(*row)
+            encoded,digest_value=stored_pair(*row,error="stored observation integrity mismatch")
+            restored=_restore(encoded,digest_value)
             if (restored["source"],restored["key"],restored["retrieved_at"])!=identity:
                 raise ValueError("Search receipt observation identity mismatch.")
-            cache[identity]=row[1]
+            cache[identity]=digest_value
         if cache[identity]!=digest:
             raise ValueError("Search receipt archive digest mismatch.")
     return True
+
+
+def _decode_receipt(encoded):
+    try:
+        return _validate(json.loads(encoded))
+    except (KeyError,TypeError,RecursionError,OverflowError) as exc:
+        raise ValueError("Malformed search receipt.") from exc
 
 
 def read_history(db,*,now,limit=100,halted=None):
@@ -231,7 +239,7 @@ def read_history(db,*,now,limit=100,halted=None):
     total=0
     db.execute("BEGIN")
     try:
-        cursor=db.execute("""SELECT task_id,completed_at,payload,payload_sha256
+        cursor=db.execute(f"""SELECT task_id,completed_at,{bounded_payload_columns(MAX_PAYLOAD)}
             FROM main.scout_search_receipts_v1 ORDER BY completed_at DESC,task_id LIMIT ?""",
             (MAX_RECEIPTS+1,))
         try:
@@ -239,9 +247,10 @@ def read_history(db,*,now,limit=100,halted=None):
                 total+=1
                 if total>MAX_RECEIPTS:
                     raise ValueError("Search history exceeds bound.")
-                if type(encoded) is not str or len(encoded)>MAX_PAYLOAD or _digest(encoded)!=digest:
+                encoded,digest=stored_pair(encoded,digest,error="Search receipt digest mismatch.")
+                if len(encoded)>MAX_PAYLOAD or _digest(encoded)!=digest:
                     raise ValueError("Search receipt digest mismatch.")
-                value=_validate(json.loads(encoded))
+                value=_decode_receipt(encoded)
                 if _json(value)!=encoded or (value["task_id"],value["completed_at"])!=(task,stamp):
                     raise ValueError("Search receipt identity mismatch.")
                 if len(rows)<limit:
@@ -272,29 +281,31 @@ def review_receipt(db,task_id,expected_sha256,*,now,halted=None):
         raise ValueError("Receipt review requires an idle archive connection.")
     db.execute("BEGIN")
     try:
-        row=db.execute("""SELECT completed_at,payload,payload_sha256
+        row=db.execute(f"""SELECT completed_at,{bounded_payload_columns(MAX_PAYLOAD)}
             FROM main.scout_search_receipts_v1 WHERE task_id=?""",(task_id,)).fetchone()
         if row is None:
             raise ValueError("Selected search receipt not found.")
         stamp,encoded,digest=row
-        if (type(encoded) is not str or len(encoded)>MAX_PAYLOAD
+        encoded,digest=stored_pair(encoded,digest,error="Selected search receipt changed.")
+        if (len(encoded)>MAX_PAYLOAD
                 or digest!=expected_sha256 or _digest(encoded)!=digest):
             raise ValueError("Selected search receipt changed.")
-        value=_validate(json.loads(encoded))
+        value=_decode_receipt(encoded)
         if (_json(value)!=encoded or (value["task_id"],value["completed_at"])!=(task_id,stamp)
                 or _stamp(stamp)>now or value["format"]!=FORMAT):
             raise ValueError("Exact nonfuture v2 search receipt required.")
         _verify_archive(db,value,{})
         observations=[]
         for source,key,retrieved,ref_digest in value["observation_refs"]:
-            exact=db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
+            exact=db.execute(f"""SELECT {bounded_payload_columns(MAX_OBSERVATION_PAYLOAD)} FROM main.scout_observations_v1
                 WHERE source=? AND lead_key=? AND retrieved_at=?""",
                 (source,key,retrieved)).fetchone()
-            p=_restore(*exact)
-            latest=db.execute("""SELECT retrieved_at,payload,payload_sha256
+            p=_restore(*stored_pair(*exact,error="stored observation integrity mismatch"))
+            latest=db.execute(f"""SELECT retrieved_at,{bounded_payload_columns(MAX_OBSERVATION_PAYLOAD)}
                 FROM main.scout_observations_v1 WHERE source=? AND lead_key=?
                 ORDER BY retrieved_at DESC LIMIT 1""",(source,key)).fetchone()
             latest_stamp,latest_payload,latest_digest=latest
+            latest_payload,latest_digest=stored_pair(latest_payload,latest_digest,error="stored observation integrity mismatch")
             newest=_restore(latest_payload,latest_digest)
             if ((newest["source"],newest["key"],newest["retrieved_at"])!=(source,key,latest_stamp)
                     or _stamp(latest_stamp)<_stamp(retrieved)):

@@ -258,6 +258,25 @@ class LeadStoreTests(unittest.TestCase):
                     store.record(bad,now=NOW,halted=False)
             self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
 
+    def test_browse_bounds_corrupted_payload_and_digest(self):
+        from nexus_exchange.lead_store import MAX_PAYLOAD, _digest
+        with LeadStore(self.path) as store:
+            store.record(reports()[0],now=NOW,halted=False)
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_observations_v1").fetchone()
+            deep="["*1500+"0"+"]"*1500
+            for payload,digest in (("x"*(MAX_PAYLOAD+1),original[1]),
+                    (b"{}",original[1]),(original[0],"a"*65),
+                    ("{}",_digest("{}")),(deep,_digest(deep))):
+                with self.subTest(kind=type(payload),length=len(payload)):
+                    store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",(payload,digest))
+                    with self.assertRaises(ValueError):
+                        store.browse(now=NOW,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=CAST(X'FF' AS TEXT),payload_sha256=?",(original[1],))
+            with self.assertRaises(ValueError):
+                store.browse(now=NOW,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",original)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],1)
+
     def test_tamper_detection(self):
         with LeadStore(self.path) as store:
             store.record(reports()[0],now=NOW,halted=False)

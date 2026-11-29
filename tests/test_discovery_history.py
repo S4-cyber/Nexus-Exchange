@@ -47,6 +47,53 @@ class SearchHistoryTests(unittest.TestCase):
             self.assertEqual(self.record(store),1)
             self.assertTrue(store.search_history(now=NOW,halted=False)["rows"][0]["local_archive_consistent"])
 
+    def test_corrupted_receipt_reads_fail_without_leaving_transaction(self):
+        from nexus_exchange.discovery_history import review_receipt, MAX_PAYLOAD
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_search_receipts_v1").fetchone()
+            for payload,digest in (("x"*(MAX_PAYLOAD+1),original[1]),(b"{}",original[1]),
+                    (original[0],"a"*65)):
+                store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",(payload,digest))
+                with self.assertRaises(ValueError):
+                    store.search_history(now=NOW,halted=False)
+                self.assertFalse(store.db.in_transaction)
+                with self.assertRaises(ValueError):
+                    review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+                self.assertFalse(store.db.in_transaction)
+            deep="["*1500+"0"+"]"*1500
+            store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",(deep,_digest(deep)))
+            with self.assertRaises(ValueError):
+                store.search_history(now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",original)
+            self.assertTrue(store.search_history(now=NOW,halted=False)["rows"][0]["local_archive_consistent"])
+
+    def test_receipt_review_bounds_referenced_and_later_observations(self):
+        from nexus_exchange.discovery_history import review_receipt
+        from nexus_exchange.lead_store import MAX_PAYLOAD
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_observations_v1").fetchone()
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",("x"*(MAX_PAYLOAD+1),))
+            with self.assertRaises(ValueError):
+                store.search_history(now=NOW,halted=False)
+            with self.assertRaises(ValueError):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",original)
+            later=NOW+timedelta(seconds=1)
+            newer=copy.deepcopy(self.report)
+            newer["leads"][0]["retrieved_at"]=later.isoformat()
+            store.record(newer,now=later,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=CAST(X'FF' AS TEXT) WHERE retrieved_at=?",
+                             (later.isoformat(timespec="microseconds"),))
+            with self.assertRaises(ValueError):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=later,halted=False)
+            self.assertFalse(store.db.in_transaction)
+
     def test_receipt_and_observation_reopen_without_credentials(self):
         with LeadStore(self.path) as store:
             self.assertEqual(self.record(store),1)
