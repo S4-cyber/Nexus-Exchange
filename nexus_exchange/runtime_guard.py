@@ -1103,9 +1103,16 @@ class RuntimeGuard:
     def status(self):
         if self._closed:
             raise PermissionError("runtime closed")
-        previous=self._read()
-        if previous is None:
-            raise ValueError("runtime state missing")
+        try:
+            previous=self._read()
+            if previous is None:
+                raise ValueError("runtime state missing")
+        except BaseException:
+            # A failed status read must not leave an engaged runtime active.
+            self._stop.set()
+            self._faulted=True
+            self._advisory_preview=None
+            raise
         return dict(previous,persisted_state=previous["state"],
             state="halted" if self.is_set() else previous["state"],
             reason="persistence_fault" if self._faulted else previous["reason"],

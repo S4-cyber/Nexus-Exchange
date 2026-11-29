@@ -301,3 +301,16 @@ pending. Local isolated control-flow probe (substitute marker reader, actual
 SQLite missing-table failure and injected permission denial): two failures
 before the change, three passing methods after. Not full RuntimeGuard or OS
 containment evidence.
+
+## Runtime status state fault boundary (GRI-7 / GRI-9)
+
+The status read of the primary runtime row now fails closed as well as the
+advisory marker read. Missing, malformed or unreadable state signals the stop
+event, latches the fault and clears prepared advisory consent before
+propagating the error. The status failure does not write to the database;
+repairing the row does not authorize resume of the faulted session. This
+does not change shutdown persistence or provide OS containment. Isolated
+control-flow probe using copied status/read methods, actual SQLite and a
+substitute marker reader: three reproduced failures, four methods passed
+after correction. Three full RuntimeGuard integration tests added; hosted
+verification pending.

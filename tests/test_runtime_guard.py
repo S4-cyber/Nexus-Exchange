@@ -60,6 +60,64 @@ class RuntimeGuardTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 guard.resume()
 
+    def test_status_missing_runtime_row_latches_halt_without_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("DELETE FROM runtime_guard_v1")
+            changes=db.total_changes
+            try:
+                with self.assertRaisesRegex(ValueError,"runtime state missing"):
+                    guard.status()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertEqual(db.total_changes,changes)
+            finally:
+                db.execute("INSERT INTO runtime_guard_v1 VALUES (1,?,?,?,?)",
+                    (previous["state"],previous["reason"],previous["revision"],previous["changed_at"]))
+            self.assertEqual(guard.status()["reason"],"persistence_fault")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_status_malformed_runtime_row_latches_halt_without_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("UPDATE runtime_guard_v1 SET state='bad'")
+            changes=db.total_changes
+            try:
+                with self.assertRaisesRegex(ValueError,"invalid persisted runtime state"):
+                    guard.status()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertEqual(db.total_changes,changes)
+            finally:
+                db.execute("UPDATE runtime_guard_v1 SET state=?",(previous["state"],))
+            self.assertEqual(guard.status()["state"],"halted")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_status_unreadable_runtime_state_latches_halt(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            previous=guard._read()
+            with patch.object(guard,"_read",side_effect=OSError("synthetic read failure")):
+                with self.assertRaisesRegex(OSError,"synthetic read failure"):
+                    guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(guard._read(),previous)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
     def test_prepare_marker_failure_halts_before_council_inspection(self):
         with self.guard() as guard:
             guard.resume()
