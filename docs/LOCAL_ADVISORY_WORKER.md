@@ -284,3 +284,20 @@ The live read does not modify records, join a caller transaction or grant
 cleanup authority. This is not protection against arbitrary database writers
 or OS process containment. Five local SQLite test methods passed; two
 RuntimeGuard integration methods and full hosted regression remain pending.
+
+## Fault-latched live recovery reads (GRI-7 / GRI-9)
+
+All six RuntimeGuard live marker read sites now share a fault boundary: an
+unreadable or invalid marker immediately sets cooperative cancellation,
+latches the runtime fault and invalidates prepared advisory consent before
+propagating the original error. This includes read-only status and preview
+calls, and PermissionError from unsafe durability during resume. Do not write
+through the suspect database from this boundary; the persisted runtime state
+may still say offline_ready, but in-memory authorization is halted and a new
+session always starts halted. Repair alone cannot resume the faulted session.
+A valid pending marker retains the existing reservation semantics. Three new
+RuntimeGuard integration tests cover status, preview and resume; hosted checks
+pending. Local isolated control-flow probe (substitute marker reader, actual
+SQLite missing-table failure and injected permission denial): two failures
+before the change, three passing methods after. Not full RuntimeGuard or OS
+containment evidence.

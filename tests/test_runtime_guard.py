@@ -38,6 +38,66 @@ class RuntimeGuardTests(unittest.TestCase):
                 self.assertFalse(decide(action,halted=guard.is_set()).allowed)
             self.assertFalse(guard.status()["external_authority"])
 
+    def test_status_marker_failure_latches_halt_without_database_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            previous=guard._read()
+            db=guard.events.db
+            db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"trigger"):
+                guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(db.total_changes,changes)
+            self.assertEqual(guard._read(),previous)
+            db.execute("DROP TRIGGER bad_marker")
+            self.assertEqual(guard.status()["reason"],"persistence_fault")
+            self.assertEqual(guard.status()["state"],"halted")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_prepare_marker_failure_halts_before_council_inspection(self):
+        with self.guard() as guard:
+            guard.resume()
+            db=guard.events.db
+            db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+                with self.assertRaisesRegex(ValueError,"trigger"):
+                    guard.prepare_advisory_process("synthetic-plan")
+                inspect.assert_not_called()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertFalse(db.in_transaction)
+            db.execute("DROP TRIGGER bad_marker")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_resume_unsafe_marker_durability_requires_restart(self):
+        with self.guard() as guard:
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("PRAGMA synchronous=OFF")
+            try:
+                with self.assertRaisesRegex(PermissionError,"durability"):
+                    guard.resume()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertEqual(guard._read(),previous)
+                self.assertFalse(db.in_transaction)
+            finally:
+                db.execute("PRAGMA synchronous=FULL")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+        with self.guard() as guard:
+            self.assertTrue(guard.is_set())
+            guard.resume()
+            self.assertFalse(guard.is_set())
+
     def test_resume_rejects_live_marker_schema_drift(self):
         with self.guard() as guard:
             guard.events.db.execute("DROP TABLE advisory_launch_v1")
