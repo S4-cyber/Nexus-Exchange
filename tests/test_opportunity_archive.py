@@ -75,3 +75,40 @@ class ArchiveTests(unittest.TestCase):
                 self.assertEqual(archive.recent(now=NOW), ())
             self.assertEqual(archive.record([item]), 1)
             self.assertEqual(archive.record([item]), 0)
+
+    def test_temporary_shadow_cannot_hide_persistent_history(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+            archive.db.execute("INSERT INTO temp.observations_v1 VALUES ('bad','9999','{}')")
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+
+    def test_temporary_shadow_cannot_divert_new_observation(self):
+        item = observation()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "archive.sqlite3"
+            with OpportunityArchive(path) as archive:
+                archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+                self.assertEqual(archive.record([item]), 1)
+                self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM temp.observations_v1").fetchone()[0], 0)
+                self.assertEqual(archive.record([item]), 0)
+            with OpportunityArchive(path) as archive:
+                self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+
+    def test_temporary_shadow_cannot_bypass_conflict_or_capacity(self):
+        item = observation()
+        conflict = replace(item, opportunity=replace(item.opportunity, title="Changed title"))
+        newer = replace(item, opportunity=replace(item.opportunity, retrieved_at=NOW.replace(day=3)))
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+            with self.assertRaisesRegex(ValueError, "conflicting observation"):
+                archive.record([conflict])
+            with patch("nexus_exchange.opportunity_archive.MAX_ROWS", 1):
+                self.assertEqual(archive.record([item]), 0)
+                with self.assertRaisesRegex(ValueError, "archive capacity"):
+                    archive.record([newer])
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+            self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM temp.observations_v1").fetchone()[0], 0)

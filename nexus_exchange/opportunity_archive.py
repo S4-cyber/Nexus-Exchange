@@ -50,12 +50,14 @@ def _encode(item):
     return canonical.key, raw["retrieved_at"], payload
 
 class OpportunityArchive:
+    # Use the durable namespace explicitly: connection-local TEMP objects
+    # must never hide history, defeat capacity checks or receive observations.
     def __init__(self,path):
         self.db = sqlite3.connect(path,timeout=5,isolation_level=None)
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS observations_v1 (
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.observations_v1 (
                 opportunity_key TEXT NOT NULL, retrieved_at TEXT NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(opportunity_key,retrieved_at))""")
         except BaseException:
@@ -75,9 +77,9 @@ class OpportunityArchive:
         inserted = 0
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            count = self.db.execute("SELECT COUNT(*) FROM observations_v1").fetchone()[0]
+            count = self.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone()[0]
             for key,stamp,payload in rows:
-                prior = self.db.execute("SELECT payload FROM observations_v1 WHERE opportunity_key=? AND retrieved_at=?",
+                prior = self.db.execute("SELECT payload FROM main.observations_v1 WHERE opportunity_key=? AND retrieved_at=?",
                     (key,stamp)).fetchone()
                 if prior is not None:
                     if prior[0]!=payload:
@@ -85,7 +87,7 @@ class OpportunityArchive:
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ValueError("archive capacity review required")
-                self.db.execute("INSERT INTO observations_v1 VALUES (?,?,?)",(key,stamp,payload))
+                self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
                 inserted += 1
             self.db.execute("COMMIT")
         except BaseException:
@@ -101,7 +103,7 @@ class OpportunityArchive:
         if type(now) is not datetime or now.utcoffset() is None:
             raise ValueError("aware evaluation time required")
         result=[]
-        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,payload FROM observations_v1
+        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,payload FROM main.observations_v1
             ORDER BY retrieved_at DESC,opportunity_key LIMIT ?""",(limit,))
         for key,stamp,payload in rows:
             data=json.loads(payload)
