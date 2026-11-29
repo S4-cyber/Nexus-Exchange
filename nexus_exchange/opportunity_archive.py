@@ -82,10 +82,15 @@ class OpportunityArchive:
         try:
             count = self.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone()[0]
             for key,stamp,payload in rows:
-                prior = self.db.execute("SELECT payload FROM main.observations_v1 WHERE opportunity_key=? AND retrieved_at=?",
-                    (key,stamp)).fetchone()
+                # Compare exact stored bytes in SQLite, never transfer a corrupt
+                # or oversized prior payload to Python during idempotency checks.
+                prior = self.db.execute("""SELECT CASE WHEN typeof(payload)='text'
+                    AND length(CAST(payload AS BLOB))<=?
+                    THEN CAST(payload AS BLOB)=CAST(? AS BLOB) ELSE 0 END
+                    FROM main.observations_v1 WHERE opportunity_key=? AND retrieved_at=?""",
+                    (MAX_PAYLOAD_BYTES,payload,key,stamp)).fetchone()
                 if prior is not None:
-                    if prior[0]!=payload:
+                    if prior[0]!=1:
                         raise ValueError("conflicting observation")
                     continue
                 if count+inserted>=MAX_ROWS:
@@ -101,16 +106,34 @@ class OpportunityArchive:
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""
+        return self._history(now=now,limit=limit,opportunity_key=None)
+
+    def history_for(self,opportunity_key,*,now,limit=20):
+        """Re-screen observations for one exact release-derived opportunity key.
+
+        This is not a cross-release contracting-process index or authority to act.
+        The scope is applied before the limit; an unknown key returns no rows.
+        """
+        if type(opportunity_key) is not str or not re.fullmatch("[0-9a-f]{64}", opportunity_key):
+            raise ValueError("invalid opportunity key")
+        return self._history(now=now,limit=limit,opportunity_key=opportunity_key)
+
+    def _history(self,*,now,limit,opportunity_key):
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid history limit")
         if type(now) is not datetime or now.utcoffset() is None:
             raise ValueError("aware evaluation time required")
         result=[]
-        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,
+        query="""SELECT opportunity_key,retrieved_at,
             CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
                 THEN payload ELSE NULL END
-            FROM main.observations_v1
-            ORDER BY retrieved_at DESC,opportunity_key LIMIT ?""",(MAX_PAYLOAD_BYTES,limit))
+            FROM main.observations_v1"""
+        params=(MAX_PAYLOAD_BYTES,)
+        if opportunity_key is not None:
+            query += " WHERE opportunity_key=?"
+            params += (opportunity_key,)
+        query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
+        rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
             if payload is None:
                 raise ValueError("invalid stored observation")
