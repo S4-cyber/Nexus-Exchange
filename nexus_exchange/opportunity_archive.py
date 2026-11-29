@@ -84,6 +84,34 @@ class OpportunityArchive:
             raise ValueError("bounded observation batch required")
         return self._record([_encode(item) for item in observations], ())
 
+    def record_reviews(self, reviews):
+        """Store a bounded review batch with optional source-asserted lineage.
+
+        Screening decisions are not persisted. Validate all rows and lineage
+        before the single transaction, including batches spanning processes.
+        """
+        if type(reviews) not in (list,tuple) or len(reviews)>MAX_BATCH:
+            raise ValueError("bounded review batch required")
+        rows, lineage = [], []
+        for review in reviews:
+            if type(review) is not Review:
+                raise ValueError("normalized review required")
+            item = review.observation
+            row = _encode(item)
+            rows.append(row)
+            if review.lineage is None:
+                continue
+            if type(review.lineage) is not tuple or len(review.lineage)!=2:
+                raise ValueError("invalid release lineage")
+            ocid, release_id = review.lineage
+            publisher = item.opportunity.source
+            self._validate_process(publisher,ocid)
+            digest = release_identity(publisher,{"ocid":ocid,"id":release_id})
+            if item.release_key!=digest:
+                raise ValueError("release lineage mismatch")
+            lineage.append((row[0],publisher,ocid,release_id))
+        return self._record(rows,lineage)
+
     def record_for_process(self,publisher,ocid,observations_by_release):
         """Atomically register exact source-asserted lineage and observations.
 

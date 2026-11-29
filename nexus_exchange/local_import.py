@@ -73,4 +73,4 @@ def evaluate_file(path, *, halted=None, now=None):
         if type(release) is not dict or release.get("tag") != ["compiled"]:
             raise ValueError("compiled snapshots required; incremental releases unsupported")
     return evaluate_snapshots(publisher,releases,source_url,retrieved.isoformat(),
-        now=now,halted=halted)
+        now=now,halted=halted,include_lineage=True)

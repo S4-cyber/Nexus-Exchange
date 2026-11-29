@@ -76,6 +76,8 @@ class ImportTests(unittest.TestCase):
                     result = run_logged(events,archive=archive,
                         work=partial(evaluate_file,path,now=NOW),target="Local compiled snapshot import")
                     self.assertEqual(archive.recent(now=NOW)[0].observation,result[0].observation)
+                    self.assertEqual(archive.known_process_history("test-publisher","ocds-test-1",
+                        now=NOW)[0].observation,result[0].observation)
                     self.assertEqual(events.read()[-1]["state"],"succeeded")
                     self.assertEqual(events.read()[-1]["target"],"Local compiled snapshot import")
             finally:

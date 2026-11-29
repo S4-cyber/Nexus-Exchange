@@ -70,7 +70,10 @@ def run_logged(store, stop=None, archive=None, *, work=None, target="Offline scr
             record("cancelled")
             return ()
         if archive is not None:
-            archive.record(tuple(item.observation for item in result))
+            if any(getattr(item,"lineage",None) is not None for item in result):
+                archive.record_reviews(result)
+            else:
+                archive.record(tuple(item.observation for item in result))
         if lead_store is not None and type(result) is dict and result.get("format") in LEAD_FORMATS:
             if discovery is None:
                 lead_store.record(result,now=datetime.now(timezone.utc),halted=stop.is_set() if stop is not None else False)
