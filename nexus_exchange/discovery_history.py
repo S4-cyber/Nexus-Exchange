@@ -189,8 +189,9 @@ def insert_receipt(db,discovery,report,records,inserted,*,now):
         raise ValueError("Search receipt exceeds bound.")
     if db.execute("SELECT COUNT(*) FROM main.scout_search_receipts_v1").fetchone()[0]>=MAX_RECEIPTS:
         raise ArchiveCapacityError("Search history capacity review required.")
-    db.execute("INSERT INTO main.scout_search_receipts_v1 VALUES (?,?,?,?)",
-               (payload["task_id"],payload["completed_at"],encoded,_digest(encoded)))
+    if db.execute("INSERT INTO main.scout_search_receipts_v1 VALUES (?,?,?,?)",
+               (payload["task_id"],payload["completed_at"],encoded,_digest(encoded))).rowcount!=1:
+        raise ValueError("Search receipt write suppressed.")
 
 
 def _verify_archive(db,payload,cache):

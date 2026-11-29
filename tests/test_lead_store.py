@@ -132,6 +132,37 @@ class LeadStoreTests(unittest.TestCase):
                 resolve(report, 1)
             self.assertEqual(resolve(report, 0)["notice_id"], report["leads"][0]["notice_id"])
 
+    def test_suppressed_observation_rolls_back_prior_batch_write(self):
+        report=sam_search.search(sam.QUERY,sam.KEY,
+            transport=Mock(return_value=(200,sam.page([sam.notice(1),sam.notice(2)]))), **OPTS)
+        self.assertEqual(report["returned"],2)
+        with LeadStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER suppress_second_observation
+                BEFORE INSERT ON scout_observations_v1
+                WHEN (SELECT COUNT(*) FROM main.scout_observations_v1)>0
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaisesRegex(ValueError,"observation write suppressed"):
+                store.record(report,now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
+            store.db.execute("DROP TRIGGER suppress_second_observation")
+            self.assertEqual(store.record(report,now=NOW,halted=False),2)
+
+    def test_duplicate_comparison_rejects_binary_and_oversized_payloads(self):
+        report=reports()[0]
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.record(report,now=NOW,halted=False),1)
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
+            raw,=store.db.execute("SELECT payload FROM main.scout_observations_v1").fetchone()
+            for corrupt in (raw.encode("ascii"),"x"*100000):
+                with self.subTest(kind=type(corrupt).__name__):
+                    store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",(corrupt,))
+                    with self.assertRaisesRegex(ValueError,"conflicting observation"):
+                        store.record(report,now=NOW,halted=False)
+                    self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",(raw,))
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
+
     def test_conflict_and_atomic_rollback(self):
         report=reports()[0]
         with LeadStore(self.path) as store:

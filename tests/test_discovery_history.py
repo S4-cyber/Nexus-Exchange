@@ -33,6 +33,20 @@ class SearchHistoryTests(unittest.TestCase):
         return store.record(self.report if report is None else report,now=NOW,halted=False,
                             discovery=self.ctx if context is None else context,**kwargs)
 
+    def test_suppressed_receipt_rolls_back_observations(self):
+        with LeadStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER suppress_receipt
+                BEFORE INSERT ON scout_search_receipts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaisesRegex(ValueError,"Search receipt write suppressed"):
+                self.record(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],0)
+            store.db.execute("DROP TRIGGER suppress_receipt")
+            self.assertEqual(self.record(store),1)
+            self.assertTrue(store.search_history(now=NOW,halted=False)["rows"][0]["local_archive_consistent"])
+
     def test_receipt_and_observation_reopen_without_credentials(self):
         with LeadStore(self.path) as store:
             self.assertEqual(self.record(store),1)

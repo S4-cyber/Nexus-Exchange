@@ -193,16 +193,20 @@ class LeadStore:
         try:
             count=self.db.execute("SELECT COUNT(*) FROM main.scout_observations_v1").fetchone()[0]
             for source,key,stamp,payload,digest in records:
-                prior=self.db.execute("""SELECT payload,payload_sha256 FROM main.scout_observations_v1
-                    WHERE source=? AND lead_key=? AND retrieved_at=?""",(source,key,stamp)).fetchone()
+                # Compare inside SQLite rather than transferring possibly corrupt payloads.
+                prior=self.db.execute("""SELECT typeof(payload)='text' AND payload=? COLLATE BINARY
+                        AND typeof(payload_sha256)='text' AND payload_sha256=? COLLATE BINARY
+                        FROM main.scout_observations_v1 WHERE source=? AND lead_key=? AND retrieved_at=?""",
+                        (payload,digest,source,key,stamp)).fetchone()
                 if prior is not None:
-                    if prior!=(payload,digest):
+                    if prior!=(1,):
                         raise ValueError("conflicting observation at same retrieval time")
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ArchiveCapacityError("lead archive capacity review required")
-                self.db.execute("INSERT INTO main.scout_observations_v1 VALUES (?,?,?,?,?)",
-                    (source,key,stamp,payload,digest))
+                if self.db.execute("INSERT INTO main.scout_observations_v1 VALUES (?,?,?,?,?)",
+                    (source,key,stamp,payload,digest)).rowcount!=1:
+                    raise ValueError("observation write suppressed")
                 inserted+=1
             if discovery is not None:
                 from .discovery_history import insert_receipt
