@@ -272,3 +272,15 @@ focused local methods passed after reproducing the two initialization
 defects; hosted full regression pending. This demonstrates persistence on
 process exit, not child containment, hardware power-loss resistance or
 authority to clear unresolved recovery state.
+
+## Live marker admission reads (GRI-7 / GRI-9)
+
+RuntimeGuard now uses a strict initialized-marker read for startup, recovery,
+consent preparation, dispatch, status and resume. It validates durability,
+schema, and the bounded token in a single read transaction; missing or
+unexpected schema is never treated as an empty interlock. The legacy optional
+snapshot and low-level diagnostic row reader retain their existing contracts.
+The live read does not modify records, join a caller transaction or grant
+cleanup authority. This is not protection against arbitrary database writers
+or OS process containment. Five local SQLite test methods passed; two
+RuntimeGuard integration methods and full hosted regression remain pending.

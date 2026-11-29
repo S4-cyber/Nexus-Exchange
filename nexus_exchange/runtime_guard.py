@@ -83,7 +83,7 @@ class RuntimeGuard:
             self._persist("halted","startup")
             self.recovered_count=self.events.recover_interrupted(now=self._clock())
             self.recover_council()
-            if launch_marker.pending(self.events.db):
+            if launch_marker.live_pending(self.events.db):
                 # The previous owner did not prove its child drained. A new
                 # OS lock proves exclusive ownership, not process-tree death.
                 self._faulted=True
@@ -179,7 +179,7 @@ class RuntimeGuard:
         if self._faulted or not self.is_set():
             raise PermissionError("halted healthy runtime required for advisory recovery")
         try:
-            if launch_marker.pending(self.events.db):
+            if launch_marker.live_pending(self.events.db):
                 raise PermissionError("advisory process cleanup unconfirmed; quarantine retained")
             path=self._advisory_path()
             if path is None:
@@ -245,7 +245,7 @@ class RuntimeGuard:
         self._advisory_preview=None
         if self._faulted or self.is_set():
             raise PermissionError("Advisory unavailable while halted or faulted")
-        if launch_marker.pending(self.events.db) or self._council_pending() or self._advisory_pending():
+        if launch_marker.live_pending(self.events.db) or self._council_pending() or self._advisory_pending():
             raise PermissionError("outstanding reservation requires halted recovery")
         entries_json=None
         history_pin=None
@@ -317,7 +317,7 @@ class RuntimeGuard:
         self._advisory_active=True
         armed=False
         try:
-            if launch_marker.pending(self.events.db):
+            if launch_marker.live_pending(self.events.db):
                 raise PermissionError("previous advisory cleanup unconfirmed")
             if self._council_pending() or self._advisory_pending():
                 raise PermissionError("outstanding reservation requires halted recovery")
@@ -1102,7 +1102,7 @@ class RuntimeGuard:
             council_escalated_count=self.council_escalated_count,
             advisory_recovered_count=self.advisory_recovered_count,
             advisory_escalated_count=self.advisory_escalated_count,
-            advisory_cleanup_unconfirmed=launch_marker.pending(self.events.db),external_authority=False)
+            advisory_cleanup_unconfirmed=launch_marker.live_pending(self.events.db),external_authority=False)
 
     def _persist(self,state,reason):
         now=self._clock()
@@ -1153,7 +1153,7 @@ class RuntimeGuard:
         try:
             if self._council_pending():
                 raise PermissionError("unfinished Council reservations require halted recovery")
-            if launch_marker.pending(self.events.db):
+            if launch_marker.live_pending(self.events.db):
                 raise PermissionError("advisory process cleanup unconfirmed; quarantine retained")
             if self._advisory_pending():
                 raise PermissionError("unfinished advisory reservations require halted recovery")

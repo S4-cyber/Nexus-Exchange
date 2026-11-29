@@ -38,6 +38,23 @@ class RuntimeGuardTests(unittest.TestCase):
                 self.assertFalse(decide(action,halted=guard.is_set()).allowed)
             self.assertFalse(guard.status()["external_authority"])
 
+    def test_resume_rejects_live_marker_schema_drift(self):
+        with self.guard() as guard:
+            guard.events.db.execute("DROP TABLE advisory_launch_v1")
+            guard.events.db.execute("CREATE VIEW advisory_launch_v1 AS SELECT 1 AS slot, NULL AS reservation_id WHERE 0")
+            with self.assertRaisesRegex(ValueError, "schema"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertFalse(guard.events.db.in_transaction)
+
+    def test_recovery_rejects_live_marker_trigger(self):
+        with self.guard() as guard:
+            guard.events.db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            with self.assertRaisesRegex(ValueError, "trigger"):
+                guard.recover_advisory()
+            self.assertTrue(guard.is_set())
+            self.assertFalse(guard.events.db.in_transaction)
+
     def test_halt_persists_and_reopen_requires_explicit_resume(self):
         with self.guard() as guard:
             guard.resume()

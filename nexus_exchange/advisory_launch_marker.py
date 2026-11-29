@@ -109,6 +109,23 @@ def validate_snapshot(db):
     return _schema_present(db) and pending(db)
 
 
+def live_pending(db):
+    """Check an initialized live interlock, not an optional legacy snapshot."""
+    _autocommit(db)
+    db.execute("BEGIN")
+    try:
+        _require_durability(db)
+        if not _schema_present(db):
+            raise ValueError("missing advisory launch schema")
+        result = pending(db)
+        db.execute("COMMIT")
+        return result
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
+
+
 def _require_mutable_schema(db):
     try:
         if not _schema_present(db):
