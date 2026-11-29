@@ -118,6 +118,64 @@ class RuntimeGuardTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 guard.resume()
 
+    def test_temp_shadow_never_receives_runtime_mutations(self):
+        with self.guard() as guard:
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("CREATE TEMP TABLE runtime_guard_v1 AS SELECT * FROM main.runtime_guard_v1")
+            db.execute("CREATE UNIQUE INDEX temp.shadow_slot ON runtime_guard_v1(slot)")
+            shadow=db.execute("SELECT * FROM temp.runtime_guard_v1").fetchall()
+            guard.resume()
+            self.assertEqual(db.execute("SELECT state,reason,revision FROM main.runtime_guard_v1").fetchone(),
+                ("offline_ready","explicit_resume",previous["revision"]+1))
+            guard.set()
+            self.assertEqual(db.execute("SELECT state,reason,revision FROM main.runtime_guard_v1").fetchone(),
+                ("halted","emergency",previous["revision"]+2))
+            self.assertEqual(db.execute("SELECT * FROM temp.runtime_guard_v1").fetchall(),shadow)
+
+    def test_status_durable_halt_cannot_be_hidden_by_temp_shadow(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            db.execute("CREATE TEMP TABLE runtime_guard_v1 AS SELECT * FROM main.runtime_guard_v1")
+            db.execute("UPDATE main.runtime_guard_v1 SET state='halted',reason='emergency'")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"runtime state disagrees"):
+                guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(db.total_changes,changes)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_already_resumed_runtime_revalidates_primary_state(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            db.execute("UPDATE main.runtime_guard_v1 SET state='halted',reason='emergency'")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"runtime state disagrees"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(db.total_changes,changes)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_repeated_resume_does_not_mutate_healthy_state(self):
+        with self.guard() as guard:
+            guard.resume()
+            before=guard._read()
+            changes=guard.events.db.total_changes
+            guard.resume()
+            self.assertFalse(guard.is_set())
+            self.assertEqual(guard._read(),before)
+            self.assertEqual(guard.events.db.total_changes,changes)
+
     def test_prepare_marker_failure_halts_before_council_inspection(self):
         with self.guard() as guard:
             guard.resume()

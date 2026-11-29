@@ -314,3 +314,17 @@ control-flow probe using copied status/read methods, actual SQLite and a
 substitute marker reader: three reproduced failures, four methods passed
 after correction. Three full RuntimeGuard integration tests added; hosted
 verification pending.
+
+## Durable primary state namespace and active-state agreement (GRI-7 / GRI-9)
+
+Primary runtime schema creation, status reads and UPSERTs explicitly target
+main.runtime_guard_v1 rather than any TEMP shadow. An active session that
+observes a durable halted state now latches the existing persistence fault,
+signals cooperative halt and clears prepared consent without writing during
+status inspection. An already-resumed session validates status before its
+no-op resume returns; a healthy repeated resume does not increment revision.
+A stopped session may legitimately have an earlier persisted ready state if
+persistence failed; the stop event remains authoritative for denial. This
+is not continuous external database monitoring, database authentication or
+OS-level process containment. Four isolated SQLite probe tests passed after
+three original failures; four full integration methods await hosted CI.

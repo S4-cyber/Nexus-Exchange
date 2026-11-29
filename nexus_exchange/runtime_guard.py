@@ -77,7 +77,7 @@ class RuntimeGuard:
             self.events=EventStore(directory/"events.sqlite3")
             self.events.db.execute("PRAGMA synchronous=FULL")
             launch_marker.initialize(self.events.db)
-            self.events.db.execute("""CREATE TABLE IF NOT EXISTS runtime_guard_v1(
+            self.events.db.execute("""CREATE TABLE IF NOT EXISTS main.runtime_guard_v1(
                 slot INTEGER PRIMARY KEY CHECK(slot=1),state TEXT NOT NULL,
                 reason TEXT NOT NULL,revision INTEGER NOT NULL,changed_at TEXT NOT NULL)""")
             self._persist("halted","startup")
@@ -1080,7 +1080,7 @@ class RuntimeGuard:
             CASE WHEN typeof(revision)='integer' THEN revision END,
             CASE WHEN typeof(changed_at)='text' AND length(CAST(changed_at AS BLOB))=32
                  THEN CAST(changed_at AS BLOB) END
-            FROM runtime_guard_v1 LIMIT 2""").fetchall()
+            FROM main.runtime_guard_v1 LIMIT 2""").fetchall()
         if not rows:
             return None
         if len(rows)!=1:
@@ -1107,6 +1107,8 @@ class RuntimeGuard:
             previous=self._read()
             if previous is None:
                 raise ValueError("runtime state missing")
+            if not self.is_set() and previous["state"]!="offline_ready":
+                raise ValueError("persisted runtime state disagrees with active session")
         except BaseException:
             # A failed status read must not leave an engaged runtime active.
             self._stop.set()
@@ -1138,7 +1140,7 @@ class RuntimeGuard:
             revision=1 if old is None else old["revision"]+1
             if revision>MAX_REVISION:
                 raise ValueError("runtime revision limit reached")
-            result=db.execute("""INSERT INTO runtime_guard_v1 VALUES (1,?,?,?,?)
+            result=db.execute("""INSERT INTO main.runtime_guard_v1 VALUES (1,?,?,?,?)
                 ON CONFLICT(slot) DO UPDATE SET state=excluded.state,reason=excluded.reason,
                 revision=excluded.revision,changed_at=excluded.changed_at""",
                 (state,reason,revision,stamp))
@@ -1167,6 +1169,8 @@ class RuntimeGuard:
         if self._faulted:
             raise PermissionError("runtime unavailable; restart and recover")
         if not self._stop.is_set():
+            # An idempotent resume must still validate durable admission state.
+            self.status()
             return
         try:
             if self._council_pending():
