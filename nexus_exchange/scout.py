@@ -18,7 +18,11 @@ def _text(value, limit):
 
 def _timestamp(value):
     value = _text(value, 64)
-    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})', value):
+    # fromisoformat can silently carry out-of-range offset minutes into hours.
+    # Validate the offset components before using it to normalize provenance.
+    if not re.fullmatch(
+            r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?'
+            r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])', value):
         raise ValueError('timestamp requires explicit offset')
     try:
         return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(timezone.utc)
