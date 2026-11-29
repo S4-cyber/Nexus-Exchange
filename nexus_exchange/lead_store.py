@@ -234,13 +234,21 @@ class LeadStore:
         from .discovery_history import read_history
         return read_history(self.db,now=now,limit=limit,halted=halted)
 
-    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,halted=None):
+    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,process_id=None,halted=None):
+        """Project latest saved notices; optionally scope to one UK provider/OCID.
+
+        A scoped result is never an exhaustive or compiled process history.
+        All stored observations are still validated before filtering.
+        """
         _permit(halted)
         now=_now(now)
         if source is not None and (type(source) is not str or source not in {v[0] for v in SOURCES.values()}):
             raise ValueError("invalid source filter")
         if lead_key is not None and (source is None or type(lead_key) is not str or not re.fullmatch("[0-9a-f]{64}",lead_key)):
             raise ValueError("exact lookup requires source and valid lead key")
+        if process_id is not None and (source not in ("uk_tender","uk_contracts")
+                or type(process_id) is not str or not re.fullmatch("ocds-[A-Za-z0-9-]{1,240}",process_id)):
+            raise ValueError("exact UK source and process identity required")
         if type(query) is not str or len(query)>120 or any(ord(c)<32 for c in query):
             raise ValueError("invalid search query")
         if type(limit) is not int or not 1<=limit<=100:
@@ -267,7 +275,8 @@ class LeadStore:
                 # previously observed newer event or ambiguity. Re-observing
                 # the same source/key at the same release time is not a tie.
                 if p["ocid"] is not None:
-                    ocid=p["ocid"]
+                    # No verified equivalence between provider namespaces.
+                    ocid=(src,p["ocid"])
                     released=_timestamp(p["release_date"])
                     prior=uk_latest.get(ocid)
                     if prior is None or released>prior:
@@ -284,6 +293,8 @@ class LeadStore:
                 continue
             if lead_key is not None and p["key"]!=lead_key:
                 continue
+            if process_id is not None and p["ocid"]!=process_id:
+                continue
             if needle not in " ".join((p["title"],p["notice_id"],p["source"])).casefold():
                 continue
             reasons=list(p["blockers"])+["HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED"]
@@ -297,16 +308,20 @@ class LeadStore:
             elif p["deadline"] is None and p["earliest_deadline_date"] is not None and date.fromisoformat(p["earliest_deadline_date"])<=now.date():
                 reasons.append("REPORTED_DEADLINE_DATE_PASSED_OR_TODAY")
             if p["ocid"] is not None:
-                if _timestamp(p["release_date"])<uk_latest[p["ocid"]]:
+                scope=(p["source"],p["ocid"])
+                if _timestamp(p["release_date"])<uk_latest[scope]:
                     reasons.append("LATER_UK_EVENT_IN_ARCHIVE")
-                elif len(uk_ties[p["ocid"]])>1:
+                elif len(uk_ties[scope])>1:
                     reasons.append("AMBIGUOUS_UK_EVENT_IN_ARCHIVE")
             output.append(dict(p,observation_sha256=_digest(_json(p)),blockers=list(dict.fromkeys(reasons)),research_candidate=False,
                 execution_eligible=False,external_authority=False,cash_exposure=None,
                 todo=[dict(key=k,instruction=t,status="needs independent evidence") for k,t in (CONTRACTOR_TASKS if p["source"]=="usaspending" else CHECKS)]))
         if profile is not None:
             output=rank_history(profile,output)
-        return dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
+        result=dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
             evaluated_at=now.isoformat(),source_filter=source,profile_revision=profile_revision(profile) if profile is not None else None,
             matched=len(output),returned=min(len(output),limit),
             truncated=len(output)>limit,leads=output[:limit])
+        if process_id is not None:
+            result.update(process_filter=process_id,process_history_complete=False)
+        return result
