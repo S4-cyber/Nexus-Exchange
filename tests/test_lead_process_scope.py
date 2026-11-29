@@ -1,5 +1,6 @@
 """Provider-scoped archived UK process evidence, using owned transport fixtures."""
 import tempfile
+from datetime import timedelta
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -82,3 +83,64 @@ class LeadProcessScopeTests(unittest.TestCase):
                 ('%'+fts.release(2)["ocid"]+'%',))
             with self.assertRaisesRegex(ValueError,"integrity mismatch"):
                 store.browse(now=NOW,source="uk_tender",process_id=OCID,halted=False)
+
+    def test_adverse_status_survives_reobservation_and_restart(self):
+        inactive=fts.release(1,ocid=OCID,tender=dict(title="Synthetic digital service",
+            status="cancelled",tenderPeriod=dict(endDate="2026-12-02T12:00:00Z")))
+        active=fts.release(1,ocid=OCID)
+        later=NOW+timedelta(minutes=1)
+        repeated=fts_report(active)
+        repeated["leads"][0]["retrieved_at"]=later.isoformat()
+        self.assertTrue(repeated["leads"][0]["research_candidate"])
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"leads.sqlite3"
+            with LeadStore(path) as store:
+                store.record(fts_report(inactive),now=NOW,halted=False)
+                store.record(repeated,now=later,halted=False)
+            with LeadStore(path) as store:
+                result=store.browse(now=later,source="uk_tender",process_id=OCID,halted=False)
+                row=result["leads"][0]
+                self.assertIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",row["blockers"])
+                self.assertTrue(row["research_candidate_at_collection"])
+                self.assertFalse(row["execution_eligible"])
+                distinct=fts.release(2,ocid=OCID,date="2026-11-24T10:00:00Z")
+                store.record(fts_report(distinct),now=later,halted=False)
+                rows={r["notice_id"]:r for r in store.browse(now=later,source="uk_tender",
+                    process_id=OCID,halted=False)["leads"]}
+                self.assertNotIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",rows[distinct["id"]]["blockers"])
+                self.assertIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",rows[active["id"]]["blockers"])
+
+    def test_council_and_ranking_hold_conflicting_status(self):
+        from nexus_exchange.checklist_store import context_for
+        from nexus_exchange.owner_profile import ProfileStore
+        from nexus_exchange.review_ranking import RankingStore
+        from nexus_exchange.scenario_council import ScenarioCouncil
+        from test_owner_profile import profile
+        from test_cash_feasibility import scenario
+        from test_schedule_feasibility import plan
+        inactive=fts.release(1,ocid=OCID,tender=dict(title="Synthetic digital service",
+            status="cancelled",tenderPeriod=dict(endDate="2026-12-02T12:00:00Z")))
+        active=fts.release(1,ocid=OCID)
+        later=NOW+timedelta(minutes=1)
+        repeated=fts_report(active)
+        repeated["leads"][0]["retrieved_at"]=later.isoformat()
+        owner=profile()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            with ProfileStore(root/"owner-profile.sqlite3") as profiles:
+                profiles.save(owner,halted=False)
+            with RankingStore(root/"scout-leads.sqlite3") as store:
+                store.record(fts_report(inactive),now=NOW,halted=False)
+                store.record(repeated,now=later,halted=False)
+                lead=store.browse(now=later,profile=owner,source="uk_tender",halted=False)["leads"][0]
+                key=store.save(context_for(lead),scenario(),plan(),profile=owner,now=later,halted=False)
+                ranked=store.rank_review(profile=owner,now=later,halted=False)["rows"][0]
+                self.assertEqual(ranked["review_tier"],"SOURCE_REVIEW_REQUIRED")
+                self.assertIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",ranked["reasons"])
+            council=ScenarioCouncil(root,halt_check=lambda:False,clock=lambda:later)
+            snapshot=council.inspect(key)
+            self.assertEqual(snapshot["source_hold"],"SOURCE_REVIEW_REQUIRED")
+            self.assertEqual(snapshot["criteria"][0]["state"],"LOCAL_CHECK_FAILS")
+            self.assertIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",snapshot["reasons"])
+            self.assertFalse(snapshot["external_authority"])
+            self.assertFalse((root/"council.sqlite3").exists())

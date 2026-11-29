@@ -15,6 +15,7 @@ from .cf_search import notice_url as cf_url
 from .canada_search import notice_url as canada_url
 from .usaspending_search import award_url, metadata as award_metadata, CONTRACTOR_TASKS
 from .owner_profile import reported_codes, rank_history, profile_revision
+from .uk_release_conflicts import adverse_identity, status_conflict
 
 SOURCES=MappingProxyType({
     "nexus-sam-research-v1":("sam",sam_url),
@@ -286,6 +287,7 @@ class LeadStore:
         latest={}
         uk_latest={}
         uk_ties={}
+        uk_adverse=set()
         records=self.db.execute(f"""SELECT source,lead_key,retrieved_at,{bounded_payload_columns(MAX_PAYLOAD)}
             FROM main.scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
         try:
@@ -298,6 +300,9 @@ class LeadStore:
                     raise ValueError("stored identity mismatch")
                 identity=(src,key)
                 latest.setdefault(identity,p)
+                adverse=adverse_identity(p)
+                if adverse is not None:
+                    uk_adverse.add(adverse)
                 # Retrieval time and the publisher's release time are different.
                 # A later retrieval reporting an older release must not erase a
                 # previously observed newer event or ambiguity. Re-observing
@@ -335,6 +340,8 @@ class LeadStore:
                 reasons.append("REPORTED_DEADLINE_PASSED")
             elif p["deadline"] is None and p["earliest_deadline_date"] is not None and date.fromisoformat(p["earliest_deadline_date"])<=now.date():
                 reasons.append("REPORTED_DEADLINE_DATE_PASSED_OR_TODAY")
+            if status_conflict(p,uk_adverse):
+                reasons.append("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE")
             if p["ocid"] is not None:
                 scope=(p["source"],p["ocid"])
                 if _timestamp(p["release_date"])<uk_latest[scope]:
