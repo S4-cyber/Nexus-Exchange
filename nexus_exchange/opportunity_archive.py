@@ -11,6 +11,7 @@ from .scout import normalize, Opportunity, _timestamp
 from .ocds_adapter import TenderObservation
 from .pipeline import Review
 from .council_screen import screen
+from .decimal_amount import amount_text
 
 MAX_ROWS = 10_000
 MAX_BATCH = 100
@@ -30,7 +31,7 @@ def _encode(item):
     raw = dict(source=o.source, external_id=o.external_id, title=o.title,
         source_url=o.source_url, retrieved_at=o.retrieved_at.isoformat(),
         deadline=o.deadline.isoformat() if o.deadline is not None else None,
-        currency=o.currency, amount=format(o.amount,"f") if o.amount is not None else None)
+        currency=o.currency, amount=amount_text(o.amount) if o.amount is not None else None)
     canonical = normalize(raw)
     if canonical != o:
         raise ValueError("noncanonical opportunity")
@@ -41,7 +42,7 @@ def _encode(item):
     raw["retrieved_at"] = canonical.retrieved_at.isoformat(timespec="microseconds")
     raw["deadline"] = canonical.deadline.isoformat() if canonical.deadline is not None else None
     if canonical.amount is not None:
-        raw["amount"] = format(canonical.amount,"f")
+        raw["amount"] = amount_text(canonical.amount)
         if "." in raw["amount"]:
             raw["amount"] = raw["amount"].rstrip("0").rstrip(".")
     payload = json.dumps(dict(raw=raw,published_at=published.isoformat()),

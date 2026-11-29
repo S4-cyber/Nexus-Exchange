@@ -12,6 +12,7 @@ import re
 from .governor import Action, decide
 from .scout import _text, _timestamp, _url, Opportunity, normalize
 from .council_screen import screen
+from .decimal_amount import amount_text
 
 MAX_SUPPLIERS = 100
 MAX_CODES = 32
@@ -130,7 +131,7 @@ def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,regi
         title=opportunity.title,source_url=opportunity.source_url,
         retrieved_at=opportunity.retrieved_at.isoformat(),
         deadline=opportunity.deadline.isoformat() if opportunity.deadline else None,
-        currency=opportunity.currency,amount=format(opportunity.amount,"f") if opportunity.amount is not None else None))
+        currency=opportunity.currency,amount=amount_text(opportunity.amount) if opportunity.amount is not None else None))
     if canonical != opportunity:
         raise ValueError("noncanonical opportunity")
     result = screen(opportunity,now=now,max_age=max_age)

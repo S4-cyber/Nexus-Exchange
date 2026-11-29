@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import patch
@@ -104,3 +105,21 @@ class AtlasTests(unittest.TestCase):
             self.match([party("supplier",str(i)) for i in range(101)])
         with self.assertRaises(ValueError):
             self.match([party("supplier","s1")],classifications=[])
+
+    def test_model_amount_revalidated_before_formatting_or_matching(self):
+        for amount in (Decimal("1E+1000"), Decimal("1E-1000"),
+                       Decimal("1.00000"), Decimal("-0"), Decimal("sNaN"),
+                       1000, 1000.0, True):
+            with self.subTest(amount=amount), patch(
+                    "builtins.format", side_effect=AssertionError("unexpected render")):
+                with self.assertRaises(ValueError):
+                    self.match([party("supplier","s1")],
+                               op=replace(opportunity(), amount=amount))
+
+    def test_exact_fractional_capacity_boundary(self):
+        op = opportunity(amount="1000.0001")
+        rows = self.match([party("supplier","s1",capacity="1000.0001"),
+                           party("supplier","s2",capacity="1000.0000")], op=op)
+        by_id = {row.supplier.identifier: row for row in rows}
+        self.assertTrue(by_id["s1"].eligible_for_review)
+        self.assertIn("SUPPLIER_CAPACITY_INSUFFICIENT", by_id["s2"].reasons)

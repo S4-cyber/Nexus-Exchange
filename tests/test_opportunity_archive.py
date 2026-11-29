@@ -3,6 +3,8 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from decimal import Decimal
+from unittest.mock import patch
 
 from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.pipeline import evaluate_snapshots
@@ -51,3 +53,25 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 archive.recent(now=NOW,limit=101)
             self.assertEqual(archive.recent(now=NOW), ())
+
+    def test_invalid_model_amount_rejected_before_rendering_and_batch_write(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            for amount in (Decimal("1E+1000"), Decimal("1E-1000"),
+                           Decimal("1.00000"), Decimal("-0"), Decimal("sNaN"),
+                           123, 123.0, True):
+                bad = replace(item, opportunity=replace(item.opportunity, amount=amount))
+                with self.subTest(amount=amount), patch(
+                        "nexus_exchange.decimal_amount.format", create=True,
+                        wraps=format) as render, patch(
+                        "nexus_exchange.opportunity_archive.format", create=True,
+                        wraps=format) as old_render:
+                    with self.assertRaises(ValueError):
+                        archive.record([bad])
+                    render.assert_not_called()
+                    old_render.assert_not_called()
+                with self.assertRaises(ValueError):
+                    archive.record([item, bad])
+                self.assertEqual(archive.recent(now=NOW), ())
+            self.assertEqual(archive.record([item]), 1)
+            self.assertEqual(archive.record([item]), 0)
