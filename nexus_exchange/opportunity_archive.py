@@ -64,6 +64,11 @@ class OpportunityArchive:
             self.db.execute("""CREATE TABLE IF NOT EXISTS main.observations_v1 (
                 opportunity_key TEXT NOT NULL, retrieved_at TEXT NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(opportunity_key,retrieved_at))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.process_lineage_v1 (
+                opportunity_key TEXT PRIMARY KEY NOT NULL, publisher TEXT NOT NULL,
+                ocid TEXT NOT NULL, release_id TEXT NOT NULL)""")
+            self.db.execute("""CREATE INDEX IF NOT EXISTS main.process_lineage_scope_v1
+                ON process_lineage_v1(publisher,ocid)""")
         except BaseException:
             self.db.close()
             raise
@@ -77,7 +82,34 @@ class OpportunityArchive:
     def record(self, observations):
         if type(observations) not in (list,tuple) or len(observations)>MAX_BATCH:
             raise ValueError("bounded observation batch required")
-        rows = [_encode(item) for item in observations]
+        return self._record([_encode(item) for item in observations], ())
+
+    def record_for_process(self,publisher,ocid,observations_by_release):
+        """Atomically register exact source-asserted lineage and observations.
+
+        An explicit importer must supply the original release IDs. Legacy
+        observations are not guessed or backfilled without matching evidence.
+        This records active snapshots only, not completeness or current status.
+        """
+        self._validate_process(publisher,ocid)
+        if type(observations_by_release) is not dict or not 1<=len(observations_by_release)<=MAX_BATCH:
+            raise ValueError("bounded nonempty release mapping required")
+        rows, lineage = [], []
+        for release_id,item in observations_by_release.items():
+            row = _encode(item)
+            digest = release_identity(publisher,{"ocid":ocid,"id":release_id})
+            if item.opportunity.source!=publisher or item.release_key!=digest:
+                raise ValueError("release lineage mismatch")
+            rows.append(row)
+            lineage.append((row[0],publisher,ocid,release_id))
+        return self._record(rows,lineage)
+
+    @staticmethod
+    def _validate_process(publisher,ocid):
+        if _text(publisher,100)!=publisher or _text(ocid,256)!=ocid:
+            raise ValueError("noncanonical process scope")
+
+    def _record(self,rows,lineage):
         inserted = 0
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -98,6 +130,16 @@ class OpportunityArchive:
                     raise ValueError("archive capacity review required")
                 self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
                 inserted += 1
+            for key,publisher,ocid,release_id in lineage:
+                prior = self.db.execute("""SELECT publisher=? AND ocid=? AND release_id=?
+                    FROM main.process_lineage_v1 WHERE opportunity_key=?""",
+                    (publisher,ocid,release_id,key)).fetchone()
+                if prior is not None:
+                    if prior[0]!=1:
+                        raise ValueError("conflicting process lineage")
+                    continue
+                self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
+                    (key,publisher,ocid,release_id))
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
@@ -122,8 +164,8 @@ class OpportunityArchive:
     def history_for_process(self,publisher,ocid,release_ids,*,now,limit=20):
         """Re-screen history for explicitly supplied releases of one process.
 
-        The v1 archive retains hashes, not original process identifiers. This
-        resolves only the supplied exact IDs, not an inferred or exhaustive
+        This resolves only the supplied exact IDs, including legacy observations
+        without recorded process identifiers, not an inferred or exhaustive
         lineage. Missing releases/cancellations may exist: results are historical
         observations, never current tender status or execution authority.
         """
@@ -137,11 +179,41 @@ class OpportunityArchive:
             raise ValueError("duplicate release identity")
         return self._history(now=now,limit=limit,opportunity_keys=keys)
 
+    def known_process_history(self,publisher,ocid,*,now,limit=20):
+        """Re-screen registered releases only; absence is not evidence of closure.
+
+        Fail closed rather than silently truncating a process with too many
+        known release identities. No inference about cancellation or authority.
+        """
+        self._validate_process(publisher,ocid)
+        rows = self.db.execute("""SELECT
+            CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+                THEN opportunity_key ELSE NULL END,
+            CASE WHEN typeof(release_id)='text' AND length(CAST(release_id AS BLOB))<=1024
+                THEN release_id ELSE NULL END
+            FROM main.process_lineage_v1 WHERE publisher=? AND ocid=?
+            ORDER BY opportunity_key LIMIT ?""",(publisher,ocid,MAX_BATCH+1)).fetchall()
+        if len(rows)>MAX_BATCH:
+            raise ValueError("process lineage capacity review required")
+        keys = []
+        for key,release_id in rows:
+            try:
+                expected = _opportunity_key(publisher,release_identity(publisher,
+                    {"ocid":ocid,"id":release_id}))
+            except ValueError as exc:
+                raise ValueError("invalid stored lineage") from exc
+            if key!=expected:
+                raise ValueError("invalid stored lineage")
+            keys.append(key)
+        return self._history(now=now,limit=limit,opportunity_keys=tuple(keys))
+
     def _history(self,*,now,limit,opportunity_keys):
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid history limit")
         if type(now) is not datetime or now.utcoffset() is None:
             raise ValueError("aware evaluation time required")
+        if opportunity_keys == ():
+            return ()
         result=[]
         query="""SELECT opportunity_key,retrieved_at,
             CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
