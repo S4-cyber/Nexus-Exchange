@@ -15,6 +15,9 @@ from .decimal_amount import amount_text
 
 MAX_ROWS = 10_000
 MAX_BATCH = 100
+# Canonical JSON is ASCII escaped; even maximum-length Unicode fields fit.
+# Bound the payload transferred to Python before decoding corrupt local rows.
+MAX_PAYLOAD_BYTES = 40_000
 
 def _encode(item):
     if type(item) is not TenderObservation or type(item.opportunity) is not Opportunity:
@@ -103,10 +106,21 @@ class OpportunityArchive:
         if type(now) is not datetime or now.utcoffset() is None:
             raise ValueError("aware evaluation time required")
         result=[]
-        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,payload FROM main.observations_v1
-            ORDER BY retrieved_at DESC,opportunity_key LIMIT ?""",(limit,))
+        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,
+            CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
+                THEN payload ELSE NULL END
+            FROM main.observations_v1
+            ORDER BY retrieved_at DESC,opportunity_key LIMIT ?""",(MAX_PAYLOAD_BYTES,limit))
         for key,stamp,payload in rows:
-            data=json.loads(payload)
+            if payload is None:
+                raise ValueError("invalid stored observation")
+            try:
+                data=json.loads(payload)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError("invalid stored observation") from exc
+            if (type(data) is not dict or set(data)!={"raw","published_at"}
+                    or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
+                raise ValueError("invalid stored observation")
             o=normalize(data["raw"])
             item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
             if _encode(item)!=(key,stamp,payload):
