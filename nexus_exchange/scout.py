@@ -60,6 +60,11 @@ class Opportunity:
     amount: Decimal | None
 
 
+def _opportunity_key(source, external_id):
+    """Stable key for already validated canonical source and external ID."""
+    return hashlib.sha256(json.dumps([source, external_id], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def normalize(raw):
     if type(raw) is not dict or any(type(k) is not str for k in raw) or set(raw) != _FIELDS:
         raise ValueError('invalid opportunity schema')
@@ -82,7 +87,7 @@ def normalize(raw):
             amount = Decimal(amount)
         except InvalidOperation as exc:
             raise ValueError('invalid decimal amount') from exc
-    key = hashlib.sha256(json.dumps([source, external_id], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+    key = _opportunity_key(source, external_id)
     return Opportunity(key, source, external_id, title, url, retrieved, deadline, currency, amount)
 
 

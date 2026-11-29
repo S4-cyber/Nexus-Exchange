@@ -7,7 +7,8 @@ import json
 import sqlite3
 import re
 from datetime import datetime
-from .scout import normalize, Opportunity, _timestamp
+from .scout import normalize, Opportunity, _timestamp, _text, _opportunity_key
+from .ocds_identity import release_identity
 from .ocds_adapter import TenderObservation
 from .pipeline import Review
 from .council_screen import screen
@@ -106,7 +107,7 @@ class OpportunityArchive:
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""
-        return self._history(now=now,limit=limit,opportunity_key=None)
+        return self._history(now=now,limit=limit,opportunity_keys=None)
 
     def history_for(self,opportunity_key,*,now,limit=20):
         """Re-screen observations for one exact release-derived opportunity key.
@@ -116,9 +117,27 @@ class OpportunityArchive:
         """
         if type(opportunity_key) is not str or not re.fullmatch("[0-9a-f]{64}", opportunity_key):
             raise ValueError("invalid opportunity key")
-        return self._history(now=now,limit=limit,opportunity_key=opportunity_key)
+        return self._history(now=now,limit=limit,opportunity_keys=(opportunity_key,))
 
-    def _history(self,*,now,limit,opportunity_key):
+    def history_for_process(self,publisher,ocid,release_ids,*,now,limit=20):
+        """Re-screen history for explicitly supplied releases of one process.
+
+        The v1 archive retains hashes, not original process identifiers. This
+        resolves only the supplied exact IDs, not an inferred or exhaustive
+        lineage. Missing releases/cancellations may exist: results are historical
+        observations, never current tender status or execution authority.
+        """
+        if type(release_ids) not in (list,tuple) or not 1<=len(release_ids)<=MAX_BATCH:
+            raise ValueError("bounded nonempty release list required")
+        if _text(publisher,100)!=publisher:
+            raise ValueError("noncanonical publisher")
+        keys=tuple(_opportunity_key(publisher,release_identity(publisher,
+            {"ocid":ocid,"id":release_id})) for release_id in release_ids)
+        if len(set(keys))!=len(keys):
+            raise ValueError("duplicate release identity")
+        return self._history(now=now,limit=limit,opportunity_keys=keys)
+
+    def _history(self,*,now,limit,opportunity_keys):
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid history limit")
         if type(now) is not datetime or now.utcoffset() is None:
@@ -129,9 +148,9 @@ class OpportunityArchive:
                 THEN payload ELSE NULL END
             FROM main.observations_v1"""
         params=(MAX_PAYLOAD_BYTES,)
-        if opportunity_key is not None:
-            query += " WHERE opportunity_key=?"
-            params += (opportunity_key,)
+        if opportunity_keys is not None:
+            query += " WHERE opportunity_key IN (" + ",".join("?" for _ in opportunity_keys) + ")"
+            params += opportunity_keys
         query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
         rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
