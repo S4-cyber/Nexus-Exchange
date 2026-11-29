@@ -84,3 +84,23 @@ class ImportLineageTests(unittest.TestCase):
             self.evaluate([release("p1","r1"),invalid])
         with OpportunityArchive(self.db) as archive:
             self.assertEqual(archive.recent(now=NOW),())
+
+    def test_overflow_rolls_back_other_processes_in_same_import(self):
+        initial = self.evaluate([release("p1","r1")])
+        # Each manifest selects one release per process. Separate manifests
+        # supply two new identities for p1 within a single archive transaction.
+        other = self.evaluate([release("p0","r1")])
+        first = self.evaluate([release("p1","r2",2)])
+        second = self.evaluate([release("p1","r3",3)])
+        from unittest.mock import patch
+        with OpportunityArchive(self.db) as archive:
+            archive.record_reviews(initial)
+            with patch("nexus_exchange.opportunity_archive.MAX_BATCH", 3):
+                # Fill the process to three known releases.
+                archive.record_reviews(first + second)
+                overflow = self.evaluate([release("p1","r4",4)])
+                with self.assertRaisesRegex(ValueError, "process lineage capacity"):
+                    archive.record_reviews(other + overflow)
+                self.assertEqual(archive.known_process_history("test","p0",now=NOW),())
+                self.assertEqual(len(archive.known_process_history("test","p1",now=NOW)),3)
+                self.assertEqual(archive.history_for(overflow[0].observation.opportunity.key,now=NOW),())

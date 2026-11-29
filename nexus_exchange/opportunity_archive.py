@@ -166,6 +166,14 @@ class OpportunityArchive:
                     if prior[0]!=1:
                         raise ValueError("conflicting process lineage")
                     continue
+                # Do not create a process that the bounded history reader
+                # cannot retrieve. Existing identities remain idempotent.
+                scope_count = self.db.execute("""SELECT COUNT(*) FROM (
+                    SELECT 1 FROM main.process_lineage_v1
+                    WHERE publisher=? AND ocid=? LIMIT ?)""",
+                    (publisher,ocid,MAX_BATCH)).fetchone()[0]
+                if scope_count>=MAX_BATCH:
+                    raise ValueError("process lineage capacity review required")
                 self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
                     (key,publisher,ocid,release_id))
             self.db.execute("COMMIT")

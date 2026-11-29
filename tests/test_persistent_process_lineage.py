@@ -93,3 +93,33 @@ class PersistentProcessLineageTests(unittest.TestCase):
                     archive.known_process_history("test", "process", now=NOW)
             with self.assertRaises(ValueError):
                 archive.known_process_history("test", "absent", now=NOW, limit=True)
+
+    def test_write_capacity_preserves_history_and_existing_identity(self):
+        with OpportunityArchive(":memory:") as archive:
+            batch = {f"r{i}": observation(f"r{i}") for i in range(100)}
+            self.assertEqual(archive.record_for_process("test", "process", batch), 100)
+            self.assertEqual(archive.record_for_process("test", "process", {"r99": batch["r99"]}), 0)
+            self.assertEqual(archive.record_for_process("test", "process", {"r99": observation("r99", day=5)}), 1)
+            extra = observation("extra")
+            with self.assertRaisesRegex(ValueError, "process lineage capacity"):
+                archive.record_for_process("test", "process", {"extra": extra})
+            self.assertEqual(archive.history_for(extra.opportunity.key, now=NOW), ())
+            self.assertEqual(len(archive.known_process_history("test", "process", now=NOW, limit=100)), 100)
+            self.assertFalse(archive.db.in_transaction)
+            self.assertEqual(archive.record_for_process("other", "process",
+                {"extra": observation("extra", publisher="other")}), 1)
+            self.assertEqual(archive.record_for_process("test", "other",
+                {"extra": observation("extra", ocid="other")}), 1)
+
+    def test_legacy_registration_at_capacity_preserves_unregistered_observation(self):
+        with OpportunityArchive(":memory:") as archive:
+            archive.record_for_process("test", "process", {"r1": observation()})
+            extra = observation("r2")
+            archive.record([extra])
+            archive.db.execute("CREATE TEMP TABLE process_lineage_v1 AS SELECT * FROM main.process_lineage_v1 WHERE 0")
+            with patch("nexus_exchange.opportunity_archive.MAX_BATCH", 1):
+                with self.assertRaisesRegex(ValueError, "process lineage capacity"):
+                    archive.record_for_process("test", "process", {"r2": extra})
+                self.assertEqual(len(archive.known_process_history("test", "process", now=NOW)), 1)
+            self.assertEqual(archive.history_for(extra.opportunity.key, now=NOW)[0].observation, extra)
+            self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM temp.process_lineage_v1").fetchone()[0], 0)
