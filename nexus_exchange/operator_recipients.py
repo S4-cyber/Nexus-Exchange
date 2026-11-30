@@ -129,9 +129,23 @@ def render_correspondence(draft,candidate,*,halted=None):
 
 # Bound all projected columns in SQLite, before Python materializes a damaged row.
 # Do not filter out corrupt rows: NULL sentinels must fail closed in _decode.
-_READ_COLUMNS = ", ".join(f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} THEN {column} END"
+_READ_COLUMNS = ", ".join(f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} THEN CAST({column} AS BLOB) END"
              for column,limit in (("recipient_id",64),("plan_id",64),("draft_id",64),
                                   ("recorded_at",40),("payload","?"),("digest",64)))
+
+def _projected_row(row):
+    try:
+        return tuple(value.decode("ascii") if type(value) is bytes else None for value in row)
+    except UnicodeDecodeError:
+        raise ValueError("recipient storage integrity mismatch") from None
+
+
+def _single_row(cursor):
+    rows = cursor.fetchmany(2)
+    if len(rows) > 1:
+        raise ValueError("duplicate recipient storage identity")
+    return _projected_row(rows[0]) if rows else None
+
 
 def _decode(row):
     key,plan_id,draft_id,stamp,payload,digest=row
@@ -215,8 +229,8 @@ class RecipientStore:
                 if self.db.execute("SELECT 1 FROM "+catalog+" WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1",
                         ("operator_recipients_v1",)).fetchone() is not None:
                     raise ValueError("unexpected recipient storage trigger")
-            row=self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=?",
-                (MAX_PAYLOAD,key)).fetchone()
+            row=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=? LIMIT 2",
+                (MAX_PAYLOAD,key)))
             if row is not None:
                 existing=_decode(row)
                 if existing["candidate"]!=candidate or stamp<existing["recorded_at"]:
@@ -230,8 +244,8 @@ class RecipientStore:
             row=(key,scope["plan_id"],scope["draft_id"],stamp,payload,digest)
             _decode(row)
             inserted=self.db.execute("INSERT INTO main.operator_recipients_v1 VALUES (?,?,?,?,?,?)",row)
-            stored=self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=?",
-                (MAX_PAYLOAD,key)).fetchone()
+            stored=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=? LIMIT 2",
+                (MAX_PAYLOAD,key)))
             if inserted.rowcount!=1 or stored!=row or _decode(stored)!=data:
                 raise ValueError("recipient storage publication mismatch")
             return _view(data)
@@ -246,9 +260,14 @@ class RecipientStore:
             ORDER BY recorded_at DESC,recipient_id LIMIT ?""",
             (MAX_PAYLOAD,scope["plan_id"],scope["draft_id"],limit+1)).fetchall()
         records=[]
+        seen=set()
         for row in rows:
-            data=_decode(row)
+            data=_decode(_projected_row(row))
             _for_draft(draft,data["candidate"])
+            key=data["candidate"]["recipient_id"]
+            if key in seen:
+                raise ValueError("duplicate recipient storage identity")
+            seen.add(key)
             records.append(_view(data))
         return dict(scope=scope,rows=records[:limit],truncated=len(records)>limit,
             historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
@@ -259,9 +278,9 @@ class RecipientStore:
         _permit(halted)
         scope=_scope(draft)
         _hash(recipient_id)
-        row=self.db.execute("SELECT "+_READ_COLUMNS+"""
-            FROM main.operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=?""",
-            (MAX_PAYLOAD,recipient_id,scope["plan_id"],scope["draft_id"])).fetchone()
+        row=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+"""
+            FROM main.operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=? LIMIT 2""",
+            (MAX_PAYLOAD,recipient_id,scope["plan_id"],scope["draft_id"])))
         if row is None:
             return None
         data=_decode(row)

@@ -262,3 +262,49 @@ class RecipientTests(unittest.TestCase):
                     read()
                 self.assertFalse(store.db.in_transaction)
             self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.operator_recipients_v1").fetchone(),(1,))
+
+    def test_recipient_invalid_utf8_is_sanitized_and_recovery_preserves_record(self):
+        rfq=draft()
+        candidate=self.prepare()
+        key=candidate["recipient_id"]
+        with RecipientStore(self.path) as store:
+            saved=store.save(rfq,candidate,now=NOW,confirmed=True,halted=False)
+            original=store.db.execute("SELECT * FROM main.operator_recipients_v1").fetchone()
+            reads=(
+                lambda:store.get(rfq,key,halted=False),
+                lambda:store.list_draft(rfq,halted=False),
+                lambda:store.save(rfq,candidate,now=NOW,confirmed=True,halted=False),
+            )
+            for column,index in (("recorded_at",3),("payload",4),("digest",5)):
+                store.db.execute("UPDATE main.operator_recipients_v1 SET "+column+"=CAST(X'FF' AS TEXT)")
+                for read in reads:
+                    with self.subTest(column=column,read=read):
+                        with self.assertRaisesRegex(ValueError,"^recipient storage integrity mismatch$"):
+                            read()
+                        self.assertFalse(store.db.in_transaction)
+                store.db.execute("UPDATE main.operator_recipients_v1 SET "+column+"=?",(original[index],))
+            self.assertEqual(store.get(rfq,key,halted=False),saved)
+            self.assertEqual(store.list_draft(rfq,halted=False)["rows"],[saved])
+            self.assertEqual(store.save(rfq,candidate,now=NOW,confirmed=True,halted=False),saved)
+
+    def test_recipient_duplicate_identity_rejected_in_damaged_schema(self):
+        rfq=draft()
+        candidate=self.prepare()
+        key=candidate["recipient_id"]
+        with RecipientStore(self.path) as store:
+            saved=store.save(rfq,candidate,now=NOW,confirmed=True,halted=False)
+            store.db.execute("CREATE TABLE damaged AS SELECT * FROM main.operator_recipients_v1")
+            store.db.execute("DROP TABLE main.operator_recipients_v1")
+            store.db.execute("ALTER TABLE damaged RENAME TO operator_recipients_v1")
+            store.db.execute("INSERT INTO main.operator_recipients_v1 SELECT * FROM main.operator_recipients_v1")
+            for read in (
+                lambda:store.get(rfq,key,halted=False),
+                lambda:store.list_draft(rfq,limit=1,halted=False),
+                lambda:store.save(rfq,candidate,now=NOW,confirmed=True,halted=False),
+            ):
+                with self.assertRaisesRegex(ValueError,"duplicate recipient storage identity"):
+                    read()
+                self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.operator_recipients_v1").fetchone(),(2,))
+            store.db.execute("DELETE FROM main.operator_recipients_v1 WHERE rowid=(SELECT MAX(rowid) FROM main.operator_recipients_v1)")
+            self.assertEqual(store.get(rfq,key,halted=False),saved)
