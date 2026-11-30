@@ -15,7 +15,7 @@ from .cf_search import notice_url as cf_url
 from .canada_search import notice_url as canada_url
 from .usaspending_search import award_url, metadata as award_metadata, CONTRACTOR_TASKS
 from .owner_profile import reported_codes, rank_history, profile_revision
-from .uk_release_conflicts import adverse_identity, status_conflict
+from .uk_release_conflicts import ProcessIdentityReview, adverse_identity, status_conflict
 
 SOURCES=MappingProxyType({
     "nexus-sam-research-v1":("sam",sam_url),
@@ -288,6 +288,7 @@ class LeadStore:
         uk_latest={}
         uk_ties={}
         uk_adverse=set()
+        process_review=ProcessIdentityReview()
         records=self.db.execute(f"""SELECT source,lead_key,retrieved_at,{bounded_payload_columns(MAX_PAYLOAD)}
             FROM main.scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
         try:
@@ -300,6 +301,7 @@ class LeadStore:
                     raise ValueError("stored identity mismatch")
                 identity=(src,key)
                 latest.setdefault(identity,p)
+                process_review.observe(p)
                 adverse=adverse_identity(p)
                 if adverse is not None:
                     uk_adverse.add(adverse)
@@ -340,6 +342,8 @@ class LeadStore:
                 reasons.append("REPORTED_DEADLINE_PASSED")
             elif p["deadline"] is None and p["earliest_deadline_date"] is not None and date.fromisoformat(p["earliest_deadline_date"])<=now.date():
                 reasons.append("REPORTED_DEADLINE_DATE_PASSED_OR_TODAY")
+            if process_review.conflicts(p):
+                reasons.append("UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE")
             if status_conflict(p,uk_adverse):
                 reasons.append("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE")
             if p["ocid"] is not None:

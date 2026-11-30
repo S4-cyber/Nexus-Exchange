@@ -27,3 +27,23 @@ def status_conflict(row, adverse):
     identity = _identity(row)
     return (identity is not None and row["research_candidate_at_collection"] is True
             and identity in adverse)
+
+
+class ProcessIdentityReview:
+    """Track contradictory process assignments in one bounded archive scan."""
+
+    def __init__(self):
+        self._first = {}
+        self._conflicts = set()
+
+    def observe(self, row):
+        identity = _identity(row)
+        if identity is not None:
+            source, key, ocid = identity
+            scope = (source, key)
+            if self._first.setdefault(scope, ocid) != ocid:
+                self._conflicts.add(scope)
+
+    def conflicts(self, row):
+        identity = _identity(row)
+        return identity is not None and identity[:2] in self._conflicts

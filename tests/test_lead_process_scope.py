@@ -144,3 +144,41 @@ class LeadProcessScopeTests(unittest.TestCase):
             self.assertIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",snapshot["reasons"])
             self.assertFalse(snapshot["external_authority"])
             self.assertFalse((root/"council.sqlite3").exists())
+
+
+    def test_process_reassignment_holds_council_and_ranking(self):
+        from nexus_exchange.checklist_store import context_for
+        from nexus_exchange.owner_profile import ProfileStore
+        from nexus_exchange.review_ranking import RankingStore
+        from nexus_exchange.scenario_council import ScenarioCouncil
+        from test_owner_profile import profile
+        from test_cash_feasibility import scenario
+        from test_schedule_feasibility import plan
+        original=fts.release(1,ocid=OCID)
+        revised=fts.release(1,ocid="ocds-reassigned-process")
+        later=NOW+timedelta(minutes=1)
+        repeated=fts_report(revised)
+        repeated["leads"][0]["retrieved_at"]=later.isoformat()
+        self.assertTrue(repeated["leads"][0]["research_candidate"])
+        owner=profile()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            with ProfileStore(root/"owner-profile.sqlite3") as profiles:
+                profiles.save(owner,halted=False)
+            with RankingStore(root/"scout-leads.sqlite3") as store:
+                store.record(fts_report(original),now=NOW,halted=False)
+                store.record(repeated,now=later,halted=False)
+                lead=store.browse(now=later,source="uk_tender",process_id=revised["ocid"],
+                                  profile=owner,halted=False)["leads"][0]
+                self.assertIn("UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE",lead["blockers"])
+                self.assertNotIn("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE",lead["blockers"])
+                key=store.save(context_for(lead),scenario(),plan(),profile=owner,now=later,halted=False)
+                ranked=store.rank_review(profile=owner,now=later,halted=False)["rows"][0]
+                self.assertEqual(ranked["review_tier"],"SOURCE_REVIEW_REQUIRED")
+                self.assertIn("UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE",ranked["reasons"])
+            council=ScenarioCouncil(root,halt_check=lambda:False,clock=lambda:later)
+            snapshot=council.inspect(key)
+            self.assertEqual(snapshot["source_hold"],"SOURCE_REVIEW_REQUIRED")
+            self.assertEqual(snapshot["criteria"][0]["state"],"LOCAL_CHECK_FAILS")
+            self.assertIn("UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE",snapshot["reasons"])
+            self.assertFalse(snapshot["external_authority"])
