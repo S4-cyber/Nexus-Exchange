@@ -89,6 +89,36 @@ class DigitalDeliverableTests(unittest.TestCase):
         return dict(context=context,requirements=declaration,expected_scope=review_scope(review),
                     raw=raw,right_raw=right_raw,confirmed=True)
 
+
+    def test_duplicate_summary_exact_saved_plan_and_qa(self):
+        from nexus_exchange.digital_deliverable import DUPLICATE_FORMAT
+        from nexus_exchange.operator_workflow import workflow_plan, preview_progress
+        raw=b'id,name,category\n001,Alpha,A\n002,Alpha,A\n003,Alpha,a\n004,Beta,A\n'
+        specification=spec(raw,expected_rows=4)
+        result=self.guard.produce_csv_deliverable(self.key,raw=raw,specification=specification,
+            confirmed=True,operation="DUPLICATE_SUMMARY")
+        expected=(b'"metric","value"\r\n"distinct_groups","3"\r\n"duplicate_groups","1"\r\n'
+                  b'"duplicate_rows","2"\r\n"largest_group","2"\r\n"redundant_rows","1"\r\n"total_rows","4"\r\n')
+        self.assertEqual(result["artifact"],expected)
+        self.assertEqual(result["contract"]["format"],DUPLICATE_FORMAT)
+        self.assertEqual(result["report"]["rows"],6)
+        self.assertIs(result["report"]["external_authority"],False)
+        self.assertIs(result["report"]["buyer_accepted"],False)
+        self.assertEqual(workflow_plan(result["contract"],halted=False)["template"]["source_count"],1)
+        self.assertEqual(preview_progress(result,halted=False)["phase"],"PREVIEW")
+        with self.assertRaises(DeliverableError):
+            verify_csv(result["contract"],raw,expected.replace(b'"duplicate_rows","2"',b'"duplicate_rows","3"'),halted=False)
+        with self.assertRaises(PermissionError):
+            self.guard.produce_csv_deliverable(self.key,raw=raw,specification=specification,
+                confirmed=False,operation="DUPLICATE_SUMMARY")
+
+    def test_duplicate_summary_rejects_key_only_and_non_csv(self):
+        snap=self.guard.council_action("inspect",self.key)
+        with self.assertRaises(DeliverableError):
+            build_contract(snap,spec(columns=["id"]),halted=False,operation="DUPLICATE_SUMMARY")
+        with self.assertRaises(DeliverableError):
+            build_contract(snap,spec(),halted=False,source_format=JSON_SOURCE,operation="DUPLICATE_SUMMARY")
+
     def test_scoped_service_sample_all_four_actual_routes(self):
         from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
         for raw, specification, capability, right, expected in (

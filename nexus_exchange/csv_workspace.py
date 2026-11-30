@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 from .checklist_store import _hash
-from .digital_deliverable import _spec, _source_contract_format, CSV_SOURCE, JSON_SOURCE, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT
+from .digital_deliverable import _spec, _source_contract_format, CSV_SOURCE, JSON_SOURCE, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT, DUPLICATE_FORMAT
 from .deliverable_files import preview_pins
 from .obligation_workspace import validate_record, open_obligation_window
 from .operator_workflow import preview_progress, export_progress, historical_progress, template_text, progress_text
@@ -132,7 +132,7 @@ def preview_text(result):
         input_rows+=" left / "+str(result["contract"]["specification"]["right_expected_rows"])+" right"
     lines=["LOCAL WORK SAMPLE — not customer acceptance or commercial authority",
            "Source: "+("flat JSON string records" if result["contract"]["format"]==JSON_FORMAT else "CSV"),
-           "Service: "+("Two-file key reconciliation (key and flags only)" if reconcile else "Column quality profile (aggregate statistics)" if result["contract"]["format"]==PROFILE_FORMAT else "Field-preserving CSV output"),
+           "Service: "+("Two-file key reconciliation (key and flags only)" if reconcile else "Column quality profile (aggregate statistics)" if result["contract"]["format"]==PROFILE_FORMAT else "Exact duplicate summary (aggregate counts only)" if result["contract"]["format"]==DUPLICATE_FORMAT else "Field-preserving CSV output"),
            "Input rows: "+input_rows+" | output rows: "+str(report["rows"])+" | bytes: "+str(report["artifact_bytes"]),
            "Contract: "+pins["expected_contract"],"Artifact: "+pins["expected_artifact"],
            "QA: "+", ".join(report["checks"]),"",

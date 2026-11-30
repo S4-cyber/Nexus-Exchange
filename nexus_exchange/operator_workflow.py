@@ -6,7 +6,7 @@ historical projection reconstructs the workflow from the existing obligation
 ledger, without claiming to re-read historical sources or prove publication.
 """
 from .digital_deliverable import (
-    FORMAT as CSV_FORMAT, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT,
+    FORMAT as CSV_FORMAT, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT, DUPLICATE_FORMAT,
     _contract, _checks, _permit, _FLAGS,
 )
 from .deliverable_obligations import artifact_reference, _qa
@@ -18,6 +18,10 @@ PROGRESS_FORMAT="nexus-local-operator-workflow-progress-v1"
 FLAGS=tuple(dict.fromkeys((*_FLAGS,"commercial_delivery_completed",
                           "human_review_verified","publication_independently_verified")))
 _SERVICES={
+    DUPLICATE_FORMAT:("CSV exact duplicate summary",1,
+                      "Validate exact CSV schema, unique keys and at least one non-key column.",
+                      "Count exact groups across all non-key fields; emit only six aggregate metrics.",
+                      "Recompute groups using separate sorted grouping and compare canonical CSV bytes."),
     CSV_FORMAT:("CSV standardization",1,
                 "Validate exact CSV columns, unique key and declared row count.",
                 "Sort by exact key and reorder columns; preserve every original field.",
