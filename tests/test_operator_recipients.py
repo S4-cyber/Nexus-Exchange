@@ -223,3 +223,42 @@ class RecipientTests(unittest.TestCase):
             self.assertEqual(saved,store.get(rfq,candidate["recipient_id"],halted=False))
         with RecipientStore(self.path,existing_only=True) as store:
             self.assertEqual(saved,store.get(rfq,candidate["recipient_id"],halted=False))
+
+    def test_temporary_namespace_cannot_hide_or_divert_recipient_history(self):
+        rfq=draft()
+        first=self.prepare()
+        second=self.prepare(contact(email="sales@example.org"))
+        with RecipientStore(self.path) as store:
+            saved=store.save(rfq,first,now=NOW,confirmed=True,halted=False)
+            store.db.execute("CREATE TEMP TABLE operator_recipients_v1 AS "
+                             "SELECT * FROM main.operator_recipients_v1 WHERE 0")
+            self.assertEqual(store.get(rfq,first["recipient_id"],halted=False),saved)
+            self.assertEqual(store.list_draft(rfq,halted=False)["rows"],[saved])
+            self.assertEqual(store.save(rfq,first,now=NOW,confirmed=True,halted=False),saved)
+            with patch("nexus_exchange.operator_recipients.MAX_RECIPIENTS",1):
+                with self.assertRaisesRegex(ValueError,"recipient storage capacity"):
+                    store.save(rfq,second,now=NOW,confirmed=True,halted=False)
+            other=store.save(rfq,second,now=NOW,confirmed=True,halted=False)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.operator_recipients_v1").fetchone(),(0,))
+            self.assertFalse(store.db.in_transaction)
+        with RecipientStore(self.path,existing_only=True) as store:
+            self.assertEqual(store.get(rfq,first["recipient_id"],halted=False),saved)
+            self.assertEqual(store.get(rfq,second["recipient_id"],halted=False),other)
+
+    def test_valid_temporary_copy_cannot_mask_corrupt_permanent_recipient(self):
+        rfq=draft()
+        candidate=self.prepare()
+        with RecipientStore(self.path) as store:
+            store.save(rfq,candidate,now=NOW,confirmed=True,halted=False)
+            store.db.execute("CREATE TEMP TABLE operator_recipients_v1 AS "
+                             "SELECT * FROM main.operator_recipients_v1")
+            store.db.execute("UPDATE main.operator_recipients_v1 SET payload='{}'")
+            for read in (
+                lambda:store.get(rfq,candidate["recipient_id"],halted=False),
+                lambda:store.list_draft(rfq,halted=False),
+                lambda:store.save(rfq,candidate,now=NOW,confirmed=True,halted=False),
+            ):
+                with self.assertRaisesRegex(ValueError,"recipient storage integrity mismatch"):
+                    read()
+                self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.operator_recipients_v1").fetchone(),(1,))

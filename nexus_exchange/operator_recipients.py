@@ -171,14 +171,14 @@ class RecipientStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            if existing_only and self.db.execute("SELECT type FROM sqlite_master WHERE name=?",
+            if existing_only and self.db.execute("SELECT type FROM main.sqlite_master WHERE name=?",
                     ("operator_recipients_v1",)).fetchone()!=("table",):
                 raise ValueError("recipient storage schema missing")
             if not existing_only:
-                self.db.execute("""CREATE TABLE IF NOT EXISTS operator_recipients_v1(
+                self.db.execute("""CREATE TABLE IF NOT EXISTS main.operator_recipients_v1(
                     recipient_id TEXT PRIMARY KEY,plan_id TEXT NOT NULL,draft_id TEXT NOT NULL,
                     recorded_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL)""")
-                self.db.execute("""CREATE INDEX IF NOT EXISTS operator_recipient_scope_v1
+                self.db.execute("""CREATE INDEX IF NOT EXISTS main.operator_recipient_scope_v1
                     ON operator_recipients_v1(plan_id,draft_id,recorded_at DESC,recipient_id)""")
         except BaseException:
             self.db.close()
@@ -211,26 +211,26 @@ class RecipientStore:
         scope=candidate["scope"]
         with self._transaction():
             # Do not allow a damaged database to suppress or rewrite a declaration.
-            for catalog in ("sqlite_master", "sqlite_temp_master"):
+            for catalog in ("main.sqlite_master", "temp.sqlite_master"):
                 if self.db.execute("SELECT 1 FROM "+catalog+" WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1",
                         ("operator_recipients_v1",)).fetchone() is not None:
                     raise ValueError("unexpected recipient storage trigger")
-            row=self.db.execute("SELECT "+_READ_COLUMNS+" FROM operator_recipients_v1 WHERE recipient_id=?",
+            row=self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=?",
                 (MAX_PAYLOAD,key)).fetchone()
             if row is not None:
                 existing=_decode(row)
                 if existing["candidate"]!=candidate or stamp<existing["recorded_at"]:
                     raise ValueError("recipient replay mismatch or clock moved backward")
                 return _view(existing)
-            if self.db.execute("SELECT COUNT(*) FROM operator_recipients_v1").fetchone()[0]>=MAX_RECIPIENTS:
+            if self.db.execute("SELECT COUNT(*) FROM main.operator_recipients_v1").fetchone()[0]>=MAX_RECIPIENTS:
                 raise ValueError("recipient storage capacity review required")
             data=dict(version=1,candidate=candidate,recorded_at=stamp)
             payload=_json(data)
             digest=_digest(payload)
             row=(key,scope["plan_id"],scope["draft_id"],stamp,payload,digest)
             _decode(row)
-            inserted=self.db.execute("INSERT INTO operator_recipients_v1 VALUES (?,?,?,?,?,?)",row)
-            stored=self.db.execute("SELECT "+_READ_COLUMNS+" FROM operator_recipients_v1 WHERE recipient_id=?",
+            inserted=self.db.execute("INSERT INTO main.operator_recipients_v1 VALUES (?,?,?,?,?,?)",row)
+            stored=self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=?",
                 (MAX_PAYLOAD,key)).fetchone()
             if inserted.rowcount!=1 or stored!=row or _decode(stored)!=data:
                 raise ValueError("recipient storage publication mismatch")
@@ -242,7 +242,7 @@ class RecipientStore:
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid recipient history limit")
         rows=self.db.execute("SELECT "+_READ_COLUMNS+"""
-            FROM operator_recipients_v1 WHERE plan_id=? AND draft_id=?
+            FROM main.operator_recipients_v1 WHERE plan_id=? AND draft_id=?
             ORDER BY recorded_at DESC,recipient_id LIMIT ?""",
             (MAX_PAYLOAD,scope["plan_id"],scope["draft_id"],limit+1)).fetchall()
         records=[]
@@ -260,7 +260,7 @@ class RecipientStore:
         scope=_scope(draft)
         _hash(recipient_id)
         row=self.db.execute("SELECT "+_READ_COLUMNS+"""
-            FROM operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=?""",
+            FROM main.operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=?""",
             (MAX_PAYLOAD,recipient_id,scope["plan_id"],scope["draft_id"])).fetchone()
         if row is None:
             return None
