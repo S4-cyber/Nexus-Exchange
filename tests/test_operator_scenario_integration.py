@@ -284,3 +284,21 @@ class OperatorRuntimeTests(unittest.TestCase):
         self.assertFalse(updated["reply_authenticated"])
         self.assertFalse(updated["send_enabled"])
         self.assertEqual(self.guard.operator_action("thread_history",self.key,**scope),updated)
+
+    def test_runtime_reviewed_save_requires_exact_preview_before_write(self):
+        self.guard.resume()
+        preview=self.call('prepare')
+        args=dict(expected_draft_id=preview['draft_id'],confirmed=True)
+        with self.assertRaises(PermissionError):
+            self.call('save_reviewed',**dict(args,confirmed=False))
+        with self.assertRaises(ValueError):
+            self.call('save_reviewed',supplier=self.supplier(capacity='2000.00'),**args)
+        with self.assertRaises(ValueError):
+            self.call('save_reviewed',**dict(args,expected_draft_id='bad'))
+        self.assertFalse((self.directory/'operator.sqlite3').exists())
+        saved=self.call('save_reviewed',**args)
+        self.assertEqual(saved['draft'],preview)
+        self.assertFalse(saved['send_enabled'])
+        self.guard.set()
+        with self.assertRaises(PermissionError):
+            self.call('save_reviewed',**args)

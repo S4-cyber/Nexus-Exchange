@@ -166,3 +166,19 @@ class OperatorScenarioTests(unittest.TestCase):
         for flag in ('external_authority','send_enabled','recipient_verified','reviewer_authenticated','current_decision'):
             self.assertIs(result[flag],False)
         self.assertTrue(result['supplier_scope_pinned'])
+
+    def test_reviewed_save_rejects_changed_scope_before_storage(self):
+        preview=self.prepare()
+        args=dict(region='US-CA',items=items(),expected_draft_id=preview['draft_id'])
+        for value in (None,False,1):
+            with self.assertRaises(PermissionError):
+                self.adapter.save_reviewed(PLAN,{},confirmed=value,**args)
+        self.normalize.return_value=party(capacity=Decimal('2000'))
+        with self.assertRaisesRegex(ValueError,'preview again'):
+            self.adapter.save_reviewed(PLAN,{},confirmed=True,**args)
+        self.assertFalse((self.directory/'operator.sqlite3').exists())
+        self.normalize.return_value=party()
+        result=self.adapter.save_reviewed(PLAN,{},confirmed=True,**args)
+        self.assertEqual(result['draft'],preview)
+        self.assertFalse(result['external_authority'])
+        self.assertFalse(result['send_enabled'])

@@ -92,6 +92,18 @@ class OperatorWorkspace:
         self._permit()
         return self._record(self._call('save',supplier=parse_supplier(fields),region=region,items=parse_items(text)))
 
+    def save_reviewed(self,fields,region,text,expected,*,confirmed=None):
+        self._permit()
+        if confirmed is not True:
+            raise PermissionError('explicit local draft save confirmation required')
+        expected=self._draft(expected)
+        result=self._record(self._call('save_reviewed',supplier=parse_supplier(fields),
+            region=region,items=parse_items(text),expected_draft_id=expected['draft_id'],
+            confirmed=True),expected['draft_id'])
+        if result['draft']!=expected:
+            raise ValueError('saved draft differs from reviewed preview')
+        return result
+
     def history_list(self,limit=100):
         self._permit()
         if type(limit) is not int or not 1<=limit<=100:
@@ -162,14 +174,14 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         tree.heading(key,text=label); tree.column(key,width=width,anchor='w')
     tree.pack(fill='x',padx=5,pady=5)
     detail=ScrolledText(history,wrap='word',state='disabled'); detail.pack(fill='both',expand=True,padx=5,pady=4)
-    records={}; displayed=None; timer=None; closed=False
+    records={}; displayed=None; reviewed=None; timer=None; closed=False
 
     def write(widget,text):
         widget.configure(state='normal'); widget.delete('1.0','end'); widget.insert('end',text); widget.configure(state='disabled')
 
     def clear(message):
-        nonlocal displayed
-        displayed=None; records.clear()
+        nonlocal displayed, reviewed
+        reviewed=None; displayed=None; records.clear()
         for key in tree.get_children(): tree.delete(key)
         write(current,''); write(detail,''); status.configure(text=message)
         clear_quotes()
@@ -182,10 +194,13 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     def arguments(): return fields(),region.get(),item_input.get('1.0','end-1c')
 
     def prepare():
+        nonlocal reviewed
+        reviewed=None
         try:
             result=workspace.prepare(*arguments())
+            reviewed=result
             write(current,'Draft fingerprint: '+result['draft_id']+'\n\n'+render_rfq(result,halted=False))
-            status.configure(text='Unverified local preview; not saved or authorized.')
+            status.configure(text='Unverified local preview; not saved or authorized. Select Save reviewed draft to save this exact draft.')
             tabs.select(compose)
             return result
         except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc: error(exc)
@@ -220,8 +235,12 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc: error(exc)
 
     def save():
+        nonlocal reviewed
         try:
-            result=workspace.save(*arguments())
+            if reviewed is None:
+                raise ValueError('preview the draft before saving')
+            result=workspace.save_reviewed(*arguments(),reviewed,confirmed=True)
+            reviewed=None
             key=result['draft']['draft_id']
             write(current,'Saved immutable draft: '+key+'\n\n'+render_rfq(result['draft'],halted=False))
             refresh(key)
@@ -245,6 +264,8 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc: error(exc)
 
     def changed(*_):
+        nonlocal reviewed
+        reviewed=None
         write(current,'')
         status.configure(text='Declaration or inputs edited; preview cleared. Saved drafts remain immutable.')
 
@@ -268,7 +289,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
                 except tk.TclError: pass
 
     buttons=ttk.Frame(content); buttons.pack(before=form, pady=4)
-    for label,callback in (('Preview draft',prepare),('Save immutable draft',save),('Refresh saved drafts',refresh)):
+    for label,callback in (('Preview draft',prepare),('Save reviewed draft',save),('Refresh saved drafts',refresh)):
         ttk.Button(buttons,text=label,command=callback).pack(side='left',padx=4)
     ack_button=ttk.Button(buttons,text='Acknowledge selected locally',command=acknowledge,state='disabled'); ack_button.pack(side='left',padx=4)
     from .correspondence_workspace import CorrespondenceWorkspace, open_correspondence_window
@@ -300,6 +321,8 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         for key,value in sample.items(): values[key].set(value)
         region.set('US-CA'); item_input.insert('1.0','Document indexing | 10 | hour | NAICS | 518210')
         window.update_idletasks(); window.update()
+        if save() is not None:
+            raise RuntimeError('Operator GUI allowed save without preview')
         preview=prepare(); saved=save()
         if preview is None or saved is None or saved['draft']!=preview or saved['state']!='DRAFT_ONLY':
             raise RuntimeError('Operator GUI preview/save failed')

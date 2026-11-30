@@ -109,9 +109,21 @@ class OperatorScenario:
         return dict(record, supplier_scope_pinned='supplier_profile_sha256' in record['draft']['request'])
 
     def save(self, plan_id, supplier, *, region, items):
+        return self._save(plan_id, supplier, region=region, items=items)
+
+    def save_reviewed(self, plan_id, supplier, *, region, items, expected_draft_id, confirmed=None):
+        self._allowed()
+        if confirmed is not True:
+            raise PermissionError('explicit local draft save confirmation required')
+        _hash(expected_draft_id)
+        return self._save(plan_id, supplier, region=region, items=items, expected_draft_id=expected_draft_id)
+
+    def _save(self, plan_id, supplier, *, region, items, expected_draft_id=None):
         self._allowed()
         now = self._time()
         draft = self._prepare(plan_id, supplier, region=region, items=items, now=now)
+        if expected_draft_id is not None and draft['draft_id'] != expected_draft_id:
+            raise ValueError('draft scope changed; preview again')
         self._allowed()
         with self._storage() as store:
             result = store.save(draft, now=now, halted=False)

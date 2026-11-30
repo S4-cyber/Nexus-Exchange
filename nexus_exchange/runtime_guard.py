@@ -513,6 +513,7 @@ class RuntimeGuard:
         if self._faulted or self.is_set():
             raise PermissionError("Operator unavailable while halted or faulted")
         fields={"prepare":{"supplier","region","items"},"save":{"supplier","region","items"},
+                "save_reviewed":{"supplier","region","items","expected_draft_id","confirmed"},
                 "history":{"draft_id"},"history_list":{"limit"},
                 "acknowledge":{"draft_id","supplier","confirmed"},
                 "recipient_preview":{"draft_id","supplier","recipient","evidence_path"},
@@ -528,7 +529,7 @@ class RuntimeGuard:
         self._operator_active=True
         try:
             adapter=OperatorScenario(self._directory,halt_check=self.is_set,clock=self._clock)
-            operations={"prepare":adapter.prepare,"save":adapter.save,
+            operations={"prepare":adapter.prepare,"save":adapter.save,"save_reviewed":adapter.save_reviewed,
                         "history":adapter.history,"history_list":adapter.history_list,
                         "acknowledge":adapter.acknowledge,
                         "recipient_preview":adapter.recipient_preview,"recipient_save":adapter.recipient_save,
