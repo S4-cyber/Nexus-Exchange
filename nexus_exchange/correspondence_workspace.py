@@ -8,6 +8,21 @@ from .operator_workspace import parse_supplier
 from .followup_export import write_reviewed_text
 
 
+def _recipient_history_review(candidate, history):
+    """Summarize already validated same-draft declarations; never verify a mailbox."""
+    fields=('organization_name','email','source_url')
+    current=tuple(candidate['recipient'][key] for key in fields)
+    ids=[]; conflicts=[]
+    for record in history['rows']:
+        previous=record['candidate']
+        key=previous['recipient_id']
+        ids.append(key)
+        if tuple(previous['recipient'][field] for field in fields)!=current:
+            conflicts.append(key)
+    return dict(candidate_id=candidate['recipient_id'],history_ids=tuple(ids),
+                conflicting_ids=tuple(conflicts),truncated=history['truncated'])
+
+
 class CorrespondenceWorkspace:
     def __init__(self, workspace, draft, fields):
         self.workspace=workspace
@@ -66,6 +81,14 @@ class CorrespondenceWorkspace:
         keys=[self._record(row)['candidate']['recipient_id'] for row in result['rows']]
         if len(set(keys))!=len(keys):
             raise ValueError('duplicate recipient history')
+        return result
+
+    def review_recipient_history(self,candidate):
+        """Read-only comparison against bounded, exact-draft local history."""
+        self.workspace._permit()
+        candidate=_for_draft(self.draft,candidate)
+        result=_recipient_history_review(candidate,self.history())
+        self.workspace._permit()
         return result
 
     def thread(self,record,*,create=False,confirmed=None):
@@ -198,7 +221,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         ttk.Label(form,text=label).grid(row=row,column=0,sticky='w')
         ttk.Entry(form,textvariable=fields[key]).grid(row=row,column=1,sticky='ew',padx=5,pady=2)
     form.columnconfigure(1,weight=1)
-    path=None; prepared=None; pending_event=None; pending_followup=None; records={}; timer=None; closed=False
+    path=None; prepared=None; prepared_review=None; pending_event=None; pending_followup=None; records={}; timer=None; closed=False
     status=ttk.Label(content,text='Choose evidence and preview before saving.',wraplength=850)
     status.pack(fill='x',padx=10,pady=3)
     selected=tk.StringVar(master=window)
@@ -208,8 +231,8 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         output.configure(state='normal'); output.delete('1.0','end')
         output.insert('end',value); output.configure(state='disabled')
     def invalidate(*_):
-        nonlocal prepared,pending_event,pending_followup
-        prepared=None; pending_event=None; pending_followup=None; write('')
+        nonlocal prepared,prepared_review,pending_event,pending_followup
+        prepared=None; prepared_review=None; pending_event=None; pending_followup=None; write('')
     def clear():
         nonlocal path
         path=None; invalidate(); records.clear(); selected.set(''); picker.configure(values=())
@@ -223,10 +246,20 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         if value:
             path=value; invalidate(); status.configure(text='Evidence selected; preview required.')
     def preview():
-        nonlocal prepared
+        nonlocal prepared,prepared_review
         contact,file=args()
-        prepared=controller.preview(contact,file)
-        write(render_correspondence(controller.draft,prepared,halted=False)+'\n\nEvidence: '+prepared['evidence_reference'])
+        candidate=controller.preview(contact,file)
+        review=controller.review_recipient_history(candidate)
+        lines=['Historical declaration review (local, unverified):',
+               f"Compared {len(review['history_ids'])} retained same-draft declarations.",
+               f"Different organization, mailbox or source: {len(review['conflicting_ids'])}."]
+        lines.extend('Conflicting declaration: '+key for key in review['conflicting_ids'])
+        if review['truncated']:
+            lines.append('History truncated: additional declarations were not compared.')
+        lines.append('Absence of a conflict is not identity or contact verification.')
+        prepared=candidate; prepared_review=review
+        write(render_correspondence(controller.draft,prepared,halted=False)+'\n\nEvidence: '+
+              prepared['evidence_reference']+'\n\n'+'\n'.join(lines))
         status.configure(text='Local preview only; no saved declaration or permission.')
         return prepared
     def refresh(key=None):
@@ -237,12 +270,15 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         status.configure(text=f"{len(records)} historical declarations"+(' (truncated)' if result['truncated'] else '')+'. Select an exact fingerprint.')
         return result
     def save(auto=False):
-        if prepared is None: raise ValueError('preview required')
-        expected=prepared; original=args()
+        if prepared is None or prepared_review is None: raise ValueError('preview required')
+        expected=prepared; expected_review=prepared_review; original=args()
         if not (smoke and auto) and not messagebox.askyesno('Save unverified local declaration',
                 'Save this exact local declaration? No contact permission.\n'+expected['recipient_id'],parent=window):
             return None
-        if prepared!=expected or args()!=original: raise ValueError('preview changed')
+        if prepared!=expected or prepared_review!=expected_review or args()!=original:
+            raise ValueError('preview changed')
+        if controller.review_recipient_history(expected)!=expected_review:
+            raise ValueError('recipient history changed; preview again')
         result=controller.save(original[0],original[1],expected,confirmed=True)
         refresh(expected['recipient_id'])
         return result
@@ -391,6 +427,8 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             fields['source'].set('https://example.org/contact')
             fields['observed'].set(datetime.now(timezone.utc).isoformat())
             candidate=preview()
+            if 'Historical declaration review' not in output.get('1.0','end'):
+                raise RuntimeError('recipient GUI historical review missing')
             record=save(auto=True)
             if record['candidate']!=candidate or inspect() is not None:
                 raise RuntimeError('recipient GUI preview/save failed')

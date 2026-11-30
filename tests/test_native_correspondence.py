@@ -50,6 +50,44 @@ class NativeCorrespondenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.controller.history()
 
+    def test_recipient_history_review_is_exact_scope_and_read_only(self):
+        from datetime import timedelta
+        def record_for(**changes):
+            contact=dict(self.contact,**changes)
+            candidate=prepare_recipient(self.rfq,contact,organization_name=contact['organization_name'],
+                evidence_reference=REFERENCE,now=NOW+timedelta(minutes=1),halted=False)
+            return dict(self.record,candidate=candidate,recorded_at=candidate['recipient']['observed_at'])
+        later=record_for(observed_at=(NOW+timedelta(minutes=1)).isoformat())
+        changes=[record_for(email='sales@example.org'),
+                 record_for(source_url='https://example.org/new-contact'),
+                 record_for(organization_name='Other declared supplier')]
+        rows=[later,*changes]
+        history=dict(scope=self.candidate['scope'],rows=rows,truncated=True,
+                     historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
+        self.action.return_value=history
+        result=self.controller.review_recipient_history(self.candidate)
+        self.assertEqual(result['candidate_id'],self.candidate['recipient_id'])
+        self.assertEqual(result['history_ids'],tuple(row['candidate']['recipient_id'] for row in rows))
+        self.assertEqual(result['conflicting_ids'],tuple(row['candidate']['recipient_id'] for row in changes))
+        self.assertIs(result['truncated'],True)
+        self.action.assert_called_once_with('recipient_history',PLAN,draft_id=self.rfq['draft_id'],limit=100)
+        self.action.return_value=dict(history,rows=[],truncated=False)
+        self.assertEqual(self.controller.review_recipient_history(self.candidate),
+            dict(candidate_id=self.candidate['recipient_id'],history_ids=(),conflicting_ids=(),truncated=False))
+
+    def test_recipient_history_review_rejects_forgery_and_halt(self):
+        self.action.return_value=dict(scope=self.candidate['scope'],rows=[self.record],truncated=False,
+                     historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
+        with self.assertRaises(ValueError):
+            self.controller.review_recipient_history(dict(self.candidate,send_enabled=True))
+        self.action.assert_not_called()
+        self.action.return_value=dict(self.action.return_value,scope={})
+        with self.assertRaises(ValueError):
+            self.controller.review_recipient_history(self.candidate)
+        self.blocked=True
+        with self.assertRaises(PermissionError):
+            self.controller.review_recipient_history(self.candidate)
+
     def test_thread_none_creation_confirmation_and_forgery(self):
         self.action.return_value=None
         self.assertIsNone(self.controller.thread(self.record))
