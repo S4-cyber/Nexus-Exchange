@@ -121,7 +121,12 @@ def _party_reasons(party, role, opportunity, codes, region, now, max_age):
 
 def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,region,now,
                       halted=None,max_age=timedelta(hours=24)):
-    """Evaluate at most 100 candidates, exact matching only, no dispatch authority."""
+    """Evaluate at most 100 candidates; prioritize review-ready declarations.
+
+    Eligible rows sort by newest declared observation, then stable identity.
+    Held rows remain visible in identity order. Recency is not independent
+    verification, supplier preference, or dispatch authority.
+    """
     decision = decide(Action.EVALUATE,halted=halted)
     if not decision.allowed:
         raise PermissionError(decision.reason)
@@ -151,4 +156,8 @@ def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,regi
             reasons.append("SAME_ORGANIZATION")
         reasons += _party_reasons(supplier,"supplier",opportunity,codes,region,now,max_age)
         rows.append(Candidate(opportunity.key,buyer,supplier,not reasons,tuple(reasons)))
-    return tuple(rows)
+    # Rows start in identity order. Stable sorting preserves that tie-breaker.
+    eligible = sorted((row for row in rows if row.eligible_for_review),
+                      key=lambda row: row.supplier.observed_at, reverse=True)
+    held = [row for row in rows if not row.eligible_for_review]
+    return tuple(eligible + held)

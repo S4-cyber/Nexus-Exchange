@@ -6,6 +6,9 @@ Profiles contain a registry scheme and organization identifier, name, roles (buy
 
 The caller must supply requirements and region explicitly; they are not inferred from title text. Matching requires exact classification coverage and region, same currency, sufficient declared capacity, distinct identities, valid roles and fresh observations. Council's opportunity freshness, deadline and value screening also applies. Missing or malformed required fields reject the batch. Aliases across registries, actual legal identity, beneficial ownership, consent, sanctions, licenses, credit, service availability and opportunity-to-buyer ownership require further verification. Eligibility is only a review suggestion, not an endorsement, order, bid or permission.
 
+## Review ordering
+The returned tuple now places eligible declarations first, ordered by descending declared observation time (UTC), with stable organization-key ties. All held candidates follow in stable organization-key order with their original reason codes. The ranking is a review convenience, not verification, a preference for a supplier, or authority to take action. Consumers should use candidate identity and eligibility, not row position, to select a party. No records are dropped; all existing screening criteria and the 100-supplier bound remain unchanged.
+
 ## Architecture references
 - Open Contracting Data Standard v1.1.5: https://standard.open-contracting.org/latest/en/schema/reference/
 - Organization identifiers: https://standard.open-contracting.org/latest/en/guidance/map/organization_identifiers/
