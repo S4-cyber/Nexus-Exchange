@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from unittest.mock import patch
 
-from nexus_exchange.atlas_manifest import FORMAT, MAX_BYTES, review_manifest
+from nexus_exchange.atlas_manifest import FORMAT, SCOUT_FORMAT, MAX_BYTES, review_manifest
+from nexus_exchange.scout import normalize
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 CODES = [{"scheme": "CPV", "code": "30200000"}]
@@ -96,3 +97,81 @@ class AtlasManifestTests(unittest.TestCase):
             self.assertFalse(row.eligible_for_review)
             self.assertIn("BUYER_STALE_OBSERVATION", row.reasons)
             self.assertIn("OPPORTUNITY_DEADLINE_PASSED", row.reasons)
+
+class ScoutBoundAtlasTests(unittest.TestCase):
+    def setUp(self):
+        self.op = normalize(dict(source="sam", external_id="synthetic", title="Saved notice",
+            source_url="https://example.org/saved", retrieved_at=NOW.isoformat(),
+            deadline="2026-12-01T12:00:00Z", currency=None, amount=None))
+        self.scope = ("sam", self.op.key, "a" * 64)
+        self.row = dict(source="sam", key=self.op.key, observation_sha256=self.scope[2],
+            notice_id="SYNTHETIC", title=self.op.title, source_url=self.op.source_url,
+            retrieved_at=NOW.isoformat(), deadline="2026-12-01T12:00:00Z",
+            blockers=["CASH_EXPOSURE_UNKNOWN", "OWNER_APPROVAL_REQUIRED", "LATER_UK_EVENT_IN_ARCHIVE"],
+            research_candidate=False, execution_eligible=False, external_authority=False, cash_exposure=None)
+        self.data = manifest(format=SCOUT_FORMAT)
+        self.data.pop("opportunity")
+
+    def lookup(self, source, key, now):
+        self.assertEqual((source, key, now), (*self.scope[:2], NOW))
+        return dict(format="nexus-scout-history-v1", matched=1, returned=1,
+                    truncated=False, leads=[dict(self.row)])
+
+    def review(self, data=None, lookup=None, scope=None):
+        return review_manifest(encode(self.data if data is None else data), now=NOW, halted=False,
+            scout_scope=self.scope if scope is None else scope, lookup=self.lookup if lookup is None else lookup)
+
+    def test_exact_archive_pin_and_missing_value_preserve_all_holds(self):
+        report = self.review()
+        self.assertEqual(report.opportunity, self.op)
+        self.assertEqual(report.scout_observation_sha256, self.scope[2])
+        self.assertEqual(report.scout_blockers, tuple(self.row["blockers"]))
+        self.assertFalse(report.external_authority)
+        self.assertFalse(report.independently_verified)
+        self.assertEqual(len(report.rows), 2)
+        for row in report.rows:
+            self.assertFalse(row.eligible_for_review)
+            self.assertIn("OPPORTUNITY_MISSING_VALUE", row.reasons)
+            self.assertIn("SCOUT_LATER_UK_EVENT_IN_ARCHIVE", row.reasons)
+            self.assertIn("SCOUT_SCOPE_NOT_VERIFIED", row.reasons)
+
+    def test_empty_suppliers_retain_scope_and_blockers(self):
+        report = self.review(dict(self.data, suppliers=[]))
+        self.assertEqual(report.rows, ())
+        self.assertEqual(report.scout_blockers, tuple(self.row["blockers"]))
+
+    def test_reject_manifest_authority_and_unbound_modes(self):
+        for data in (manifest(), dict(self.data, amount="1000"),
+                     dict(self.data, opportunity=manifest()["opportunity"]),
+                     dict(self.data, scout_scope=list(self.scope))):
+            with self.subTest(keys=list(data)), self.assertRaises(ValueError):
+                self.review(data)
+        with self.assertRaises(ValueError):
+            review_manifest(encode(self.data), now=NOW, halted=False)
+        with self.assertRaises(ValueError):
+            self.review(scope=("sam", self.op.key, "bad"))
+
+    def test_missing_superseded_or_corrupt_archive_projection(self):
+        good = self.lookup(*self.scope[:2], NOW)
+        for bad in (dict(good, matched=0, returned=0, leads=[]),
+                    dict(good, truncated=True),
+                    dict(good, leads=[dict(self.row, observation_sha256="b"*64)]),
+                    dict(good, leads=[dict(self.row, external_authority=True)]),
+                    dict(good, leads=[dict(self.row, notice_id="other")]),
+                    dict(good, leads=[dict(self.row, blockers=[])])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.review(lookup=lambda *_: bad)
+
+    def test_scope_and_blockers_rechecked_before_return(self):
+        first = self.lookup(*self.scope[:2], NOW)
+        second = dict(first, leads=[dict(self.row, blockers=["OBSERVATION_STALE"])])
+        observations = iter((first, second))
+        with self.assertRaisesRegex(ValueError, "ATLAS_SCOUT_OBSERVATION_CHANGED"):
+            self.review(lookup=lambda *_: next(observations))
+
+    def test_halt_precedes_lookup(self):
+        with patch.object(self, "lookup") as lookup:
+            with self.assertRaises(PermissionError):
+                review_manifest(encode(self.data), now=NOW, halted=True,
+                    scout_scope=self.scope, lookup=lookup)
+            lookup.assert_not_called()

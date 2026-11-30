@@ -1599,6 +1599,13 @@ def main(*, data_directory=None, gui_smoke=False):
                 except Exception:
                     write("Scenario workspace unavailable.")
         ttk.Button(buttons,text="Plan scenario",command=review_scenarios).pack(side="left",padx=5)
+        def review_atlas():
+            row=selected()
+            if row is not None and not stop.is_set() and not busy():
+                scope=(row["source"],row["key"],row["observation_sha256"])
+                open_atlas_window(window,halt_check=stop.is_set,busy_check=busy,
+                    scout_scope=scope,archive_path=directory/"scout-leads.sqlite3")
+        ttk.Button(buttons,text="Review Atlas",command=review_atlas).pack(side="left",padx=5)
         ttk.Button(buttons,text="Ranked Matrix",command=ranked_matrix).pack(side="left",padx=5)
         ttk.Button(buttons,text="Export history JSON",command=export).pack(side="left",padx=5)
         ttk.Button(buttons,text="Owner profile",command=owner_profile_window).pack(side="left",padx=5)
@@ -2126,6 +2133,22 @@ def main(*, data_directory=None, gui_smoke=False):
         atlas_button.invoke()
         if atlas_tree.get_children() or atlas_details.get("1.0", "end").strip():
             raise RuntimeError("Rejected Atlas manifest retained a previous shortlist")
+        atlas_window.destroy()
+        atlas_fixture.pop("opportunity")
+        atlas_fixture["format"]="nexus-atlas-scout-declarations-v1"
+        atlas_path.write_text(json.dumps(atlas_fixture), encoding="utf-8")
+        atlas_scope=(todo_row["source"],todo_row["key"],todo_row["observation_sha256"])
+        atlas_window=open_atlas_window(root,halt_check=stop.is_set,busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()),scout_scope=atlas_scope,
+            archive_path=directory/"scout-leads.sqlite3")
+        control(atlas_window,ttk.Button,"Review local manifest").invoke()
+        atlas_tree=next(w for w in descendants(atlas_window) if isinstance(w,ttk.Treeview))
+        atlas_rows=atlas_tree.get_children()
+        atlas_details=next(w for w in descendants(atlas_window) if isinstance(w,ScrolledText))
+        if (len(atlas_rows)!=2 or any(atlas_tree.set(row,"disposition")!="Held" for row in atlas_rows)
+                or atlas_scope[2] not in atlas_details.get("1.0","end")
+                or "SCOUT_SCOPE_NOT_VERIFIED" not in atlas_details.get("1.0","end")):
+            raise RuntimeError("Scout-bound Atlas native review failed to preserve scope and holds")
         atlas_window.destroy()
         atlas_path.unlink()
 

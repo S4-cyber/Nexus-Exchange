@@ -61,3 +61,34 @@ class AtlasWorkspaceTests(unittest.TestCase):
         with patch("nexus_exchange.atlas_workspace.read_selected_csv", return_value=fixture()):
             with self.assertRaises(PermissionError):
                 review_selected_manifest("unused", halt_check=lambda: next(state), clock=lambda: NOW)
+
+    def test_real_scout_archive_binding_and_superseded_selection(self):
+        from nexus_exchange.lead_store import LeadStore
+        from test_lead_store import reports, NOW as ARCHIVE_NOW
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path, archive = root / "atlas.json", root / "scout-leads.sqlite3"
+            data = json.loads(fixture())
+            data.pop("opportunity")
+            data["format"] = "nexus-atlas-scout-declarations-v1"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            report = reports()[0]
+            with LeadStore(archive) as store:
+                store.record(report, now=ARCHIVE_NOW, halted=False)
+                lead = store.browse(now=ARCHIVE_NOW, source="sam", halted=False)["leads"][0]
+            scope = (lead["source"], lead["key"], lead["observation_sha256"])
+            def review():
+                return review_selected_manifest(path, halt_check=lambda: False, clock=lambda: ARCHIVE_NOW,
+                    scout_scope=scope, archive_path=archive)
+            result = review()
+            self.assertEqual(result.opportunity.title, lead["title"])
+            self.assertEqual(result.scout_observation_sha256, scope[2])
+            self.assertFalse(result.rows[0].eligible_for_review)
+            self.assertIn(scope[2], details_text(result))
+            newer = dict(report, leads=[dict(report["leads"][0],
+                retrieved_at=(ARCHIVE_NOW+timedelta(minutes=1)).isoformat(), title="Superseded notice")])
+            with LeadStore(archive) as store:
+                store.record(newer, now=ARCHIVE_NOW+timedelta(minutes=1), halted=False)
+            with self.assertRaises(ValueError):
+                review()

@@ -70,3 +70,25 @@ Adopts scheme-scoped identifier and classification concepts, not copied implemen
 
 ## Next
 Source-specific organization adapters; independently verified organization linkage and classification requirements; bounded profile persistence; exact archive-to-manifest linkage and explicit human review; quote-based risk-adjusted economics. Never use tender budget as guaranteed revenue.
+
+## Scout-bound party-only review (review candidate)
+
+Research → Browse leads → select a saved lead → Review Atlas opens the existing
+Tools pane with the exact source, lead key and observation SHA-256 pinned from
+the selected historical row. Choose a party-only JSON file with format
+`nexus-atlas-scout-declarations-v1` and exactly the fields `format`, `buyer`,
+`suppliers`, `classifications`, and `region` (same declaration syntax as the
+standalone manifest, but omit `opportunity`). A bound pane refuses standalone
+manifests, source overrides and authority fields. The standalone pane refuses
+party-only files. No need to retype the opportunity or its provenance.
+
+The trusted workspace resolves the current saved observation by source/key and
+requires the exact selected digest, both before and after qualification. Missing,
+superseded, malformed or changed scope fails closed; halt/busy checks remain in
+force. The archive is not an independently verified source and has no verified
+opportunity value; all bound candidates are held, with original Scout blockers
+retained. Buyer ownership, actual classifications, capacity, currency, consent
+and licensing remain unverified. Neither manifest mode grants outreach, quotation
+dispatch, payments or other commercial authority. No file contents, identities,
+or review results are persisted by Atlas. Source lifecycle and evidence must be
+independently revalidated before any future commercial handoff.
