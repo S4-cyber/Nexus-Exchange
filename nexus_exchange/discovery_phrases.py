@@ -8,6 +8,7 @@ _PHRASES = {
     'json_string_records_to_csv_v1': ('json to csv', 'json records to csv'),
     'csv_column_quality_profile_v1': ('csv quality report', 'csv completeness report'),
     'csv_key_reconciliation_v1': ('csv reconciliation', 'compare two csv files'),
+    'csv_exact_duplicate_summary_v1': ('csv duplicate summary', 'csv duplicate report'),
 }
 
 

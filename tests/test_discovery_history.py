@@ -33,6 +33,31 @@ class SearchHistoryTests(unittest.TestCase):
         return store.record(self.report if report is None else report,now=NOW,halted=False,
                             discovery=self.ctx if context is None else context,**kwargs)
 
+    def test_catalogue_upgrade_preserves_historical_receipts_and_requires_fresh_plan(self):
+        from nexus_exchange.operator_capabilities import catalog,DUPLICATE_ID
+        current=catalog(halted=False)
+        legacy={k:v for k,v in current.items() if k!="catalog_sha256"}
+        legacy["capabilities"]=legacy["capabilities"][:-1]
+        legacy["catalog_sha256"]=_digest(_json(legacy))
+        with LeadStore(self.path) as store:
+            with patch("nexus_exchange.scout_discovery.catalog",return_value=legacy):
+                old=build_plan(self.profile,CSV_ID,now=NOW,halted=False)
+                context=dict(self.ctx,plan=old)
+                self.record(store,context=context)
+            with self.assertRaises(ValueError):
+                resolve_query(old,self.row["option_id"],self.profile,now=NOW,halted=False)
+            new=build_plan(self.profile,DUPLICATE_ID,now=NOW,halted=False)
+            row=next(r for r in new["options"] if r["source"]=="sam" and r["procurement_type"]=="k")
+            _,query=resolve_query(new,row["option_id"],self.profile,now=NOW,halted=False)
+            report=sam_search.search(query,sam.KEY,approved=True,halt_check=lambda:False,
+                clock=lambda:NOW,transport=Mock(return_value=(200,sam.page([sam.notice(99)]))))
+            self.record(store,report=report,context=dict(self.ctx,plan=new,option_id=row["option_id"],task_id="2"*32))
+            history=store.search_history(now=NOW,halted=False)
+            self.assertEqual(history["total"],2)
+            self.assertEqual({r["catalog_sha256"] for r in history["rows"]},
+                             {legacy["catalog_sha256"],current["catalog_sha256"]})
+            self.assertTrue(all(r["local_archive_consistent"] for r in history["rows"]))
+
     def test_suppressed_receipt_rolls_back_observations(self):
         with LeadStore(self.path) as store:
             store.db.execute("""CREATE TRIGGER suppress_receipt

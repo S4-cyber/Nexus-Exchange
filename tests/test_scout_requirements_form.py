@@ -56,13 +56,14 @@ class ScoutRequirementsFormTests(unittest.TestCase):
                 declaration_from_fields(fields(**updates))
 
 
-    def test_work_plan_for_all_four_services(self):
+    def test_work_plan_for_all_five_services(self):
         from test_service_handoff import fixture, CONTEXT
         for capability, label in (
                 ("csv_preserve_and_standardize_v2", "CSV standardization"),
                 ("json_string_records_to_csv_v1", "JSON-to-CSV conversion"),
                 ("csv_column_quality_profile_v1", "CSV quality report"),
-                ("csv_key_reconciliation_v1", "Two-file CSV reconciliation")):
+                ("csv_key_reconciliation_v1", "Two-file CSV reconciliation"),
+                ("csv_exact_duplicate_summary_v1", "CSV exact duplicate summary")):
             with self.subTest(capability=capability):
                 review = fixture(capability)
                 before = copy.deepcopy(review)

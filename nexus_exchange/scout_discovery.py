@@ -14,7 +14,7 @@ from .governor import Action, decide
 from .lead_store import _json, _digest, _now
 from .scout import _timestamp
 from .owner_profile import normalize_profile, profile_revision, ProfileStore
-from .operator_capabilities import catalog, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+from .operator_capabilities import catalog, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
 from .discovery_phrases import choose_phrase, phrases_for
 
 FORMAT="nexus-capability-discovery-plan-v1"
@@ -26,6 +26,7 @@ _SERVICES={
     JSON_ID:("JSON-to-CSV conversion",phrases_for(JSON_ID)[0]),
     PROFILE_ID:("CSV quality report",phrases_for(PROFILE_ID)[0]),
     RECONCILE_ID:("Two-file CSV reconciliation",phrases_for(RECONCILE_ID)[0]),
+    DUPLICATE_ID:("CSV exact duplicate summary",phrases_for(DUPLICATE_ID)[0]),
 }
 SOURCE_LABELS={"sam":"SAM.gov","ted":"EU TED","uk_tender":"UK Find a Tender",
           "uk_contracts":"UK Contracts Finder","canada":"CanadaBuys",

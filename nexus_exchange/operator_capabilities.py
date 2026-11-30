@@ -14,6 +14,9 @@ CSV_ID="csv_preserve_and_standardize_v2"
 JSON_ID="json_string_records_to_csv_v1"
 PROFILE_ID="csv_column_quality_profile_v1"
 RECONCILE_ID="csv_key_reconciliation_v1"
+DUPLICATE_ID="csv_exact_duplicate_summary_v1"
+_DUPLICATE_HINTS=(("CSV_DUPLICATE_SUMMARY",r"\bcsv\s+(?:exact\s+)?duplicate\s+summary\b"),
+                  ("CSV_DUPLICATE_REPORT",r"\bcsv\s+(?:exact\s+)?duplicate\s+report\b"))
 _RECONCILE_HINTS=(("CSV_RECONCILIATION",r"\b(?:csv\s+(?:record\s+|dataset\s+)?reconciliation|reconcile\s+two\s+csv\s+(?:files|datasets))\b"),
                   ("CSV_COMPARISON",r"\b(?:csv\s+(?:record\s+|dataset\s+)?comparison|compare\s+two\s+csv\s+(?:files|datasets))\b"))
 _PROFILE_HINTS=(("CSV_QUALITY_REPORT",r"\b(?:csv\s+(?:column\s+)?quality\s+report|quality\s+report\s+for\s+csv\s+columns)\b"),
@@ -62,6 +65,14 @@ _RECONCILE_TASKS=(
 )
 
 
+_DUPLICATE_TASKS=(
+    "Obtain authorized UTF-8 CSV with exact columns, unique key and at least one non-key field.",
+    "Confirm exact non-key tuple comparison, including case and whitespace; six aggregate metrics only.",
+    "No row-level output, record deletion, deduplication, normalization or external delivery.",
+    "Verify permissions, actual payment terms, costs and delivery requirements separately.",
+)
+
+
 def _permit(halted):
     decision=decide(Action.RESEARCH_LOCAL,halted=halted)
     if not decision.allowed:
@@ -72,7 +83,7 @@ def catalog(*,halted=None):
     """Construct fresh data from implemented backend constants, not marketing labels."""
     _permit(halted)
     from .digital_deliverable import (
-        FORMAT as CONTRACT_FORMAT, JSON_FORMAT, PROFILE_FORMAT, PROFILE_COLUMNS, RECONCILE_FORMAT, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES,
+        FORMAT as CONTRACT_FORMAT, JSON_FORMAT, PROFILE_FORMAT, PROFILE_COLUMNS, RECONCILE_FORMAT, DUPLICATE_FORMAT, DUPLICATE_COLUMNS, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES,
         MAX_ROWS, MAX_COLUMNS, MAX_CELL_CHARS,
     )
     entry=dict(capability_id=CSV_ID,label="CSV preservation and standardization",
@@ -106,8 +117,15 @@ def catalog(*,halted=None):
         excluded=["FUZZY_MATCH","MERGE","SOURCE_CORRECTION","NON_KEY_VALUE_OUTPUT","DEDUPLICATION",
                   "MISSING_VALUE_INFERENCE","FORMULA_EXECUTION","NON_CSV_INPUT","EXTERNAL_DELIVERY"],
         title_hint_codes=[k for k,_ in _RECONCILE_HINTS],review_tasks=list(_RECONCILE_TASKS))
+    duplicate_entry=dict(entry,capability_id=DUPLICATE_ID,label="CSV exact duplicate summary",
+        contract_format=DUPLICATE_FORMAT,output_columns=list(DUPLICATE_COLUMNS),
+        operations=["EXACT_NON_KEY_TUPLE_GROUPING","AGGREGATE_DUPLICATE_COUNTS",
+                    "CANONICAL_CSV_SERIALIZATION"],
+        excluded=["ROW_LEVEL_OUTPUT","DEDUPLICATION","FUZZY_MATCH","DATA_CLEANSING",
+                  "MISSING_VALUE_INFERENCE","FORMULA_EXECUTION","NON_CSV_INPUT","EXTERNAL_DELIVERY"],
+        title_hint_codes=[k for k,_ in _DUPLICATE_HINTS],review_tasks=list(_DUPLICATE_TASKS))
     from .operator_workflow import workflow_template
-    entries=[entry,json_entry,profile_entry,reconcile_entry]
+    entries=[entry,json_entry,profile_entry,reconcile_entry,duplicate_entry]
     for item in entries:
         template=workflow_template(item["contract_format"],halted=False)
         item["workflow_template_sha256"]=template["template_sha256"]
@@ -141,9 +159,10 @@ def assess_lead(lead,*,source_hold,halted=None):
     json_matches=[key for key,pattern in _JSON_HINTS if re.search(pattern,title,re.IGNORECASE|re.ASCII)]
     profile_matches=[key for key,pattern in _PROFILE_HINTS if re.search(pattern,title,re.IGNORECASE|re.ASCII)]
     reconcile_matches=[key for key,pattern in _RECONCILE_HINTS if re.search(pattern,title,re.IGNORECASE|re.ASCII)]
-    matches=csv_matches+json_matches+profile_matches+reconcile_matches
-    ids=([CSV_ID] if csv_matches else [])+([JSON_ID] if json_matches else [])+([PROFILE_ID] if profile_matches else [])+([RECONCILE_ID] if reconcile_matches else [])
-    tasks=(list(_TASKS) if csv_matches else [])+(list(_JSON_TASKS) if json_matches else [])+(list(_PROFILE_TASKS) if profile_matches else [])+(list(_RECONCILE_TASKS) if reconcile_matches else [])
+    duplicate_matches=[key for key,pattern in _DUPLICATE_HINTS if re.search(pattern,title,re.IGNORECASE|re.ASCII)]
+    matches=csv_matches+json_matches+profile_matches+reconcile_matches+duplicate_matches
+    ids=([CSV_ID] if csv_matches else [])+([JSON_ID] if json_matches else [])+([PROFILE_ID] if profile_matches else [])+([RECONCILE_ID] if reconcile_matches else [])+([DUPLICATE_ID] if duplicate_matches else [])
+    tasks=(list(_TASKS) if csv_matches else [])+(list(_JSON_TASKS) if json_matches else [])+(list(_PROFILE_TASKS) if profile_matches else [])+(list(_RECONCILE_TASKS) if reconcile_matches else [])+(list(_DUPLICATE_TASKS) if duplicate_matches else [])
     codes=reported_codes(source,lead)
     status=("SOURCE_HELD" if held else
             "IMPLEMENTED_TITLE_HINT_ONLY" if matches else "NO_IMPLEMENTED_TITLE_HINT")
@@ -175,7 +194,7 @@ def assess_requirements(raw,*,halted=None):
         fields.add("right_input_bytes")
     if type(raw) is not dict or set(raw)!=fields:
         raise ValueError("complete declared capability requirements required")
-    if type(raw["capability_id"]) is not str or raw["capability_id"] not in (CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID):
+    if type(raw["capability_id"]) is not str or raw["capability_id"] not in (CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID,DUPLICATE_ID):
         raise ValueError("unknown implemented capability")
     if type(raw["input_format"]) is not str or raw["input_format"] not in ("UTF8_CSV","UTF8_JSON_RECORDS","OTHER"):
         raise ValueError("unknown declared input format")
@@ -207,6 +226,9 @@ def assess_requirements(raw,*,halted=None):
     elif raw["capability_id"]==PROFILE_ID:
         if raw["preserve_all_fields"]:
             reasons.append("ROW_LEVEL_OUTPUT_UNSUPPORTED_FOR_PROFILE")
+    elif raw["capability_id"]==DUPLICATE_ID:
+        if raw["preserve_all_fields"]:
+            reasons.append("ROW_LEVEL_OUTPUT_UNSUPPORTED_FOR_DUPLICATE_SUMMARY")
     elif not raw["preserve_all_fields"]:
         reasons.append("FIELD_TRANSFORMATION_UNSUPPORTED")
     for key,reason in (("requires_deduplication","DEDUPLICATION_UNSUPPORTED"),
@@ -222,6 +244,8 @@ def assess_requirements(raw,*,halted=None):
     else:
         try:
             normalized=_spec(spec,reconcile=reconcile)
+            if raw["capability_id"]==DUPLICATE_ID and len(normalized["columns"])<2:
+                reasons.append("DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN")
         except ValueError:
             reasons.append("SPECIFICATION_OUTSIDE_CAPABILITY")
     payload=dict(format="nexus-declared-operator-requirements-v1",

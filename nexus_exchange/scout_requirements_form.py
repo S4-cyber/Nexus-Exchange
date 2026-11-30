@@ -104,7 +104,7 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     from tkinter import ttk, filedialog, messagebox
     from tkinter.scrolledtext import ScrolledText
     from .workspace_host import open_workspace
-    from .operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    from .operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
     from .service_handoff import review_scope
     from .csv_workspace import preview_text
     from .digital_deliverable import _source_contract_format
@@ -126,7 +126,8 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     panel.columnconfigure(1, weight=1)
     panel.columnconfigure(3, weight=1)
     services = {"CSV standardization": CSV_ID, "JSON to CSV": JSON_ID,
-                "CSV quality report": PROFILE_ID, "Two-file reconciliation": RECONCILE_ID}
+                "CSV quality report": PROFILE_ID, "Two-file reconciliation": RECONCILE_ID,
+                "CSV duplicate summary": DUPLICATE_ID}
     labels = ("Service", "Input format", "Input bytes", "Maximum cell characters",
               "Preserve all fields?", "Deduplication required?", "Inference required?", "Formulas required?",
               "Input SHA-256", "Columns (comma-separated)", "Unique key column", "Expected rows",

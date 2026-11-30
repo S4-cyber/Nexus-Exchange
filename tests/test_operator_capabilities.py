@@ -6,7 +6,7 @@ from unittest.mock import Mock
 from nexus_exchange import sam_search
 from nexus_exchange.checklist_store import context_for
 from nexus_exchange.digital_deliverable import MAX_ROWS,MAX_COLUMNS,MAX_INPUT_BYTES,MAX_CELL_CHARS
-from nexus_exchange.operator_capabilities import catalog,assess_lead,assess_requirements,CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID
+from nexus_exchange.operator_capabilities import catalog,assess_lead,assess_requirements,CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID,DUPLICATE_ID
 from nexus_exchange.review_ranking import RankingStore
 from nexus_exchange.ranking_workspace import row_details
 from test_cash_feasibility import scenario
@@ -49,7 +49,9 @@ class OperatorCapabilitiesTests(unittest.TestCase):
     def test_catalog_is_bounded_and_uses_actual_limits(self):
         result=catalog(halted=False)
         entry=result["capabilities"][0]
-        self.assertEqual(len(result["capabilities"]),4)
+        self.assertEqual(len(result["capabilities"]),5)
+        self.assertEqual(result["capabilities"][4]["capability_id"],DUPLICATE_ID)
+        self.assertEqual(result["capabilities"][4]["output_columns"],["metric","value"])
         self.assertEqual(result["capabilities"][3]["capability_id"],RECONCILE_ID)
         self.assertEqual(result["capabilities"][3]["input_count"],2)
         self.assertEqual(result["capabilities"][2]["capability_id"],PROFILE_ID)
@@ -164,6 +166,36 @@ class OperatorCapabilitiesTests(unittest.TestCase):
             dict(req,preserve_all_fields=True),halted=False)["reasons"])
         self.assertIn("SPECIFICATION_OUTSIDE_CAPABILITY",assess_requirements(
             dict(req,specification=dict(req["specification"],right_expected_rows=2000)),halted=False)["reasons"])
+
+    def test_duplicate_summary_is_aggregate_only_and_requires_non_key_field(self):
+        req=requirements(capability_id=DUPLICATE_ID,preserve_all_fields=False)
+        result=assess_requirements(req,halted=False)
+        self.assertTrue(result["declared_structure_fits"])
+        self.assertFalse(result["execution_eligible"])
+        self.assertFalse(result["source_bytes_checked"])
+        for changes,reason in (
+                (dict(preserve_all_fields=True),"ROW_LEVEL_OUTPUT_UNSUPPORTED_FOR_DUPLICATE_SUMMARY"),
+                (dict(requires_deduplication=True),"DEDUPLICATION_UNSUPPORTED"),
+                (dict(specification=dict(req["specification"],columns=["id"])),"DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN")):
+            with self.subTest(reason=reason):
+                rejected=assess_requirements(dict(req,**changes),halted=False)
+                self.assertFalse(rejected["declared_structure_fits"])
+                self.assertIn(reason,rejected["reasons"])
+
+    def test_duplicate_summary_title_only_and_source_hold(self):
+        report=sam_search.search(sam.QUERY,sam.KEY,
+            transport=Mock(return_value=(200,sam.page([
+                sam.notice(41,title="Synthetic CSV duplicate summary"),
+                sam.notice(42,title="Synthetic CSV deduplication"),
+                sam.notice(43,title="Synthetic CSV duplicate report",active="No")]))),
+            approved=True,halt_check=lambda:False,clock=lambda:NOW)
+        self.store.record(report,now=NOW,halted=False)
+        rows=self.by_title(operator_focus=True)
+        match=rows["Synthetic CSV duplicate summary"]["operator_capability"]
+        self.assertEqual(match["capability_ids"],[DUPLICATE_ID])
+        self.assertFalse(match["execution_eligible"])
+        self.assertEqual(rows["Synthetic CSV deduplication"]["operator_capability"]["capability_ids"],[])
+        self.assertEqual(rows["Synthetic CSV duplicate report"]["operator_capability"]["state"],"SOURCE_HELD")
 
     def test_alternate_service_phrasing_remains_title_only(self):
         cases=(

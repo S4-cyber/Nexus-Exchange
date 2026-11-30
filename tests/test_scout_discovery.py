@@ -8,7 +8,7 @@ from unittest.mock import patch
 from nexus_exchange import sam_search, ted_search, fts_search, cf_search, canada_search
 from nexus_exchange.lead_store import _digest,_json
 from nexus_exchange.owner_profile import ProfileStore
-from nexus_exchange.operator_capabilities import CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID
+from nexus_exchange.operator_capabilities import CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID,DUPLICATE_ID
 from nexus_exchange.scout_discovery import build_plan,resolve_query,execute_discovery,load_profile,NoSavedProfile,READY,MAX_OPTIONS,TTL
 
 NOW=datetime(2026,11,25,12,34,56,123456,tzinfo=timezone.utc)
@@ -24,9 +24,10 @@ class DiscoveryTests(unittest.TestCase):
     def plan(self,capability=CSV_ID,p=None):
         return build_plan(profile() if p is None else p,capability,now=NOW,halted=False)
 
-    def test_four_service_plans_deterministic_and_bounded(self):
+    def test_five_service_plans_deterministic_and_bounded(self):
         for capability,phrase in ((CSV_ID,"csv sorting"),(JSON_ID,"json to csv"),
-                                 (PROFILE_ID,"csv quality report"),(RECONCILE_ID,"csv reconciliation")):
+                                 (PROFILE_ID,"csv quality report"),(RECONCILE_ID,"csv reconciliation"),
+                                 (DUPLICATE_ID,"csv duplicate summary")):
             p=self.plan(capability)
             self.assertEqual(p,self.plan(capability))
             self.assertEqual(len(p["options"]),9)
@@ -41,7 +42,8 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_alternate_phrase_plan_is_explicit_bounded_and_consent_gated(self):
         for capability,phrase in ((CSV_ID,"csv standardization"),(JSON_ID,"json records to csv"),
-                                  (PROFILE_ID,"csv completeness report"),(RECONCILE_ID,"compare two csv files")):
+                                  (PROFILE_ID,"csv completeness report"),(RECONCILE_ID,"compare two csv files"),
+                                  (DUPLICATE_ID,"csv duplicate report")):
             with self.subTest(capability=capability):
                 primary=self.plan(capability)
                 alternate=build_plan(profile(),capability,now=NOW,halted=False,search_phrase=phrase)

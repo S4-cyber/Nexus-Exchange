@@ -28,7 +28,8 @@ _ROUTES={"sam":("TITLE_KEYWORD",3),"ted":("DECLARED_CPV_PREFIX",3),
          "uk_contracts":("LOCAL_DECLARED_CPV_PREFIX",1),"uk_tender":("BROAD_RELEASE_WINDOW",3),
          "canada":("LOCAL_TITLE_SUBSTRING",1)}
 _CAPABILITIES={"csv_preserve_and_standardize_v2","json_string_records_to_csv_v1",
-               "csv_column_quality_profile_v1","csv_key_reconciliation_v1"}
+               "csv_column_quality_profile_v1","csv_key_reconciliation_v1",
+               "csv_exact_duplicate_summary_v1"}
 
 
 def initialize(db):
