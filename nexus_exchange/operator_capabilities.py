@@ -14,17 +14,17 @@ CSV_ID="csv_preserve_and_standardize_v2"
 JSON_ID="json_string_records_to_csv_v1"
 PROFILE_ID="csv_column_quality_profile_v1"
 RECONCILE_ID="csv_key_reconciliation_v1"
-_RECONCILE_HINTS=(("CSV_RECONCILIATION",r"\bcsv\s+(?:record\s+|dataset\s+)?reconciliation\b"),
-                  ("CSV_COMPARISON",r"\bcsv\s+(?:record\s+|dataset\s+)?comparison\b"))
-_PROFILE_HINTS=(("CSV_QUALITY_REPORT",r"\bcsv\s+(?:column\s+)?quality\s+report\b"),
-                ("CSV_COMPLETENESS_REPORT",r"\bcsv\s+(?:column\s+)?completeness\s+report\b"),
-                ("CSV_DATA_PROFILING",r"\bcsv\s+data\s+profiling\b"))
-_JSON_HINTS=(("JSON_TO_CSV",r"\bjson(?:\s*-\s*|\s+)to(?:\s*-\s*|\s+)csv\b"),)
+_RECONCILE_HINTS=(("CSV_RECONCILIATION",r"\b(?:csv\s+(?:record\s+|dataset\s+)?reconciliation|reconcile\s+two\s+csv\s+(?:files|datasets))\b"),
+                  ("CSV_COMPARISON",r"\b(?:csv\s+(?:record\s+|dataset\s+)?comparison|compare\s+two\s+csv\s+(?:files|datasets))\b"))
+_PROFILE_HINTS=(("CSV_QUALITY_REPORT",r"\b(?:csv\s+(?:column\s+)?quality\s+report|quality\s+report\s+for\s+csv\s+columns)\b"),
+                ("CSV_COMPLETENESS_REPORT",r"\b(?:csv\s+(?:column\s+)?completeness\s+report|completeness\s+report\s+for\s+csv\s+columns)\b"),
+                ("CSV_DATA_PROFILING",r"\b(?:csv\s+data\s+profiling|profiling\s+csv\s+data)\b"))
+_JSON_HINTS=(("JSON_TO_CSV",r"\bjson(?:\s+(?:string\s+)?records)?(?:\s*-\s*|\s+)to(?:\s*-\s*|\s+)csv\b"),)
 _HINTS=(
-    ("CSV_SORT",r"\bcsv\s+(?:row\s+)?sort(?:ing)?\b"),
-    ("CSV_STANDARDIZE",r"\bcsv\s+(?:data\s+)?standard(?:iz|is)(?:ation|e|ing)\b"),
-    ("CSV_NORMALIZE",r"\bcsv\s+(?:data\s+)?normali[sz](?:ation|e|ing)\b"),
-    ("CSV_REORDER",r"\bcsv\s+(?:column\s+)?reorder(?:ing)?\b"),
+    ("CSV_SORT",r"\b(?:csv\s+(?:row\s+)?sort(?:ing)?|sort\s+csv\s+rows)\b"),
+    ("CSV_STANDARDIZE",r"\b(?:csv\s+(?:data\s+)?standard(?:iz|is)(?:ation|e|ing)|standard(?:iz|is)ation\s+of\s+csv\s+(?:files|data))\b"),
+    ("CSV_NORMALIZE",r"\b(?:csv\s+(?:data\s+)?normali[sz](?:ation|e|ing)|normali[sz]e\s+csv\s+data)\b"),
+    ("CSV_REORDER",r"\b(?:csv\s+(?:column\s+)?reorder(?:ing)?|reorder\s+csv\s+columns)\b"),
 )
 _FLAGS=("requirements_verified","capability_verified_for_lead","delivery_feasibility_verified",
         "commercial_facts_verified","zero_capital_verified","independently_verified",

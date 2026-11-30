@@ -165,6 +165,48 @@ class OperatorCapabilitiesTests(unittest.TestCase):
         self.assertIn("SPECIFICATION_OUTSIDE_CAPABILITY",assess_requirements(
             dict(req,specification=dict(req["specification"],right_expected_rows=2000)),halted=False)["reasons"])
 
+    def test_alternate_service_phrasing_remains_title_only(self):
+        cases=(
+            ("Sort CSV rows by key",CSV_ID,"CSV_SORT"),
+            ("Standardisation of CSV files",CSV_ID,"CSV_STANDARDIZE"),
+            ("Normalize CSV data",CSV_ID,"CSV_NORMALIZE"),
+            ("Reorder CSV columns",CSV_ID,"CSV_REORDER"),
+            ("Convert JSON string records to CSV",JSON_ID,"JSON_TO_CSV"),
+            ("Quality report for CSV columns",PROFILE_ID,"CSV_QUALITY_REPORT"),
+            ("Completeness report for CSV columns",PROFILE_ID,"CSV_COMPLETENESS_REPORT"),
+            ("Profiling CSV data",PROFILE_ID,"CSV_DATA_PROFILING"),
+            ("Reconcile two CSV files",RECONCILE_ID,"CSV_RECONCILIATION"),
+            ("Compare two CSV files",RECONCILE_ID,"CSV_COMPARISON"),
+        )
+        negatives=("Compare files","Compare three CSV files","Convert JSON to XML",
+                   "Reconcile accounting records")
+        held_title="Held: Compare two CSV datasets"
+        notices=[sam.notice(20+i,title=title) for i,(title,_,_) in enumerate(cases)]
+        notices.extend(sam.notice(40+i,title=title) for i,title in enumerate(negatives))
+        notices.append(sam.notice(50,title=held_title,active="No"))
+        report=sam_search.search(sam.QUERY,sam.KEY,
+            transport=Mock(return_value=(200,sam.page(notices))),
+            approved=True,halt_check=lambda:False,clock=lambda:NOW)
+        self.store.record(report,now=NOW,halted=False)
+        rows=self.by_title(operator_focus=True)
+        for title,capability,code in cases:
+            with self.subTest(title=title):
+                fit=rows[title]["operator_capability"]
+                self.assertEqual(fit["state"],"IMPLEMENTED_TITLE_HINT_ONLY")
+                self.assertEqual(fit["capability_ids"],[capability])
+                self.assertEqual(fit["title_hint_codes"],[code])
+                self.assertEqual(fit["review_priority"],0)
+                self.assertEqual(fit["context"],rows[title]["context"])
+                for flag in ("requirements_verified","zero_capital_verified",
+                             "execution_eligible","external_authority","dispatch_enabled"):
+                    self.assertIs(fit[flag],False)
+        for title in negatives:
+            self.assertEqual(rows[title]["operator_capability"]["capability_ids"],[])
+        held=rows[held_title]["operator_capability"]
+        self.assertEqual(held["state"],"SOURCE_HELD")
+        self.assertEqual(held["review_priority"],1)
+        self.assertIs(held["external_authority"],False)
+
     def test_focus_only_within_existing_review_tiers(self):
         result=self.rank(operator_focus=True)
         self.assertTrue(result["operator_focus"])
