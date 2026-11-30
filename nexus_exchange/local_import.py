@@ -48,6 +48,15 @@ def evaluate_file(path, *, halted=None, now=None):
         raise ValueError("aware evaluation time required")
     with Path(path).open("rb") as file:
         raw = file.read(MAX_BYTES + 1)
+    publisher, source_url, retrieved, releases = _parse_manifest(raw, now)
+    return evaluate_snapshots(publisher,releases,source_url,retrieved.isoformat(),
+        now=now,halted=halted,include_lineage=True)
+
+
+def _parse_manifest(raw, now):
+    """Shared bounded parser for explicitly supplied compiled snapshots."""
+    if type(raw) is not bytes:
+        raise ValueError("manifest bytes required")
     if len(raw) > MAX_BYTES:
         raise ValueError("file exceeds import limit")
     try:
@@ -72,5 +81,4 @@ def evaluate_file(path, *, halted=None, now=None):
     for release in releases:
         if type(release) is not dict or release.get("tag") != ["compiled"]:
             raise ValueError("compiled snapshots required; incremental releases unsupported")
-    return evaluate_snapshots(publisher,releases,source_url,retrieved.isoformat(),
-        now=now,halted=halted,include_lineage=True)
+    return publisher, source_url, retrieved, releases
