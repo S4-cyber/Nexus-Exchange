@@ -37,6 +37,11 @@ RECONCILED=(b'"record_key","status","changed_field_count","changed_name","change
     b'"003","RIGHT_ONLY","0","NOT_COMPARED","NOT_COMPARED"\r\n"004","UNCHANGED","0","NO","NO"\r\n')
 
 
+DUPLICATE_RAW=b'id,name,category\n001,Alpha,A\n002,Alpha,A\n003,Alpha,a\n004,Beta,A\n'
+DUPLICATE_EXPECTED=(b'"metric","value"\r\n"distinct_groups","3"\r\n"duplicate_groups","1"\r\n'
+                    b'"duplicate_rows","2"\r\n"largest_group","2"\r\n"redundant_rows","1"\r\n"total_rows","4"\r\n')
+
+
 def spec(raw=RAW,**changes):
     return dict(dict(input_sha256=sha256(raw).hexdigest(),columns=["id","name","category"],
                      key_column="id",expected_rows=2),**changes)
@@ -90,15 +95,17 @@ class DigitalDeliverableTests(unittest.TestCase):
                     raw=raw,right_raw=right_raw,confirmed=True)
 
 
+    def duplicate_call(self,raw=DUPLICATE_RAW):
+        return self.guard.produce_csv_deliverable(self.key,raw=raw,
+            specification=spec(raw,expected_rows=4),confirmed=True,operation="DUPLICATE_SUMMARY")
+
     def test_duplicate_summary_exact_saved_plan_and_qa(self):
         from nexus_exchange.digital_deliverable import DUPLICATE_FORMAT
         from nexus_exchange.operator_workflow import workflow_plan, preview_progress
-        raw=b'id,name,category\n001,Alpha,A\n002,Alpha,A\n003,Alpha,a\n004,Beta,A\n'
+        raw=DUPLICATE_RAW
         specification=spec(raw,expected_rows=4)
-        result=self.guard.produce_csv_deliverable(self.key,raw=raw,specification=specification,
-            confirmed=True,operation="DUPLICATE_SUMMARY")
-        expected=(b'"metric","value"\r\n"distinct_groups","3"\r\n"duplicate_groups","1"\r\n'
-                  b'"duplicate_rows","2"\r\n"largest_group","2"\r\n"redundant_rows","1"\r\n"total_rows","4"\r\n')
+        result=self.duplicate_call(raw)
+        expected=DUPLICATE_EXPECTED
         self.assertEqual(result["artifact"],expected)
         self.assertEqual(result["contract"]["format"],DUPLICATE_FORMAT)
         self.assertEqual(result["report"]["rows"],6)
@@ -119,14 +126,15 @@ class DigitalDeliverableTests(unittest.TestCase):
         with self.assertRaises(DeliverableError):
             build_contract(snap,spec(),halted=False,source_format=JSON_SOURCE,operation="DUPLICATE_SUMMARY")
 
-    def test_scoped_service_sample_all_four_actual_routes(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_service_sample_all_five_actual_routes(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         for raw, specification, capability, right, expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_args(raw,specification,capability,right_raw=right)
                 result=self.guard.produce_scoped_service_sample(self.key,**args)
@@ -194,14 +202,15 @@ class DigitalDeliverableTests(unittest.TestCase):
             args["right_source_path"]=right
         return args
 
-    def test_scoped_preflight_matches_all_four_contracts_without_reading_inputs(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_preflight_matches_all_five_contracts_without_reading_inputs(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         for raw,specification,capability,right in (
                 (RAW,spec(),CSV_ID,None),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None)):
             with self.subTest(capability=capability):
                 args=self.scoped_args(raw,specification,capability,right_raw=right)
                 preflight={k:args[k] for k in ("context","requirements","expected_scope")}
@@ -232,14 +241,15 @@ class DigitalDeliverableTests(unittest.TestCase):
             read.assert_not_called()
         self.assertFalse(self.guard._operator_active)
 
-    def test_scoped_file_preview_uses_all_four_local_services(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_file_preview_uses_all_five_local_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         for raw,specification,capability,right,expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_file_args(raw,specification,capability,right_raw=right)
                 result=self.guard.preview_scoped_service_files(self.key,**args)
@@ -367,15 +377,16 @@ class DigitalDeliverableTests(unittest.TestCase):
         args["source_path"].write_bytes(RAW)
         self.assertEqual(self.guard.preview_scoped_service_files(self.key,**args)["sample"]["artifact"],EXPECTED)
 
-    def test_scoped_export_reproduces_all_four_services(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_export_reproduces_all_five_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         from nexus_exchange.deliverable_files import preview_pins
         for raw,specification,capability,right,expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_file_args(raw,specification,capability,right_raw=right)
                 preview=self.guard.preview_scoped_service_files(self.key,**args)

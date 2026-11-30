@@ -4,7 +4,7 @@ import unittest
 import test_digital_deliverable as fixture
 from nexus_exchange.csv_workspace import CsvWorkspace, preview_text
 from nexus_exchange.digital_deliverable import (
-    FORMAT, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT,
+    FORMAT, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT, DUPLICATE_FORMAT,
 )
 from nexus_exchange.lead_store import _digest, _json
 from nexus_exchange.operator_capabilities import catalog
@@ -29,9 +29,10 @@ class WorkflowTests(unittest.TestCase):
                                blocked_check=self.guard.is_set)
         return workspace,source
 
-    def test_all_four_templates_are_ordered_bounded_and_advisory(self):
+    def test_all_five_templates_are_ordered_bounded_and_advisory(self):
         entries=catalog(halted=False)["capabilities"]
-        self.assertEqual(len(entries),4)
+        self.assertEqual([item["contract_format"] for item in entries],
+                         [FORMAT, JSON_FORMAT, PROFILE_FORMAT, RECONCILE_FORMAT, DUPLICATE_FORMAT])
         for item in entries:
             template=workflow_template(item["contract_format"],halted=False)
             self.assertEqual(template["template_sha256"],item["workflow_template_sha256"])
@@ -52,9 +53,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_exact_contract_plans_for_each_real_service(self):
         results=[self.fixture.call(),self.fixture.json_call(),
-                 self.fixture.profile_call(),self.fixture.reconcile_call()]
+                 self.fixture.profile_call(),self.fixture.reconcile_call(),
+                 self.fixture.duplicate_call()]
+        formats=(FORMAT,JSON_FORMAT,PROFILE_FORMAT,RECONCILE_FORMAT,DUPLICATE_FORMAT)
+        self.assertEqual(len(results),len(formats))
         ids=set()
-        for result,fmt in zip(results,(FORMAT,JSON_FORMAT,PROFILE_FORMAT,RECONCILE_FORMAT)):
+        for result,fmt in zip(results,formats):
             progress=preview_progress(result,halted=False)
             plan=progress["workflow"]
             self.assertEqual(plan["template"]["contract_format"],fmt)
@@ -68,7 +72,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("WORKFLOW",preview_text(result))
             self.assertEqual(progress,preview_progress(result,halted=False))
             ids.add(plan["workflow_sha256"])
-        self.assertEqual(len(ids),4)
+        self.assertEqual(len(ids),5)
 
     def test_metadata_tamper_rejected_even_with_recomputed_digest(self):
         result=self.fixture.call()
