@@ -10,6 +10,7 @@ import re
 
 from .lead_store import ArchiveCapacityError, _json, _digest, _now, _permit, _hashes, MAX_BATCH, SOURCES, _restore, MAX_AGE, bounded_payload_columns, stored_pair, MAX_PAYLOAD as MAX_OBSERVATION_PAYLOAD
 from .scout import _timestamp
+from .discovery_phrases import valid_historical_phrase
 
 LEGACY_FORMAT="nexus-scout-search-receipt-v1"
 FORMAT="nexus-scout-search-receipt-v2"
@@ -28,7 +29,6 @@ _ROUTES={"sam":("TITLE_KEYWORD",3),"ted":("DECLARED_CPV_PREFIX",3),
          "canada":("LOCAL_TITLE_SUBSTRING",1)}
 _CAPABILITIES={"csv_preserve_and_standardize_v2","json_string_records_to_csv_v1",
                "csv_column_quality_profile_v1","csv_key_reconciliation_v1"}
-_PHRASES={"csv sorting","json to csv","csv quality report","csv reconciliation"}
 
 
 def initialize(db):
@@ -109,7 +109,7 @@ def _validate(payload):
     value=scope["filter_value"]
     ptype=scope["procurement_type"]
     if source in ("sam","canada"):
-        if type(value) is not str or value not in _PHRASES:
+        if not valid_historical_phrase(payload["capability_id"],value):
             raise ValueError("Unexpected historical search phrase.")
     elif source in ("ted","uk_contracts"):
         if type(value) is not str or not re.fullmatch("[0-9]{2,8}",value):

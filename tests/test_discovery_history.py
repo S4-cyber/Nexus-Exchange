@@ -114,6 +114,33 @@ class SearchHistoryTests(unittest.TestCase):
             self.assertFalse(hint["automatic_skip"])
             self.assertIn("may still confirm",hint_text(hint))
 
+    def test_alternate_search_receipt_and_performance_keep_phrase_scope(self):
+        from nexus_exchange.discovery_performance import analyze
+        alternate=build_plan(self.profile,CSV_ID,now=NOW,halted=False,
+                             search_phrase="csv standardization")
+        row=next(r for r in alternate["options"] if r["source"]=="sam" and r["procurement_type"]=="k")
+        _,q=resolve_query(alternate,row["option_id"],self.profile,now=NOW,halted=False)
+        report=sam_search.search(q,sam.KEY,approved=True,halt_check=lambda:False,
+            clock=lambda:NOW,transport=Mock(return_value=(200,sam.page([sam.notice()]))))
+        context=dict(self.ctx,plan=alternate,option_id=row["option_id"])
+        with LeadStore(self.path) as store:
+            self.assertEqual(self.record(store,report=report,context=context),1)
+        with LeadStore(self.path) as store:
+            history=store.search_history(now=NOW,halted=False)
+            receipt=history["rows"][0]
+            self.assertEqual(receipt["scope"]["filter_value"],"csv standardization")
+            self.assertTrue(receipt["local_archive_consistent"])
+            self.assertIs(receipt["external_authority"],False)
+            self.assertIsNone(recent_hint(self.row,history,now=NOW))
+            self.assertEqual(recent_hint(row,history,now=NOW)["match"],"EXACT_QUERY")
+            alt=analyze(self.profile,alternate,history,now=NOW,halted=False)
+            primary=analyze(self.profile,self.plan,history,now=NOW,halted=False)
+            self.assertEqual(next(r for r in alt["ranked_options"] if r["option_id"]==row["option_id"])["reason"],
+                             "RECENT_REPEAT_REVIEW")
+            self.assertEqual(next(r for r in primary["ranked_options"] if r["option_id"]==self.row["option_id"])["reason"],
+                             "EXPLORE_UNMEASURED")
+            self.assertIs(alt["automatic_search_enabled"],False)
+
     def test_receipt_shadow_cannot_hide_or_divert_search_history(self):
         from nexus_exchange.discovery_history import review_receipt
         with LeadStore(self.path) as store:

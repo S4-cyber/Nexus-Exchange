@@ -39,6 +39,43 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertIs(p[flag],False)
                 self.assertTrue(all(row[flag] is False for row in p["options"]))
 
+    def test_alternate_phrase_plan_is_explicit_bounded_and_consent_gated(self):
+        for capability,phrase in ((CSV_ID,"csv standardization"),(JSON_ID,"json records to csv"),
+                                  (PROFILE_ID,"csv completeness report"),(RECONCILE_ID,"compare two csv files")):
+            with self.subTest(capability=capability):
+                primary=self.plan(capability)
+                alternate=build_plan(profile(),capability,now=NOW,halted=False,search_phrase=phrase)
+                self.assertNotIn("search_phrase",primary)
+                self.assertEqual(alternate["search_phrase"],phrase)
+                self.assertNotEqual(primary["plan_sha256"],alternate["plan_sha256"])
+                self.assertEqual(len(primary["options"]),len(alternate["options"]))
+                for old,row in zip(primary["options"],alternate["options"]):
+                    if row["source"] in ("sam","canada"):
+                        self.assertEqual(row["filter_value"],phrase)
+                        self.assertNotEqual(old["option_id"],row["option_id"])
+                        self.assertEqual(row["max_requests"],old["max_requests"])
+                        self.assertEqual(row["max_response_bytes"],old["max_response_bytes"])
+                        _,query=resolve_query(alternate,row["option_id"],profile(),now=NOW,halted=False)
+                        if row["source"]=="sam":
+                            self.assertEqual(query.parameters(NOW)["title"],phrase)
+                        else:
+                            self.assertEqual(query.validated(),phrase)
+                    else:
+                        self.assertEqual(row,old)
+                    self.assertIs(row["external_authority"],False)
+                    self.assertIs(row["read_consent_granted"],False)
+                chosen=next(r for r in alternate["options"] if r["source"]=="sam")
+                with patch.object(sam_search,"search") as adapter:
+                    with self.assertRaises(PermissionError):
+                        execute_discovery(alternate,chosen["option_id"],profile(),now=NOW,
+                            approved=False,halt_check=lambda:False,api_key="owned-test-key")
+                    adapter.assert_not_called()
+                tampered=copy.deepcopy(alternate)
+                tampered["search_phrase"]="arbitrary query"
+                tampered["plan_sha256"]=_digest(_json({k:v for k,v in tampered.items() if k!="plan_sha256"}))
+                with self.assertRaises(ValueError):
+                    resolve_query(tampered,chosen["option_id"],profile(),now=NOW,halted=False)
+
     def test_profile_sources_and_prerequisites_are_not_inferred(self):
         p=profile(sources=["ted","uk_contracts","usaspending"],cpv=[])
         plan=self.plan(p=p)

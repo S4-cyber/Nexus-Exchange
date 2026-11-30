@@ -15,16 +15,17 @@ from .lead_store import _json, _digest, _now
 from .scout import _timestamp
 from .owner_profile import normalize_profile, profile_revision, ProfileStore
 from .operator_capabilities import catalog, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+from .discovery_phrases import choose_phrase, phrases_for
 
 FORMAT="nexus-capability-discovery-plan-v1"
 MAX_OPTIONS=69
 TTL=timedelta(minutes=5)
 READY="REVIEW_FOR_READ_CONSENT"
 _SERVICES={
-    CSV_ID:("CSV standardization","csv sorting"),
-    JSON_ID:("JSON-to-CSV conversion","json to csv"),
-    PROFILE_ID:("CSV quality report","csv quality report"),
-    RECONCILE_ID:("Two-file CSV reconciliation","csv reconciliation"),
+    CSV_ID:("CSV standardization",phrases_for(CSV_ID)[0]),
+    JSON_ID:("JSON-to-CSV conversion",phrases_for(JSON_ID)[0]),
+    PROFILE_ID:("CSV quality report",phrases_for(PROFILE_ID)[0]),
+    RECONCILE_ID:("Two-file CSV reconciliation",phrases_for(RECONCILE_ID)[0]),
 }
 SOURCE_LABELS={"sam":"SAM.gov","ted":"EU TED","uk_tender":"UK Find a Tender",
           "uk_contracts":"UK Contracts Finder","canada":"CanadaBuys",
@@ -62,7 +63,7 @@ def load_profile(directory,*,halt_check):
     return normalize_profile(profile)
 
 
-def build_plan(profile,capability_id,*,now,halted=None):
+def build_plan(profile,capability_id,*,now,halted=None,search_phrase=None):
     """Construct a deterministic plan from the implemented catalogue and profile."""
     _permit(halted)
     profile=normalize_profile(profile)
@@ -72,7 +73,8 @@ def build_plan(profile,capability_id,*,now,halted=None):
     capabilities=catalog(halted=False)
     if sum(row["capability_id"]==capability_id for row in capabilities["capabilities"])!=1:
         raise ValueError("Implemented capability catalogue changed.")
-    label,phrase=_SERVICES[capability_id]
+    label,_=_SERVICES[capability_id]
+    phrase=choose_phrase(capability_id,search_phrase)
     today=now.date()
     past=(today-timedelta(days=14)).isoformat()
     whole=now.replace(microsecond=0)
@@ -127,6 +129,10 @@ def build_plan(profile,capability_id,*,now,halted=None):
         pathway=profile["mode"],planned_at=now.isoformat(timespec="microseconds"),
         expires_at=(now+TTL).isoformat(timespec="microseconds"),options=options,
         **dict.fromkeys(_FLAGS,False))
+    # Leave legacy default plans byte-for-byte unchanged. An alternate is
+    # explicit, immutable plan data, not a free-form search override.
+    if search_phrase is not None:
+        payload["search_phrase"]=phrase
     return dict(payload,plan_sha256=_digest(_json(payload)))
 
 
@@ -141,7 +147,8 @@ def resolve_query(plan,option_id,profile,*,now,halted=None):
     planned=_timestamp(plan["planned_at"])
     if planned>now or now-planned>TTL:
         raise ValueError("Discovery plan expired or dated in the future. Refresh.")
-    rebuilt=build_plan(profile,plan.get("capability_id"),now=planned,halted=False)
+    rebuilt=build_plan(profile,plan.get("capability_id"),now=planned,halted=False,
+                       search_phrase=plan.get("search_phrase"))
     try:
         matches=_json(plan)==_json(rebuilt)
     except (ValueError,TypeError,RecursionError):
@@ -242,11 +249,14 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
     from .discovery_performance import analyze,empty_history,priority_label,option_performance_text,performance_text
     window, content = open_workspace(parent, "Nexus Exchange | Capability search planner", 1000, 660)
     ttk.Label(content,text="Plan a search",font=("Segoe UI",18)).pack(pady=6)
-    instructions = "Choose the service you can provide, then select a source to review the search before it runs."
+    instructions = ("Choose a service or its alternate title phrase, then select a source to review "
+                    "one search before it runs. Alternate phrases affect SAM and Canada only.")
     guidance = ttk.Label(content, text=instructions, wraplength=840, justify="left")
     guidance.pack(anchor="w", padx=12)
     controls=ttk.Frame(content); controls.pack(fill="x",padx=12,pady=5)
-    labels={label:key for key,(label,_) in _SERVICES.items()}
+    labels={label:(key,None) for key,(label,_) in _SERVICES.items()}
+    labels.update({label+" (alternate)":(key,phrases_for(key)[1])
+                   for key,(label,_) in _SERVICES.items()})
     service=tk.StringVar(master=window,value=next(iter(labels)))
     chooser=ttk.Combobox(controls,textvariable=service,values=list(labels),state="readonly",width=32)
     chooser.pack(side="left")
@@ -308,7 +318,8 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
         try:
             profile=load_profile(directory,halt_check=halt_check)
             now=datetime.now(timezone.utc)
-            plan=build_plan(profile,labels[service.get()],now=now,halted=halt_check())
+            capability,phrase=labels[service.get()]
+            plan=build_plan(profile,capability,now=now,halted=halt_check(),search_phrase=phrase)
             archive=Path(directory)/"scout-leads.sqlite3"
             search_history=empty_history(now)
             if archive.is_file():
@@ -455,6 +466,10 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
         service.set("JSON-to-CSV conversion");refresh()
         if not rows or any(r["filter_value"]!="json to csv" for r in rows.values()):
             raise RuntimeError("Capability discovery GUI retained old service")
+        service.set("JSON-to-CSV conversion (alternate)");refresh()
+        if not rows or any(r["filter_value"]!="json records to csv" for r in rows.values()):
+            raise RuntimeError("Capability discovery GUI alternate search missing")
+        service.set("JSON-to-CSV conversion");refresh()
         show_history()
         if "COMPLETED CAPABILITY SEARCHES" not in output.get("1.0","end"):
             raise RuntimeError("Capability discovery GUI history missing")
