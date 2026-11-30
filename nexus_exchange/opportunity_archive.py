@@ -7,6 +7,7 @@ import json
 import sqlite3
 import re
 from hashlib import sha256
+from pathlib import Path
 from datetime import datetime
 from .scout import normalize, Opportunity, _timestamp, _text, _opportunity_key
 from .ocds_identity import release_identity
@@ -72,6 +73,24 @@ class OpportunityArchive:
                 ON process_lineage_v1(publisher,ocid)""")
         except BaseException:
             self.db.close()
+            raise
+
+    @classmethod
+    def open_read_only(cls, path):
+        """Open an existing local archive without schema creation or migration."""
+        path = Path(path)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("COMPILED_ARCHIVE_UNAVAILABLE")
+        archive = cls.__new__(cls)
+        archive.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=5, isolation_level=None)
+        try:
+            archive.db.execute("PRAGMA trusted_schema=OFF")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            return archive
+        except BaseException:
+            archive.db.close()
             raise
 
     def __enter__(self):

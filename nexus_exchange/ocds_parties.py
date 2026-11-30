@@ -134,6 +134,27 @@ def inspect_archived_organizations(raw, *, opportunity_key, archive, now, halted
                    holds=tuple(sorted(set(row.holds) | {"PARTY_CLAIMS_NOT_ARCHIVED"})))
 
 
+def inspect_archived_organization_batch(raw, *, archive, now, halted=None):
+    """Match every projected release in one manifest; no partial success.
+
+    Use an existing trusted read-only archive transaction at the file boundary.
+    As with single-release matching, this does not authenticate party claims.
+    """
+    for action in (Action.RESEARCH_LOCAL, Action.EVALUATE):
+        decision = decide(action, halted=halted)
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+    if type(archive) is not OpportunityArchive:
+        raise ValueError("INVALID_COMPILED_ARCHIVE_SCOPE")
+    projected = _project(raw, now=now, halted=halted)
+    if not projected:
+        raise ValueError("COMPILED_OBSERVATION_NOT_IN_MANIFEST")
+    return tuple(replace(row,
+        archive_observation_sha256=archive.match_latest_observation(observation, now=now),
+        holds=tuple(sorted(set(row.holds) | {"PARTY_CLAIMS_NOT_ARCHIVED"})))
+        for row, observation in projected)
+
+
 def _project(raw, *, now, halted):
     for action in (Action.RESEARCH_LOCAL, Action.EVALUATE):
         decision = decide(action, halted=halted)

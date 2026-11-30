@@ -1840,7 +1840,8 @@ def main(*, data_directory=None, gui_smoke=False):
     tools_host.button(lead_actions, "Browse leads", browse_leads).pack(side="left")
     tools_host.button(lead_actions, "Compare leads", ranked_matrix).pack(side="left", padx=5)
     tools_host.button(lead_actions, "Atlas counterparties",
-        lambda: open_atlas_window(root, halt_check=stop.is_set, busy_check=busy)).pack(side="left", padx=5)
+        lambda: open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            compiled_archive_path=(directory / "archive.sqlite3").absolute())).pack(side="left", padx=5)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
@@ -2133,6 +2134,39 @@ def main(*, data_directory=None, gui_smoke=False):
         atlas_button.invoke()
         if atlas_tree.get_children() or atlas_details.get("1.0", "end").strip():
             raise RuntimeError("Rejected Atlas manifest retained a previous shortlist")
+        atlas_window.destroy()
+
+        # The compiled archive mode binds normalized observations, not party claims.
+        from nexus_exchange.local_import import FORMAT as COMPILED_FORMAT
+        compiled = dict(format=COMPILED_FORMAT, publisher="atlas-smoke",
+            source_url="https://example.org/compiled", retrieved_at=stamp.isoformat(),
+            releases=[dict(ocid="ocds-atlas-smoke", id="release-1",
+                date=(stamp-timedelta(hours=1)).isoformat(), tag=["compiled"],
+                buyer={"id":"b"}, parties=[
+                    dict(id="b", roles=["buyer"], identifier={"scheme":"EXAMPLE","id":"buyer"}),
+                    dict(id="s", roles=["supplier"], identifier={"scheme":"EXAMPLE","id":"supplier"})],
+                tender=dict(status="active", title="Synthetic compiled Atlas notice",
+                    value=dict(amount=1000, currency="USD"),
+                    tenderPeriod=dict(endDate=(stamp+timedelta(days=1)).isoformat())))])
+        compiled_archive = (directory / "archive.sqlite3").absolute()
+        with OpportunityArchive(compiled_archive) as archive:
+            archive.record([r.observation for r in evaluate_snapshots(compiled["publisher"],
+                compiled["releases"], compiled["source_url"], compiled["retrieved_at"],
+                now=stamp, halted=False)])
+        atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive)
+        archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
+        archive_button.invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if ("Saved compiled observation SHA-256:" not in atlas_details.get("1.0", "end")
+                or "PARTY_CLAIMS_NOT_ARCHIVED" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Compiled Atlas archive match lost provenance or holds")
+        compiled["releases"][0]["tender"]["title"] = "Changed compiled notice"
+        atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
+        archive_button.invoke()
+        if atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Rejected compiled archive comparison retained old claims")
         atlas_window.destroy()
         atlas_fixture.pop("opportunity")
         atlas_fixture["format"]="nexus-atlas-scout-declarations-v1"

@@ -121,3 +121,23 @@ bytes, current contracting-process status, cross-release completeness,
 authenticity, identity, capacity, consent or authority. No online Scout ID
 equivalence is inferred. Native selection/independent verification remain
 separate follow-up work.
+
+
+## Native compiled archive comparison (review candidate)
+
+The standalone Atlas pane now offers **Match compiled archive** beside the
+unbound inspection. Select a bounded local compiled JSON manifest: every
+projected release must match its newest saved normalized observation in the
+application-owned compiled opportunity archive (not the online Scout lead
+store). This is an all-or-nothing batch, evaluated against one read transaction;
+missing, changed or superseded records reject the entire selection and clear
+previous results. No archive is created or migrated by this mode: the existing
+absolute-path file is opened using SQLite read-only URI mode, query-only and
+trusted-schema off. Final file symlinks are rejected; the archive directory
+remains a trusted local application boundary. No archive path or private party
+fields are displayed. The result shows the separate manifest and normalized
+observation hashes and the mandatory PARTY_CLAIMS_NOT_ARCHIVED hold. This is
+historical matching only, not authentication of original bytes, current process
+status, buyer/supplier identity, capacity, consent or authority. No network,
+qualification, export or commercial action. The online Scout-bound pane remains
+separate and cannot use this mode.

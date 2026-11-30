@@ -7,7 +7,8 @@ from tkinter import filedialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from .atlas_manifest import review_manifest
-from .ocds_parties import inspect_organizations
+from .ocds_parties import inspect_organizations, inspect_archived_organization_batch
+from .opportunity_archive import OpportunityArchive
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -46,7 +47,7 @@ def review_selected_manifest(path, *, halt_check, clock=None, scout_scope=None, 
     return result
 
 
-def review_selected_organizations(path, *, halt_check, clock=None):
+def review_selected_organizations(path, *, halt_check, clock=None, compiled_archive_path=None):
     """Read only an explicitly selected compiled JSON file through the guarded reader."""
     if halt_check() is not False:
         raise PermissionError("HALTED_OR_UNKNOWN")
@@ -55,7 +56,14 @@ def review_selected_organizations(path, *, halt_check, clock=None):
     if halt_check() is not False:
         raise PermissionError("HALTED_OR_UNKNOWN")
     now = datetime.now(timezone.utc) if clock is None else clock()
-    result = inspect_organizations(raw, now=now, halted=halt_check())
+    if compiled_archive_path is None:
+        result = inspect_organizations(raw, now=now, halted=halt_check())
+    else:
+        if halt_check() is not False:
+            raise PermissionError("HALTED_OR_UNKNOWN")
+        with OpportunityArchive.open_read_only(compiled_archive_path) as archive:
+            result = inspect_archived_organization_batch(raw, archive=archive,
+                                                        now=now, halted=halt_check())
     if halt_check() is not False:
         raise PermissionError("HALTED_OR_UNKNOWN")
     return result
@@ -63,8 +71,10 @@ def review_selected_organizations(path, *, halt_check, clock=None):
 
 def organizations_text(reviews):
     """Display minimal source claims, not a qualified supplier shortlist."""
+    bound = bool(reviews) and all(row.archive_observation_sha256 is not None for row in reviews)
     lines = ["HISTORICAL SOURCE CLAIMS ONLY — NO INDEPENDENT VERIFICATION OR AUTHORITY",
-             "Not linked to a saved Scout observation or an Atlas declaration.",
+             ("Matched saved normalized compiled observations only; party claims were not archived."
+              if bound else "Not linked to a saved Scout observation or an Atlas declaration."),
              "Capacity, classifications, delivery region, consent and identity require separate evidence."]
     for row in reviews:
         lines += ["", "Opportunity key: " + row.opportunity_key,
@@ -74,6 +84,8 @@ def organizations_text(reviews):
                   "Retrieved UTC: " + row.retrieved_at.isoformat(),
                   "Published UTC: " + row.published_at.isoformat(),
                   "Hold reasons: " + ", ".join(row.holds)]
+        if row.archive_observation_sha256 is not None:
+            lines.append("Saved compiled observation SHA-256: " + row.archive_observation_sha256)
         for claim in row.claims:
             lines.append(claim.role + " / " + claim.scheme + " / " + claim.organization_key)
     return "\n".join(lines)
@@ -112,7 +124,7 @@ def details_text(report, row=None):
 
 
 def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
-                      scout_scope=None, archive_path=None):
+                      scout_scope=None, archive_path=None, compiled_archive_path=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -195,7 +207,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             tree.selection_set(next(iter(rows)))
         display()
 
-    def load_organizations():
+    def load_organizations(match_archive=False):
         if halt_check() is not False or busy_check() is not False:
             clear()
             status.configure(text="Halted or busy. No organization claims reviewed.")
@@ -211,17 +223,25 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         clear()
         try:
             reviews = review_selected_organizations(path,
-                halt_check=lambda: halt_check() is not False or busy_check() is not False)
+                halt_check=lambda: halt_check() is not False or busy_check() is not False,
+                compiled_archive_path=compiled_archive_path if match_archive else None)
         except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
-            status.configure(text="Compiled manifest unavailable or rejected. Check schema and file limits.")
+            status.configure(text=("Compiled archive comparison unavailable or rejected. "
+                                   "Every selected release must match the saved normalized observation."
+                                   if match_archive else
+                                   "Compiled manifest unavailable or rejected. Check schema and file limits."))
             return
         status.configure(text=f"Historical source claims: {len(reviews)} snapshots / "
                               f"{sum(len(row.claims) for row in reviews)} identity claims. "
-                              "Not a qualified shortlist; all claims remain unverified.")
+                              + ("All normalized observations matched; " if match_archive else "")
+                              + "not a qualified shortlist; all claims remain unverified.")
         write_details(organizations_text(reviews))
 
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
     if scout_scope is None:
         ttk.Button(actions, text="Inspect compiled organizations (256 KiB)", command=load_organizations).pack(side="left", padx=5)
+        if compiled_archive_path is not None:
+            ttk.Button(actions, text="Match compiled archive",
+                       command=lambda: load_organizations(True)).pack(side="left", padx=5)
     tree.bind("<<TreeviewSelect>>", display)
     return window
