@@ -161,3 +161,73 @@ class OperatorDraftTests(unittest.TestCase):
                              (encoded,hashlib.sha256(encoded.encode('ascii')).hexdigest()))
             with self.assertRaises(ValueError):
                 store.get(draft['draft_id'], halted=False)
+
+    def test_draft_storage_bounded_projection_and_recovery(self):
+        from nexus_exchange import operator_drafts as module
+        draft = self.prepare()
+        key = draft['draft_id']
+        with DraftStore(self.path) as store:
+            saved = store.save(draft, now=NOW, halted=False)
+            original = store.db.execute('SELECT * FROM operator_drafts_v1').fetchone()
+            reads = (
+                lambda: store.get(key, halted=False),
+                lambda: store.list_plan(draft['request']['plan_id'], halted=False),
+                lambda: store.save(draft, now=NOW, halted=False),
+                lambda: store.acknowledge(key, confirmed=True, now=NOW, halted=False),
+            )
+            for column,value in (
+                ('payload','x'*(module.MAX_PAYLOAD+1)),
+                ('payload','é'*(module.MAX_PAYLOAD//2+1)),
+                ('payload',b'{}'),
+                ('digest','x'*65),
+            ):
+                store.db.execute('UPDATE main.operator_drafts_v1 SET '+column+'=?', (value,))
+                for read in reads:
+                    with self.subTest(column=column, read=read), self.assertRaises(ValueError):
+                        read()
+                    self.assertFalse(store.db.in_transaction)
+                store.db.execute('UPDATE main.operator_drafts_v1 SET payload=?,digest=?',original[1:])
+            store.db.execute("UPDATE main.operator_drafts_v1 SET payload=CAST(X'FF' AS TEXT)")
+            for read in reads:
+                with self.assertRaises(ValueError):
+                    read()
+                self.assertFalse(store.db.in_transaction)
+            store.db.execute('UPDATE main.operator_drafts_v1 SET payload=?,digest=?',original[1:])
+            self.assertEqual(store.get(key,halted=False),saved)
+            self.assertEqual(store.list_plan(draft['request']['plan_id'],halted=False)['rows'],[saved])
+            self.assertFalse(saved['send_enabled'])
+
+    def test_draft_list_rejects_unscoped_malformed_payload_without_sql_parser_error(self):
+        from nexus_exchange import operator_drafts as module
+        draft = self.prepare()
+        plan = draft['request']['plan_id']
+        with DraftStore(self.path) as store:
+            store.save(draft,now=NOW,halted=False)
+            unrelated = self.prepare(dict(request(),plan_id='e'*64))
+            store.save(unrelated,now=NOW,halted=False)
+            self.assertEqual(len(store.list_plan(plan,halted=False)['rows']),1)
+            for payload in ('{', '['*10001+']'*10001, 'x'*(module.MAX_PAYLOAD+1)):
+                store.db.execute('UPDATE main.operator_drafts_v1 SET payload=?,digest=? WHERE draft_id=?',
+                    (payload,module._digest(payload),unrelated['draft_id']))
+                with self.assertRaises(ValueError):
+                    store.list_plan(plan,limit=1,halted=False)
+            self.assertFalse(store.db.in_transaction)
+
+    def test_draft_duplicate_rows_fail_closed(self):
+        draft = self.prepare()
+        key = draft['draft_id']
+        with DraftStore(self.path) as store:
+            store.save(draft,now=NOW,halted=False)
+            store.db.execute('ALTER TABLE operator_drafts_v1 RENAME TO old_drafts')
+            store.db.execute('CREATE TABLE operator_drafts_v1 AS SELECT * FROM old_drafts')
+            store.db.execute('INSERT INTO operator_drafts_v1 SELECT * FROM old_drafts')
+            for read in (
+                lambda: store.get(key,halted=False),
+                lambda: store.save(draft,now=NOW,halted=False),
+                lambda: store.acknowledge(key,confirmed=True,now=NOW,halted=False),
+                lambda: store.list_plan(draft['request']['plan_id'],limit=1,halted=False),
+            ):
+                with self.assertRaisesRegex(ValueError,'duplicate draft storage identity'):
+                    read()
+                self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM operator_drafts_v1').fetchone(),(2,))
