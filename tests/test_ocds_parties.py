@@ -4,7 +4,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from nexus_exchange.local_import import FORMAT, MAX_BYTES
-from nexus_exchange.ocds_parties import inspect_organizations, inspect_archived_organizations
+from nexus_exchange.ocds_parties import (inspect_organizations, inspect_archived_organizations,
+                                         correlate_archived_declarations)
 from nexus_exchange.opportunity_archive import OpportunityArchive, _encode
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.ocds_identity import release_identity
@@ -192,3 +193,103 @@ class ArchivedOrganizationProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INVALID_COMPILED_ARCHIVE_SCOPE"):
             inspect_archived_organizations(None, opportunity_key="0" * 64,
                 archive=None, now=NOW, halted=False)
+
+
+    def declaration(self, identifier, role, *, scheme="EXAMPLE", capacity="200"):
+        return dict(scheme=scheme, identifier=identifier, name="Unretained declaration",
+                    roles=[role], classifications=[{"scheme": "CPV", "code": "30200000"}],
+                    regions=["US"], currency="USD", capacity=capacity,
+                    source_url="https://example.org/declaration",
+                    observed_at=NOW.isoformat())
+
+    def correlate(self, m, archive, key, buyer, suppliers, *, halted=False, now=NOW):
+        return correlate_archived_declarations(json.dumps(m).encode(),
+            opportunity_key=key, archive=archive, buyer_raw=buyer, supplier_raws=suppliers,
+            classifications=[{"scheme": "CPV", "code": "30200000"}], region="US",
+            now=now, halted=halted)
+
+    def test_correlation_preserves_holds_even_for_exact_role_overlap(self):
+        m = manifest()
+        observation = self.observation(m)
+        buyer = self.declaration("b", "buyer")
+        supplier = self.declaration("s", "supplier", capacity="1")
+        other = self.declaration("s", "supplier", scheme="OTHER")
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation])
+            result = self.correlate(m, archive, observation.opportunity.key,
+                                    buyer, [supplier, other])
+            rows = {row.organization_key: row for row in result.suppliers}
+            matched = rows[normalize_party(supplier).key]
+            unmatched = rows[normalize_party(other).key]
+            self.assertTrue(result.buyer_role_asserted)
+            self.assertTrue(matched.supplier_role_asserted)
+            self.assertFalse(unmatched.supplier_role_asserted)
+            self.assertIn("SUPPLIER_CAPACITY_INSUFFICIENT", matched.holds)
+            self.assertIn("SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST", unmatched.holds)
+            for row in rows.values():
+                self.assertFalse(row.eligible_for_review)
+                self.assertIn("PARTY_CLAIMS_NOT_ARCHIVED", row.holds)
+                self.assertIn("INDEPENDENT_PARTY_VERIFICATION_REQUIRED", row.holds)
+            self.assertFalse(result.independently_verified)
+            self.assertFalse(result.external_authority)
+            self.assertNotIn("Unretained declaration", repr(result))
+            self.assertNotIn("private@example.org", repr(result))
+            self.assertEqual(len(archive.recent(now=NOW)), 1)
+            reverse = self.correlate(m, archive, observation.opportunity.key,
+                                     buyer, [other, supplier])
+            self.assertEqual(result, reverse)
+
+    def test_correlation_requires_exact_role_not_identity_only(self):
+        m = manifest()
+        observation = self.observation(m)
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation])
+            result = self.correlate(m, archive, observation.opportunity.key,
+                                    self.declaration("s", "buyer"),
+                                    [self.declaration("b", "supplier")])
+            row, = result.suppliers
+            self.assertFalse(result.buyer_role_asserted)
+            self.assertFalse(row.supplier_role_asserted)
+            self.assertIn("BUYER_ROLE_NOT_ASSERTED_IN_MANIFEST", row.holds)
+            self.assertIn("SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST", row.holds)
+            self.assertFalse(row.eligible_for_review)
+
+    def test_correlation_does_not_authenticate_modified_party_claims(self):
+        m = manifest()
+        observation = self.observation(m)
+        buyer = self.declaration("b", "buyer")
+        supplier = self.declaration("new", "supplier")
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation])
+            before = self.correlate(m, archive, observation.opportunity.key, buyer, [supplier])
+            m["releases"][0]["parties"][0] = party("new", "supplier")
+            after = self.correlate(m, archive, observation.opportunity.key, buyer, [supplier])
+            self.assertFalse(before.suppliers[0].supplier_role_asserted)
+            self.assertTrue(after.suppliers[0].supplier_role_asserted)
+            self.assertEqual(before.evidence.archive_observation_sha256,
+                             after.evidence.archive_observation_sha256)
+            self.assertNotEqual(before.evidence.manifest_sha256, after.evidence.manifest_sha256)
+            self.assertFalse(after.suppliers[0].eligible_for_review)
+            self.assertIn("PARTY_CLAIMS_NOT_ARCHIVED", after.suppliers[0].holds)
+
+    def test_correlation_rejects_changed_scope_and_duplicate_declarations(self):
+        m = manifest()
+        observation = self.observation(m)
+        buyer = self.declaration("b", "buyer")
+        supplier = self.declaration("s", "supplier")
+        with OpportunityArchive(":memory:") as archive:
+            with self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                self.correlate(m, archive, observation.opportunity.key, buyer, [supplier])
+            archive.record([observation])
+            with self.assertRaisesRegex(ValueError, "duplicate supplier"):
+                self.correlate(m, archive, observation.opportunity.key, buyer, [supplier, supplier])
+            with self.assertRaisesRegex(ValueError, "NOT_IN_MANIFEST"):
+                self.correlate(m, archive, "0" * 64, buyer, [supplier])
+            m["releases"][0]["tender"]["title"] = "Changed title"
+            with self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                self.correlate(m, archive, observation.opportunity.key, buyer, [supplier])
+            for halted in (True, None, 0):
+                with self.assertRaises(PermissionError):
+                    correlate_archived_declarations(None, opportunity_key=None,
+                        archive=None, buyer_raw=None, supplier_raws=None,
+                        classifications=None, region=None, now=None, halted=halted)

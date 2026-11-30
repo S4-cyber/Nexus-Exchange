@@ -1,10 +1,11 @@
 """Read-only, minimal organizational claims from selected compiled snapshots."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from hashlib import sha256
 import json
 import re
 
+from .atlas import normalize_party, qualify_suppliers
 from .governor import Action, decide
 from .local_import import _parse_manifest
 from .ocds_snapshots import select_snapshots
@@ -175,3 +176,72 @@ def _project(raw, *, now, halted):
         results.append((OrganizationReview(observation.opportunity.key, observation.release_key,
             digest, source_url, retrieved, observation.published_at, claims, holds), observation))
     return tuple(results)
+
+
+@dataclass(frozen=True, slots=True)
+class CorrelatedSupplier:
+    organization_key: str
+    supplier_role_asserted: bool
+    holds: tuple[str, ...]
+    eligible_for_review: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, slots=True)
+class OrganizationQualification:
+    evidence: OrganizationReview
+    buyer_key: str
+    buyer_role_asserted: bool
+    suppliers: tuple[CorrelatedSupplier, ...]
+    independently_verified: bool = field(default=False, init=False)
+    external_authority: bool = field(default=False, init=False)
+
+
+def correlate_archived_declarations(raw, *, opportunity_key, archive, buyer_raw,
+                                    supplier_raws, classifications, region, now,
+                                    halted=None):
+    """Compare exact roles and identities with separately supplied Atlas declarations.
+
+    Only the normalized tender observation is archive-matched. Role overlap is
+    not independent corroboration; absence is not proof of ineligibility.
+    No profile/contact retention, network access, writes or authority.
+    """
+    for action in (Action.RESEARCH_LOCAL, Action.EVALUATE):
+        decision = decide(action, halted=halted)
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+    if (type(opportunity_key) is not str
+            or not re.fullmatch("[0-9a-f]{64}", opportunity_key)
+            or type(archive) is not OpportunityArchive):
+        raise ValueError("INVALID_COMPILED_ARCHIVE_SCOPE")
+    matches = [(row, observation) for row, observation in
+               _project(raw, now=now, halted=halted)
+               if row.opportunity_key == opportunity_key]
+    if len(matches) != 1:
+        raise ValueError("COMPILED_OBSERVATION_NOT_IN_MANIFEST")
+    row, observation = matches[0]
+    digest = archive.match_latest_observation(observation, now=now)
+    evidence = replace(row, archive_observation_sha256=digest,
+                       holds=tuple(sorted(set(row.holds) | {"PARTY_CLAIMS_NOT_ARCHIVED"})))
+    candidates = qualify_suppliers(observation.opportunity, buyer_raw, supplier_raws,
+                                   classifications=classifications, region=region,
+                                   now=now, halted=halted)
+    buyer = normalize_party(buyer_raw)
+    roles = {(claim.organization_key, claim.role) for claim in evidence.claims}
+    buyer_asserted = (buyer.key, "buyer") in roles
+    common = set(evidence.holds) | {"INDEPENDENT_PARTY_VERIFICATION_REQUIRED"}
+    if not buyer_asserted:
+        common.add("BUYER_ROLE_NOT_ASSERTED_IN_MANIFEST")
+    suppliers = []
+    for candidate in candidates:
+        asserted = (candidate.supplier.key, "supplier") in roles
+        holds = common | set(candidate.reasons)
+        if not asserted:
+            holds.add("SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST")
+        suppliers.append(CorrelatedSupplier(candidate.supplier.key, asserted,
+                                             tuple(sorted(holds))))
+    # In a writable caller's archive, reject a changed latest retrieval
+    # before returning. A trusted read-only transaction gives snapshot scope.
+    if archive.match_latest_observation(observation, now=now) != digest:
+        raise ValueError("COMPILED_ARCHIVE_OBSERVATION_MISSING_OR_CHANGED")
+    return OrganizationQualification(evidence, buyer.key, buyer_asserted,
+        tuple(sorted(suppliers, key=lambda supplier: supplier.organization_key)))

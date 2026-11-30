@@ -141,3 +141,25 @@ historical matching only, not authentication of original bytes, current process
 status, buyer/supplier identity, capacity, consent or authority. No network,
 qualification, export or commercial action. The online Scout-bound pane remains
 separate and cannot use this mode.
+
+
+## Archive-linked role correlation (backend candidate)
+
+`ocds_parties.correlate_archived_declarations` compares a selected compiled
+manifest's exact source-asserted role/key pairs with separately supplied Atlas
+buyer and supplier declarations. It requires the exact latest normalized
+archive observation for that release and rechecks it before returning.
+Existing Atlas classification, region, capacity, freshness, role and currency
+screening reasons are preserved alongside the source holds. Supplier rows are
+bounded by the existing Atlas limit, sorted by stable identity and retain
+only pseudonymous keys, role-overlap flags and reason codes. The output
+includes the minimal source projection and both archive and manifest digests;
+no declaration names, contact details or raw identifiers are retained.
+
+Role overlap is a research convenience, not independent identity
+corroboration. Missing overlap means only that the selected manifest did not
+assert the exact role; it does not prove a supplier is unsuitable. Even
+exact matches remain held with PARTY_CLAIMS_NOT_ARCHIVED and
+INDEPENDENT_PARTY_VERIFICATION_REQUIRED. No persistence, automatic source
+discovery, identity authentication, recipient selection or authority. Use a
+trusted read-only archive transaction at the future native file boundary.
