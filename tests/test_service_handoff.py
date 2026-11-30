@@ -44,6 +44,34 @@ def fixture(capability='csv_preserve_and_standardize_v2', raw=RAW):
 
 
 class ServiceHandoffTests(unittest.TestCase):
+    def test_resealed_invalid_specifications_rejected_for_every_route(self):
+        routes = ('csv_preserve_and_standardize_v2', 'json_string_records_to_csv_v1',
+                  'csv_column_quality_profile_v1', 'csv_key_reconciliation_v1',
+                  'csv_exact_duplicate_summary_v1')
+        for capability in routes:
+            valid = fixture(capability)
+            checked_review_route(valid, review_scope(valid), CONTEXT)
+            changes = [('input_sha256', 'not-a-digest'), ('columns', ['id', 'id']),
+                       ('key_column', 'absent'), ('expected_rows', True),
+                       ('expected_rows', 2001), ('extra', None)]
+            if capability == 'csv_key_reconciliation_v1':
+                changes += [('right_input_sha256', 'bad'), ('right_expected_rows', 2000)]
+            for key, value in changes:
+                review = fixture(capability)
+                assessment = review['requirements_assessment']
+                assessment['declared_input']['specification'][key] = value
+                seal(assessment, 'assessment_sha256')
+                seal(review, 'review_sha256')
+                with self.subTest(capability=capability, key=key, value=value), self.assertRaises(ValueError):
+                    checked_review_route(review, review_scope(review), CONTEXT)
+            review = fixture(capability)
+            assessment = review['requirements_assessment']
+            del assessment['declared_input']['specification']['input_sha256']
+            seal(assessment, 'assessment_sha256')
+            seal(review, 'review_sha256')
+            with self.subTest(capability=capability, missing='input_sha256'), self.assertRaises(ValueError):
+                checked_review_route(review, review_scope(review), CONTEXT)
+
     def test_exact_scope_is_stable_across_reevaluation_time(self):
         review = fixture()
         changed = copy.deepcopy(review)

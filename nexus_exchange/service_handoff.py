@@ -87,10 +87,12 @@ def checked_review_route(review, expected_scope, plan_context):
             or type(declared['max_cell_chars']) is not int
             or not 0 <= declared['max_cell_chars'] <= 256):
         raise ValueError('DECLARED_SERVICE_STRUCTURE_REQUIRED')
-    if operation == 'DUPLICATE_SUMMARY':
-        from .digital_deliverable import _spec
-        if len(_spec(declared['specification'])['columns']) < 2:
-            raise ValueError('DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN')
+    # Reuse the producer's exact schema validation for every route before
+    # any selected input is read, even for a resealed review projection.
+    from .digital_deliverable import _spec
+    spec = _spec(declared['specification'], reconcile=reconcile)
+    if operation == 'DUPLICATE_SUMMARY' and len(spec['columns']) < 2:
+        raise ValueError('DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN')
     for key in ('input_bytes', 'right_input_bytes') if reconcile else ('input_bytes',):
         if type(declared[key]) is not int or not 1 <= declared[key] <= 256*1024:
             raise ValueError('DECLARED_SERVICE_STRUCTURE_REQUIRED')
