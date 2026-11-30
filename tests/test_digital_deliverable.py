@@ -498,6 +498,40 @@ class DigitalDeliverableTests(unittest.TestCase):
         with ObligationStore(self.directory/"operator-obligations.sqlite3",existing_only=True) as store:
             self.assertEqual(store.history(self.key,record["obligation_id"],now=self.now,halted=False),noted)
 
+    def test_scoped_registration_round_trip_all_five_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
+        from nexus_exchange.deliverable_files import preview_pins
+        from nexus_exchange.scout_requirements_form import validate_scoped_registration
+        ids = set()
+        for raw, specification, capability, right, expected in (
+                (RAW,spec(),CSV_ID,None,EXPECTED),
+                (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
+                (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
+                (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
+            with self.subTest(capability=capability):
+                args=self.scoped_file_args(raw,specification,capability,right_raw=right)
+                sample=self.guard.preview_scoped_service_files(self.key,**args)["sample"]
+                self.assertEqual(sample["artifact"],expected)
+                pins=preview_pins(sample)
+                target=self.directory/(capability+".csv")
+                self.guard.export_scoped_service_files(self.key,**args,destination_path=target,expected_pins=pins)
+                record=self.guard.register_scoped_service_files(self.key,**args,artifact_path=target,expected_pins=pins)
+                self.assertEqual(validate_scoped_registration(record,self.key,args["context"],
+                    args["expected_scope"],pins),record)
+                self.assertEqual(record["scout_review"]["review"]["requirements_assessment"]["capability_id"],capability)
+                self.assertEqual(record,self.guard.register_scoped_service_files(
+                    self.key,**args,artifact_path=target,expected_pins=pins))
+                self.assertEqual(record,self.guard.csv_obligation_action(
+                    "history",self.key,obligation_id=record["obligation_id"]))
+                for flag in ("external_authority","buyer_accepted","revenue_realized"):
+                    self.assertIs(record[flag],False)
+                ids.add(record["obligation_id"])
+        self.assertEqual(len(ids),5)
+        self.assertEqual({row["obligation_id"] for row in self.guard.csv_obligation_action(
+            "list",self.key,limit=100)["rows"]},ids)
+
     def test_native_scoped_registration_checks_exact_returned_provenance_and_pins(self):
         from nexus_exchange.operator_capabilities import CSV_ID
         from nexus_exchange.deliverable_files import preview_pins
