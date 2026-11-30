@@ -25,6 +25,7 @@ from nexus_exchange.scenario_workspace import open_scenario_window
 from nexus_exchange.operator_workspace import open_operator_window
 from nexus_exchange.csv_workspace import open_csv_window
 from nexus_exchange.ranking_workspace import open_ranking_window
+from nexus_exchange.atlas_workspace import open_atlas_window
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
 from nexus_exchange.opportunity_archive import OpportunityArchive
@@ -1831,6 +1832,8 @@ def main(*, data_directory=None, gui_smoke=False):
     lead_actions = action_row(research)
     tools_host.button(lead_actions, "Browse leads", browse_leads).pack(side="left")
     tools_host.button(lead_actions, "Compare leads", ranked_matrix).pack(side="left", padx=5)
+    tools_host.button(lead_actions, "Atlas counterparties",
+        lambda: open_atlas_window(root, halt_check=stop.is_set, busy_check=busy)).pack(side="left", padx=5)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
@@ -2088,6 +2091,43 @@ def main(*, data_directory=None, gui_smoke=False):
         def control(parent, kind, label):
             return next(widget for widget in descendants(parent)
                         if isinstance(widget, kind) and widget.cget("text") == label)
+
+        # Exercise the actual Atlas Tools pane with a user-selected synthetic manifest.
+        atlas_path = directory / "atlas-smoke.json"
+        atlas_codes = [dict(scheme="CPV", code="30200000")]
+        declaration = dict(scheme="EXAMPLE", identifier="buyer", name="Synthetic buyer",
+            roles=["buyer"], classifications=atlas_codes, regions=["US-CA"], currency="USD",
+            capacity="2000", source_url="https://example.org/registry", observed_at=stamp.isoformat())
+        atlas_fixture = dict(format="nexus-atlas-review-v1",
+            opportunity=dict(source="example", external_id="atlas-smoke", title="Synthetic Atlas notice",
+                source_url="https://example.org/notice", retrieved_at=stamp.isoformat(),
+                deadline=(stamp+timedelta(days=1)).isoformat(), currency="USD", amount="1000"),
+            buyer=declaration, suppliers=[
+                dict(declaration, identifier="held", name="Synthetic held", roles=["supplier"], capacity="999"),
+                dict(declaration, identifier="eligible", name="Synthetic eligible", roles=["supplier"])],
+            classifications=atlas_codes, region="US-CA")
+        atlas_path.write_text(json.dumps(atlas_fixture), encoding="utf-8")
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()))
+        atlas_button = control(atlas_window, ttk.Button, "Review local manifest")
+        atlas_button.invoke()
+        atlas_tree = next(w for w in descendants(atlas_window) if isinstance(w, ttk.Treeview))
+        atlas_rows = atlas_tree.get_children()
+        if (atlas_window.winfo_toplevel() != root or len(atlas_rows) != 2 or
+                [atlas_tree.set(row, "disposition") for row in atlas_rows] != ["Eligible / unverified", "Held"]):
+            raise RuntimeError("Atlas native shortlist did not retain eligible and held declarations")
+        atlas_tree.selection_set(atlas_rows[1])
+        atlas_tree.event_generate("<<TreeviewSelect>>")
+        root.update()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if "SUPPLIER_CAPACITY_INSUFFICIENT" not in atlas_details.get("1.0", "end"):
+            raise RuntimeError("Atlas native shortlist lost the held candidate reason")
+        atlas_path.write_bytes(b"{}")
+        atlas_button.invoke()
+        if atlas_tree.get_children() or atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Rejected Atlas manifest retained a previous shortlist")
+        atlas_window.destroy()
+        atlas_path.unlink()
 
         run(lambda *, halted: saved_report, target="Synthetic search result", scenario=True)
         deadline = monotonic() + 20

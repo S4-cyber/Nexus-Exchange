@@ -9,6 +9,58 @@ The caller must supply requirements and region explicitly; they are not inferred
 ## Review ordering
 The returned tuple now places eligible declarations first, ordered by descending declared observation time (UTC), with stable organization-key ties. All held candidates follow in stable organization-key order with their original reason codes. The ranking is a review convenience, not verification, a preference for a supplier, or authority to take action. Consumers should use candidate identity and eligibility, not row position, to select a party. No records are dropped; all existing screening criteria and the 100-supplier bound remain unchanged.
 
+## Native local shortlist (review candidate)
+
+Research → Atlas counterparties opens one native Tools pane, using the existing Back navigation. Select a local absolute-path JSON file containing the exact six top-level fields below. The file is read through the existing guarded local JSON byte reader (regular file, 256 KiB maximum, file identity checks and halt checks). There is no network access, automatic file discovery, export, persistence or link activation. No input path or document body is written to the archive by this pane. The snapshot in the pane is historical and must be reopened for fresh screening. A rejected selection clears the old shortlist; a cancelled file picker does not replace a previously labelled historical result. No authority is attached to a row.
+
+The manifest contains an opportunity in Scout's normalized input schema, a declared buyer, up to 100 declared suppliers, explicit required classifications, and exact region. Amounts and capacities must be quoted decimal text. No duplicate JSON member names, numeric tokens, extra fields, or source-supplied authority flags are accepted. UTF-8 only, no actual customer data in public examples. The SHA-256 digest binds the exact selected manifest bytes, not the truth of those declarations. The selected row shows both parties' declared provenance, the opportunity's scope, snapshot timestamp and all hold reasons.
+
+Synthetic example (dates shown are fixed example observations; stale or expired data will correctly be held):
+
+```json
+{
+  "format": "nexus-atlas-review-v1",
+  "opportunity": {
+    "source": "example",
+    "external_id": "sample-1",
+    "title": "Synthetic procurement",
+    "source_url": "https://example.org/notice",
+    "retrieved_at": "2026-11-30T12:00:00Z",
+    "deadline": "2026-12-01T12:00:00Z",
+    "currency": "USD",
+    "amount": "1000"
+  },
+  "buyer": {
+    "scheme": "EXAMPLE",
+    "identifier": "buyer",
+    "name": "Synthetic buyer",
+    "roles": ["buyer"],
+    "classifications": [{"scheme": "CPV", "code": "30200000"}],
+    "regions": ["US-CA"],
+    "currency": "USD",
+    "capacity": "2000",
+    "source_url": "https://example.org/buyer",
+    "observed_at": "2026-11-30T12:00:00Z"
+  },
+  "suppliers": [{
+    "scheme": "EXAMPLE",
+    "identifier": "supplier",
+    "name": "Synthetic supplier",
+    "roles": ["supplier"],
+    "classifications": [{"scheme": "CPV", "code": "30200000"}],
+    "regions": ["US-CA"],
+    "currency": "USD",
+    "capacity": "2000",
+    "source_url": "https://example.org/supplier",
+    "observed_at": "2026-11-30T12:00:00Z"
+  }],
+  "classifications": [{"scheme": "CPV", "code": "30200000"}],
+  "region": "US-CA"
+}
+```
+
+Independent source linkage, source access/retention authorization and identity verification are separate future gates. A file supplied by the owner is a declaration, not a verified source record or an approved recipient.
+
 ## Architecture references
 - Open Contracting Data Standard v1.1.5: https://standard.open-contracting.org/latest/en/schema/reference/
 - Organization identifiers: https://standard.open-contracting.org/latest/en/guidance/map/organization_identifiers/
@@ -17,4 +69,4 @@ The returned tuple now places eligible declarations first, ordered by descending
 Adopts scheme-scoped identifier and classification concepts, not copied implementation code or a full OCDS profile. No extra dependencies. Use synthetic examples only in public tests.
 
 ## Next
-Source-specific organization adapters; independently verified organization linkage and classification requirements; bounded profile persistence; matching UI and explicit human review; quote-based risk-adjusted economics. Never use tender budget as guaranteed revenue.
+Source-specific organization adapters; independently verified organization linkage and classification requirements; bounded profile persistence; exact archive-to-manifest linkage and explicit human review; quote-based risk-adjusted economics. Never use tender budget as guaranteed revenue.
