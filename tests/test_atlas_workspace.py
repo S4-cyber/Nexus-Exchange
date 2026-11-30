@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from nexus_exchange.atlas_workspace import details_text, review_selected_manifest
+from nexus_exchange.atlas_workspace import (details_text, review_selected_manifest,
+    organizations_text, review_selected_organizations)
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
@@ -92,3 +93,46 @@ class AtlasWorkspaceTests(unittest.TestCase):
                 store.record(newer, now=ARCHIVE_NOW+timedelta(minutes=1), halted=False)
             with self.assertRaises(ValueError):
                 review()
+
+
+class AtlasOrganizationWorkspaceTests(unittest.TestCase):
+    def test_real_guarded_file_and_minimal_projection(self):
+        from test_ocds_parties import manifest, NOW as CLAIM_NOW
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "compiled.json"
+            raw = json.dumps(manifest()).encode()
+            path.write_bytes(raw)
+            reviews = review_selected_organizations(path, halt_check=lambda: False,
+                                                     clock=lambda: CLAIM_NOW)
+            row, = reviews
+            self.assertEqual(row.manifest_sha256, sha256(raw).hexdigest())
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertFalse(row.independently_verified)
+            self.assertFalse(row.external_authority)
+            text = organizations_text(reviews)
+            for fragment in (row.opportunity_key, row.release_key, row.manifest_sha256,
+                             row.claims[0].organization_key, "SOURCE_ASSERTED_ORGANIZATIONS_ONLY",
+                             "Not linked to a saved Scout observation", "NO INDEPENDENT VERIFICATION"):
+                self.assertIn(fragment, text)
+            for private in ("private@example.org", "Unretained name", str(path)):
+                self.assertNotIn(private, text)
+            path.write_bytes(b" " * (256 * 1024 + 1))
+            with self.assertRaises(ValueError):
+                review_selected_organizations(path, halt_check=lambda: False, clock=lambda: CLAIM_NOW)
+
+    def test_halt_before_read_and_after_read(self):
+        from test_ocds_parties import manifest, NOW as CLAIM_NOW
+        raw = json.dumps(manifest()).encode()
+        with patch("nexus_exchange.atlas_workspace.read_selected_csv", return_value=raw) as reader:
+            with self.assertRaises(PermissionError):
+                review_selected_organizations("unused", halt_check=lambda: None)
+            reader.assert_not_called()
+            state = iter((False, True))
+            with self.assertRaises(PermissionError):
+                review_selected_organizations("unused", halt_check=lambda: next(state))
+            reader.assert_called_once()
+            state = iter((False, False, False, True))
+            with self.assertRaises(PermissionError):
+                review_selected_organizations("unused", halt_check=lambda: next(state),
+                                              clock=lambda: CLAIM_NOW)

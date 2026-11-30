@@ -7,6 +7,7 @@ from tkinter import filedialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from .atlas_manifest import review_manifest
+from .ocds_parties import inspect_organizations
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -43,6 +44,39 @@ def review_selected_manifest(path, *, halt_check, clock=None, scout_scope=None, 
     if halt_check() is not False:
         raise PermissionError("HALTED_OR_UNKNOWN")
     return result
+
+
+def review_selected_organizations(path, *, halt_check, clock=None):
+    """Read only an explicitly selected compiled JSON file through the guarded reader."""
+    if halt_check() is not False:
+        raise PermissionError("HALTED_OR_UNKNOWN")
+    raw = read_selected_csv(path, halted=False, halt_check=halt_check,
+                            source_format=JSON_SOURCE)
+    if halt_check() is not False:
+        raise PermissionError("HALTED_OR_UNKNOWN")
+    now = datetime.now(timezone.utc) if clock is None else clock()
+    result = inspect_organizations(raw, now=now, halted=halt_check())
+    if halt_check() is not False:
+        raise PermissionError("HALTED_OR_UNKNOWN")
+    return result
+
+
+def organizations_text(reviews):
+    """Display minimal source claims, not a qualified supplier shortlist."""
+    lines = ["HISTORICAL SOURCE CLAIMS ONLY — NO INDEPENDENT VERIFICATION OR AUTHORITY",
+             "Not linked to a saved Scout observation or an Atlas declaration.",
+             "Capacity, classifications, delivery region, consent and identity require separate evidence."]
+    for row in reviews:
+        lines += ["", "Opportunity key: " + row.opportunity_key,
+                  "Release key: " + row.release_key,
+                  "Manifest SHA-256: " + row.manifest_sha256,
+                  "Source: " + row.source_url,
+                  "Retrieved UTC: " + row.retrieved_at.isoformat(),
+                  "Published UTC: " + row.published_at.isoformat(),
+                  "Hold reasons: " + ", ".join(row.holds)]
+        for claim in row.claims:
+            lines.append(claim.role + " / " + claim.scheme + " / " + claim.organization_key)
+    return "\n".join(lines)
 
 
 def _party_text(label, party):
@@ -161,6 +195,33 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             tree.selection_set(next(iter(rows)))
         display()
 
+    def load_organizations():
+        if halt_check() is not False or busy_check() is not False:
+            clear()
+            status.configure(text="Halted or busy. No organization claims reviewed.")
+            return
+        picker = filedialog.askopenfilename if select_file is None else select_file
+        path = picker(parent=window, filetypes=[("Compiled procurement manifest", "*.json")])
+        if halt_check() is not False or busy_check() is not False:
+            clear()
+            status.configure(text="Halted or busy. No organization claims reviewed.")
+            return
+        if not path:
+            return
+        clear()
+        try:
+            reviews = review_selected_organizations(path,
+                halt_check=lambda: halt_check() is not False or busy_check() is not False)
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            status.configure(text="Compiled manifest unavailable or rejected. Check schema and file limits.")
+            return
+        status.configure(text=f"Historical source claims: {len(reviews)} snapshots / "
+                              f"{sum(len(row.claims) for row in reviews)} identity claims. "
+                              "Not a qualified shortlist; all claims remain unverified.")
+        write_details(organizations_text(reviews))
+
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
+    if scout_scope is None:
+        ttk.Button(actions, text="Inspect compiled organizations (256 KiB)", command=load_organizations).pack(side="left", padx=5)
     tree.bind("<<TreeviewSelect>>", display)
     return window
