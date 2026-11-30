@@ -55,6 +55,27 @@ def declaration_from_fields(fields):
     return result
 
 
+
+def planned_service_text(review, context, *, halted):
+    """Present a fixed local work plan, not proof of input or saved-plan validity."""
+    if halted is not False:
+        raise PermissionError("Local work planning unavailable while halted or unknown.")
+    from .service_handoff import checked_review_route, review_scope
+    from .digital_deliverable import _source_contract_format, _spec
+    from .operator_workflow import template_text
+    source, operation = checked_review_route(review, review_scope(review), context)
+    declared = review["requirements_assessment"]["declared_input"]
+    spec = _spec(declared["specification"], reconcile=operation == "RECONCILE")
+    lines = ["DECLARED LOCAL WORK PLAN — NOT EXECUTED",
+             f'Input 1: {declared["input_bytes"]} bytes, {spec["expected_rows"]} rows ({source})']
+    if operation == "RECONCILE":
+        lines.append(f'Input 2: {declared["right_input_bytes"]} bytes, {spec["right_expected_rows"]} rows (UTF8_CSV)')
+    lines.extend([f'Maximum declared cell characters: {declared["max_cell_chars"]}',
+                  template_text(_source_contract_format(source, operation), halted=halted),
+                  "No files read. Saved-plan scope, input bytes and permissions must still be checked before preview."])
+    return "\n".join(lines)
+
+
 def validate_scoped_registration(record,plan_id,context,expected_scope,pins):
     """Check the returned historical identity and exact reviewed provenance."""
     from .obligation_workspace import validate_record
@@ -165,7 +186,7 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             write("Review unavailable. Check the selected observation, current profile and halt state; reopen from a refreshed Matrix if needed.")
             return None
         assessment = review["requirements_assessment"]
-        write("DECLARED STRUCTURE ONLY — NO EXECUTION OR AUTHORITY\n"
+        text = ("DECLARED STRUCTURE ONLY — NO EXECUTION OR AUTHORITY\n"
               + "State: " + review["state"] + "\n"
               + "Source hold: " + (review["source_hold"] or "None reported") + "\n"
               + "Source blockers: " + (", ".join(review["source_blockers"]) or "None reported") + "\n"
@@ -174,6 +195,13 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
               + "Review fingerprint: " + review["review_sha256"] + "\n"
               + "Local sample scope pin: " + review_scope(review) + "\n"
               + "Source bytes, permission, actual buyer requirements and commercial facts remain unverified.")
+        if review["state"] == "DECLARED_STRUCTURE_FITS":
+            try:
+                text += "\n\n" + planned_service_text(review, context, halted=workspace.halt_check())
+            except (ValueError, PermissionError, KeyError, TypeError):
+                invalidate("Local work plan unavailable. Refresh the review.")
+                return None
+        write(text)
         if available() and review["state"] == "DECLARED_STRUCTURE_FITS":
             # Keep the exact declaration and the stable fresh-review pin;
             # do not treat the earlier snapshot as current authority.
