@@ -164,6 +164,44 @@ class DigitalDeliverableTests(unittest.TestCase):
             args["right_source_path"]=right
         return args
 
+    def test_scoped_preflight_matches_all_four_contracts_without_reading_inputs(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+        for raw,specification,capability,right in (
+                (RAW,spec(),CSV_ID,None),
+                (JSON_RAW,spec(JSON_RAW),JSON_ID,None),
+                (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None),
+                (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
+                           right_expected_rows=3),RECONCILE_ID,RIGHT)):
+            with self.subTest(capability=capability):
+                args=self.scoped_args(raw,specification,capability,right_raw=right)
+                preflight={k:args[k] for k in ("context","requirements","expected_scope")}
+                with patch("nexus_exchange.deliverable_files.read_selected_csv") as read:
+                    receipt=self.guard.preflight_scoped_service_files(self.key,**preflight)
+                    read.assert_not_called()
+                sample=self.guard.produce_scoped_service_sample(self.key,**args)["sample"]
+                self.assertEqual(receipt,dict(review_scope_sha256=args["expected_scope"],
+                    contract_sha256=sample["contract"]["contract_sha256"],external_authority=False))
+                self.assertFalse(self.guard._operator_active)
+        self.assertFalse((self.directory/"operator-obligations.sqlite3").exists())
+
+    def test_scoped_preflight_rejects_stale_invalid_and_halted_scope(self):
+        from nexus_exchange.operator_capabilities import CSV_ID
+        full=self.scoped_args(RAW,spec(),CSV_ID)
+        args={k:full[k] for k in ("context","requirements","expected_scope")}
+        with patch("nexus_exchange.deliverable_files.read_selected_csv") as read:
+            with self.assertRaises(ValueError):
+                self.guard.preflight_scoped_service_files(self.key,**dict(args,expected_scope="f"*64))
+            self.assertFalse(self.guard._operator_active)
+            self.now+=timedelta(days=2)
+            with self.assertRaises(ValueError):
+                self.guard.preflight_scoped_service_files(self.key,**args)
+            self.assertFalse(self.guard._operator_active)
+            self.guard.set()
+            with self.assertRaises(PermissionError):
+                self.guard.preflight_scoped_service_files(self.key,**args)
+            read.assert_not_called()
+        self.assertFalse(self.guard._operator_active)
+
     def test_scoped_file_preview_uses_all_four_local_services(self):
         from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
         for raw,specification,capability,right,expected in (

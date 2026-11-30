@@ -645,6 +645,29 @@ class RuntimeGuard:
         finally:
             self._operator_active=False
 
+    def preflight_scoped_service_files(self,plan_id,*,context,requirements,expected_scope):
+        """Inspect the current saved plan before file selection; no file access or grant."""
+        from .ranking_workspace import RankingWorkspace
+        from .service_handoff import checked_review_route
+        from .digital_deliverable import build_contract
+        self._require_idle()
+        if self._faulted or self.is_set():
+            raise PermissionError("Operator unavailable while halted or faulted")
+        self._operator_active=True
+        try:
+            snapshot=self._csv_snapshot(plan_id)
+            review=RankingWorkspace(self._directory,halt_check=self.is_set,
+                clock=self._clock).review_requirements(context,requirements)
+            source,operation=checked_review_route(review,expected_scope,snapshot["context"])
+            contract=build_contract(snapshot,review["requirements_assessment"]["declared_input"]["specification"],
+                halted=self.is_set(),source_format=source,operation=operation)
+            if self.is_set():
+                raise PermissionError("deliverable preflight withheld after halt")
+            return dict(review_scope_sha256=expected_scope,
+                        contract_sha256=contract["contract_sha256"],external_authority=False)
+        finally:
+            self._operator_active=False
+
     def preview_scoped_service_files(self,plan_id,*,context,requirements,expected_scope,
                                      source_path,right_source_path=None,confirmed=None):
         """Read only explicitly selected local files after fresh scoped preflight."""

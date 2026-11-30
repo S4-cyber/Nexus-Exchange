@@ -112,6 +112,7 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     from .deliverable_files import preview_pins
     from .scoped_export import require_matching_pins
     from .obligation_workspace import record_text
+    from .scoped_selection import select_scoped_inputs
 
     workspace.resolve(context)
     context = dict(context)
@@ -241,6 +242,18 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             invalidate("Local sample unavailable or changed. Check requirements, selected files, saved plan and halt state; review again.")
             return None
 
+    def preflight(selected):
+        if selected is None or selected is not reviewed or not available():
+            raise PermissionError("Review unavailable or changed.")
+        declaration,pin,_ = selected
+        result=sample_action("scoped_preflight",plan_id,context=context,requirements=declaration,
+            expected_scope=pin)
+        if (selected is not reviewed or not available() or type(result) is not dict
+                or set(result)!={"review_scope_sha256","contract_sha256","external_authority"}
+                or result["review_scope_sha256"]!=pin or result["external_authority"] is not False):
+            raise ValueError("Invalid scoped preflight result.")
+        return result["contract_sha256"]
+
     def choose_sample():
         selected = reviewed
         if selected is None or not available():
@@ -248,18 +261,18 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             return
         declaration, _, _ = selected
         is_json = declaration["input_format"] == "UTF8_JSON_RECORDS"
-        source_path = filedialog.askopenfilename(parent=window,
-            filetypes=[("JSON","*.json")] if is_json else [("CSV","*.csv")])
-        if not source_path:
+        try:
+            paths=select_scoped_inputs(lambda:preflight(selected),
+                lambda:filedialog.askopenfilename(parent=window,
+                    filetypes=[("JSON","*.json")] if is_json else [("CSV","*.csv")]),
+                (lambda:filedialog.askopenfilename(parent=window,title="Select right CSV",
+                    filetypes=[("CSV","*.csv")])) if declaration["capability_id"]==RECONCILE_ID else None)
+        except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError, KeyError, TypeError):
+            invalidate("Saved plan or reviewed scope unavailable or changed. Refresh Matrix and review again.")
             return
-        right_path = None
-        if declaration["capability_id"] == RECONCILE_ID:
-            right_path = filedialog.askopenfilename(parent=window,title="Select right CSV",filetypes=[("CSV","*.csv")])
-            if not right_path:
-                return
-        if selected is not reviewed or not available():
-            invalidate("Review changed while selecting files. Review again.")
+        if paths is None:
             return
+        source_path,right_path=paths
         confirmed = messagebox.askyesno("Produce scoped local work sample",
             "Confirm you are authorized to process these selected local files. Match exact reviewed sizes, fingerprints and schema; preview only, no export or external action?",
             parent=window)
@@ -402,7 +415,10 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
         review=evaluate()
         if (review is None or reviewed is None or str(sample_button.cget("state"))!="normal"):
             raise RuntimeError("Scoped sample GUI did not enable current compatible review")
+        contract_pin=preflight(reviewed)
         result=produce_sample(reviewed,path,None,True)
+        if result is not None and result["sample"]["contract"]["contract_sha256"]!=contract_pin:
+            raise RuntimeError("Scoped preflight did not match the produced contract")
         if (result is None or result["sample"]["artifact"]!=expected
                 or "EXACT SCOUT SCOPE" not in output.get("1.0","end")
                 or str(sample_button.cget("state"))!="disabled"

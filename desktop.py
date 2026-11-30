@@ -472,6 +472,8 @@ def main(*, data_directory=None, gui_smoke=False):
                 return stop.simulated_invoice_action(action[4:],plan_id,**inputs)
             if action in ("list","history","note"):
                 return stop.csv_obligation_action(action,plan_id,**inputs)
+            if action=="scoped_preflight":
+                return stop.preflight_scoped_service_files(plan_id,**inputs)
             if action=="scoped_preview":
                 return stop.preview_scoped_service_files(plan_id,**inputs)
             if action=="scoped_export":
