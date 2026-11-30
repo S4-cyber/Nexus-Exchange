@@ -102,3 +102,22 @@ independently revalidated before any future commercial handoff.
 ## Native compiled organization inspection (review candidate)
 
 The standalone Research → Atlas counterparties pane now offers **Inspect compiled organizations (256 KiB)**. It uses the same guarded, explicit local JSON reader as the Atlas declaration workflow, with a 256 KiB native input limit (the pure projection supports 2 MiB). Results replace the previous declaration shortlist and display only source-linked role claims, scheme-scoped digests, provenance and hold reasons in the existing details area. Rejected or halted operations clear the prior result; cancellation preserves the labelled historical result. No file path, raw name or contact fields are retained or displayed by this mode. No network, export, persistence or qualification occurs. The control is intentionally unavailable in a Scout-bound pane: the compiled format's release-derived key is not an online Scout notice key, and matching those identities without evidence is unsafe. Independent identity review, exact saved observation linkage and capacity/requirements evidence remain outstanding.
+
+
+## Archive-matched compiled observation review (backend candidate)
+
+`inspect_archived_organizations(raw, opportunity_key=..., archive=..., now=..., halted=False)`
+requires one explicit release-derived opportunity key and an existing trusted
+local `OpportunityArchive`. It compares the complete canonical normalized
+observation (including title, source, retrieval/publication, deadline and value)
+to the newest saved retrieval for **that exact release key**, returning the
+SHA-256 of the canonical stored observation payload. Missing, changed or
+superseded retrievals fail closed; no archive writes occur. The separate
+manifest SHA-256 still binds only the supplied file bytes. Party fields were
+not stored by the observation archive, so changed party declarations can match
+the same normalized observation: `PARTY_CLAIMS_NOT_ARCHIVED` is mandatory,
+alongside all existing source holds. This is not proof of original document
+bytes, current contracting-process status, cross-release completeness,
+authenticity, identity, capacity, consent or authority. No online Scout ID
+equivalence is inferred. Native selection/independent verification remain
+separate follow-up work.

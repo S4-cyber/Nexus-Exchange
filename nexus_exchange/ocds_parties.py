@@ -1,5 +1,5 @@
 """Read-only, minimal organizational claims from selected compiled snapshots."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -8,6 +8,7 @@ import re
 from .governor import Action, decide
 from .local_import import _parse_manifest
 from .ocds_snapshots import select_snapshots
+from .opportunity_archive import OpportunityArchive
 from .pipeline import evaluate_snapshots
 from .scout import _text
 
@@ -33,6 +34,7 @@ class OrganizationReview:
     holds: tuple[str, ...]
     independently_verified: bool = False
     external_authority: bool = False
+    archive_observation_sha256: str | None = None
 
 
 def _canonical(value, limit):
@@ -104,6 +106,35 @@ def _claims(release):
 
 def inspect_organizations(raw, *, now, halted=None):
     """Project exact manifest bytes; no file/network I/O, persistence or authority."""
+    return tuple(row for row, _ in _project(raw, now=now, halted=halted))
+
+
+def inspect_archived_organizations(raw, *, opportunity_key, archive, now, halted=None):
+    """Match one selected compiled observation to its latest saved normalized row.
+
+    Party claims themselves were not archived. No raw document authentication,
+    process-wide currency, independent identity verification or authority follows.
+    """
+    for action in (Action.RESEARCH_LOCAL, Action.EVALUATE):
+        decision = decide(action, halted=halted)
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
+    if (type(opportunity_key) is not str
+            or not re.fullmatch("[0-9a-f]{64}", opportunity_key)
+            or type(archive) is not OpportunityArchive):
+        raise ValueError("INVALID_COMPILED_ARCHIVE_SCOPE")
+    matches = [(row, observation) for row, observation in
+               _project(raw, now=now, halted=halted)
+               if row.opportunity_key == opportunity_key]
+    if len(matches) != 1:
+        raise ValueError("COMPILED_OBSERVATION_NOT_IN_MANIFEST")
+    row, observation = matches[0]
+    digest = archive.match_latest_observation(observation, now=now)
+    return replace(row, archive_observation_sha256=digest,
+                   holds=tuple(sorted(set(row.holds) | {"PARTY_CLAIMS_NOT_ARCHIVED"})))
+
+
+def _project(raw, *, now, halted):
     for action in (Action.RESEARCH_LOCAL, Action.EVALUATE):
         decision = decide(action, halted=halted)
         if not decision.allowed:
@@ -120,6 +151,6 @@ def inspect_organizations(raw, *, now, halted=None):
         claims, holds = _claims(release)
         holds = tuple(sorted(set(holds) | {"OPPORTUNITY_" + reason for reason in review.screening.reasons}))
         observation = review.observation
-        results.append(OrganizationReview(observation.opportunity.key, observation.release_key,
-            digest, source_url, retrieved, observation.published_at, claims, holds))
+        results.append((OrganizationReview(observation.opportunity.key, observation.release_key,
+            digest, source_url, retrieved, observation.published_at, claims, holds), observation))
     return tuple(results)

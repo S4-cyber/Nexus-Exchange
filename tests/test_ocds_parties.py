@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from nexus_exchange.local_import import FORMAT, MAX_BYTES
-from nexus_exchange.ocds_parties import inspect_organizations
+from nexus_exchange.ocds_parties import inspect_organizations, inspect_archived_organizations
+from nexus_exchange.opportunity_archive import OpportunityArchive, _encode
+from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.ocds_identity import release_identity
 from nexus_exchange.atlas import normalize_party
 
@@ -106,3 +108,87 @@ class OrganizationProjectionTests(unittest.TestCase):
         for halted in (True, None, 0):
             with self.subTest(halted=halted), self.assertRaises(PermissionError):
                 inspect_organizations(None, now=None, halted=halted)
+
+
+class ArchivedOrganizationProjectionTests(unittest.TestCase):
+    def observation(self, m, now=NOW):
+        return evaluate_snapshots(m["publisher"], m["releases"], m["source_url"],
+                                  m["retrieved_at"], now=now, halted=False)[0].observation
+
+    def inspect(self, m, archive, key, now=NOW):
+        return inspect_archived_organizations(json.dumps(m).encode(),
+            opportunity_key=key, archive=archive, now=now, halted=False)
+
+    def test_exact_normalized_observation_and_no_write(self):
+        m = manifest()
+        observation = self.observation(m)
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation])
+            row = self.inspect(m, archive, observation.opportunity.key)
+            self.assertEqual(row.archive_observation_sha256,
+                             sha256(_encode(observation)[2].encode()).hexdigest())
+            self.assertIn("PARTY_CLAIMS_NOT_ARCHIVED", row.holds)
+            self.assertIn("SOURCE_ASSERTED_ORGANIZATIONS_ONLY", row.holds)
+            self.assertFalse(row.independently_verified)
+            self.assertFalse(row.external_authority)
+            self.assertEqual(len(archive.recent(now=NOW)), 1)
+            unbound, = inspect_organizations(json.dumps(m).encode(), now=NOW, halted=False)
+            self.assertIsNone(unbound.archive_observation_sha256)
+
+    def test_missing_or_changed_saved_normalized_observation_fails_closed(self):
+        m = manifest()
+        observation = self.observation(m)
+        key = observation.opportunity.key
+        with OpportunityArchive(":memory:") as archive:
+            with self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                self.inspect(m, archive, key)
+            archive.record([observation])
+            for field, value in (("title", "Changed title"), ("value", {"amount": 101, "currency": "USD"})):
+                changed = manifest()
+                changed["releases"][0]["tender"][field] = value
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                    self.inspect(changed, archive, key)
+            changed = manifest()
+            changed["source_url"] = "https://example.org/other"
+            with self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                self.inspect(changed, archive, key)
+            with self.assertRaisesRegex(ValueError, "NOT_IN_MANIFEST"):
+                self.inspect(m, archive, "0" * 64)
+            self.assertEqual(len(archive.recent(now=NOW)), 1)
+
+    def test_newer_saved_retrieval_rejects_old_manifest(self):
+        m = manifest()
+        observation = self.observation(m)
+        later = NOW + timedelta(hours=1)
+        newer = manifest()
+        newer["retrieved_at"] = later.isoformat()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation, self.observation(newer, now=later)])
+            with self.assertRaisesRegex(ValueError, "MISSING_OR_CHANGED"):
+                self.inspect(m, archive, observation.opportunity.key, now=later)
+            row = self.inspect(newer, archive, observation.opportunity.key, now=later)
+            self.assertEqual(row.retrieved_at, later)
+
+    def test_changed_party_claims_do_not_become_archived_evidence(self):
+        m = manifest()
+        observation = self.observation(m)
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation])
+            original = self.inspect(m, archive, observation.opportunity.key)
+            m["releases"][0]["parties"][0] = party("different", "supplier")
+            changed = self.inspect(m, archive, observation.opportunity.key)
+            self.assertEqual(original.archive_observation_sha256, changed.archive_observation_sha256)
+            self.assertNotEqual(original.manifest_sha256, changed.manifest_sha256)
+            self.assertNotEqual(original.claims, changed.claims)
+            self.assertIn("PARTY_CLAIMS_NOT_ARCHIVED", changed.holds)
+            self.assertFalse(changed.independently_verified)
+            self.assertFalse(changed.external_authority)
+
+    def test_halt_precedes_archive_and_manifest_access(self):
+        for halted in (True, None, 0):
+            with self.subTest(halted=halted), self.assertRaises(PermissionError):
+                inspect_archived_organizations(None, opportunity_key=None,
+                    archive=None, now=None, halted=halted)
+        with self.assertRaisesRegex(ValueError, "INVALID_COMPILED_ARCHIVE_SCOPE"):
+            inspect_archived_organizations(None, opportunity_key="0" * 64,
+                archive=None, now=NOW, halted=False)

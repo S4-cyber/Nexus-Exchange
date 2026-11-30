@@ -6,6 +6,7 @@ commercial permissions, or persistent eligibility decisions.
 import json
 import sqlite3
 import re
+from hashlib import sha256
 from datetime import datetime
 from .scout import normalize, Opportunity, _timestamp, _text, _opportunity_key
 from .ocds_identity import release_identity
@@ -196,6 +197,18 @@ class OpportunityArchive:
         if type(opportunity_key) is not str or not re.fullmatch("[0-9a-f]{64}", opportunity_key):
             raise ValueError("invalid opportunity key")
         return self._history(now=now,limit=limit,opportunity_keys=(opportunity_key,))
+
+    def match_latest_observation(self, observation, *, now):
+        """Compare exact canonical normalized payload for one release-derived key.
+
+        This read neither stores the supplied observation nor authenticates
+        its original document. Latest means only the selected release key.
+        """
+        expected = _encode(observation)
+        rows = self.history_for(expected[0], now=now, limit=1)
+        if len(rows) != 1 or _encode(rows[0].observation) != expected:
+            raise ValueError("COMPILED_ARCHIVE_OBSERVATION_MISSING_OR_CHANGED")
+        return sha256(expected[2].encode("utf-8")).hexdigest()
 
     def history_for_process(self,publisher,ocid,release_ids,*,now,limit=20):
         """Re-screen history for explicitly supplied releases of one process.
