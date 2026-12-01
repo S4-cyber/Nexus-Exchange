@@ -231,21 +231,9 @@ def revoke_compiled_claims(*, archive, opportunity_key, manifest_sha256, now,
     _guard(archive, now, approved, halted)
     _digest(opportunity_key)
     _digest(manifest_sha256)
-    db = archive.db
-    db.execute('BEGIN IMMEDIATE')
-    try:
-        deleted = (db.execute('DELETE FROM main.organization_claims_v1 '
-                              'WHERE opportunity_key=? AND manifest_sha256=?',
-                              (opportunity_key, manifest_sha256)).rowcount
-                   if _exists(db) else 0)
-        if deleted not in (0, 1):
-            raise ValueError('INVALID_ORGANIZATION_REVOCATION_SCOPE')
-        db.execute('COMMIT')
-        return deleted
-    except BaseException:
-        if db.in_transaction:
-            db.execute('ROLLBACK')
-        raise
+    from .organization_memory_write import revoke_exact
+    return revoke_exact(archive.db, opportunity_key, manifest_sha256,
+                        check_active=lambda: _guard(archive, now, approved, halted))
 
 
 def list_claim_receipt_keys(*, archive, now, approved=None, halted=None):
