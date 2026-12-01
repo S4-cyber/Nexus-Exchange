@@ -2143,7 +2143,7 @@ def main(*, data_directory=None, gui_smoke=False):
             releases=[dict(ocid="ocds-atlas-smoke", id="release-1",
                 date=(stamp-timedelta(hours=1)).isoformat(), tag=["compiled"],
                 buyer={"id":"b"}, parties=[
-                    dict(id="b", roles=["buyer"], identifier={"scheme":"EXAMPLE","id":"buyer"}),
+                    dict(id="b", roles=["buyer"], identifier={"scheme":"NEXUS-SEC-CIK","id":"123"}),
                     dict(id="s", roles=["supplier"], identifier={"scheme":"EXAMPLE","id":"supplier"})],
                 tender=dict(status="active", title="Synthetic compiled Atlas notice",
                     value=dict(amount=1000, currency="USD"),
@@ -2156,10 +2156,19 @@ def main(*, data_directory=None, gui_smoke=False):
         atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
         removal_confirmations = iter((False, True))
         retention_confirmations = iter((False, True, True))
+        sec_confirmations = iter((False, True))
+        sec_path = directory / "atlas-sec-smoke.json"
+        sec_raw = json.dumps(dict(cik="123", entityType="operating", name="SYNTHETIC COMPANY",
+            phone="PRIVATE_NOT_PROJECTED", filings=dict(recent=dict(
+                accessionNumber=[], filingDate=[], form=[])))).encode("utf-8")
+        sec_path.write_bytes(sec_raw)
         atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
-            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive,
+            select_file=lambda **kwargs: str((sec_path if kwargs.get("filetypes") ==
+                [("Local SEC submissions JSON", "*.json")] else atlas_path).resolve()),
+            compiled_archive_path=compiled_archive,
             confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations),
-            confirm_retention=lambda *_args, **_kwargs: next(retention_confirmations))
+            confirm_retention=lambda *_args, **_kwargs: next(retention_confirmations),
+            confirm_sec=lambda *_args, **_kwargs: next(sec_confirmations))
         archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
         archive_button.invoke()
         atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
@@ -2176,7 +2185,9 @@ def main(*, data_directory=None, gui_smoke=False):
         from nexus_exchange.atlas_memory_recall import review_claim_receipt
         preview_button = control(atlas_window, ttk.Button, "Preview retention")
         retain_button = control(atlas_window, ttk.Button, "Retain selected receipt")
-        picker, preview_picker = [w for w in descendants(atlas_window) if isinstance(w, ttk.Combobox)]
+        recall_button = control(atlas_window, ttk.Button, "Recall stored claims")
+        picker = next(w for w in recall_button.master.winfo_children() if isinstance(w, ttk.Combobox))
+        preview_picker = next(w for w in retain_button.master.winfo_children() if isinstance(w, ttk.Combobox))
         def select_preview():
             preview_button.invoke()
             if not retain_button.instate(("disabled",)):
@@ -2216,6 +2227,33 @@ def main(*, data_directory=None, gui_smoke=False):
                 or "HISTORICAL STORED CLAIMS ONLY" not in recalled
                 or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in recalled):
             raise RuntimeError("Atlas native receipt recall lost scope or mandatory holds")
+        sec_button = control(atlas_window, ttk.Button, "Review local SEC JSON")
+        sec_picker = next(w for w in sec_button.master.winfo_children() if isinstance(w, ttk.Combobox))
+        cik_entry = next(w for w in sec_button.master.winfo_children() if type(w) is ttk.Entry)
+        def select_sec_claim():
+            if len(sec_picker.cget("values")) != 1 or not sec_button.instate(("disabled",)):
+                raise RuntimeError("Atlas SEC review must require exactly selected recalled claim")
+            sec_picker.current(0)
+            sec_picker.event_generate("<<ComboboxSelected>>")
+            root.update()
+            cik_entry.insert(0, "123")
+            if sec_button.instate(("disabled",)):
+                raise RuntimeError("Atlas SEC claim selection was not enabled")
+        select_sec_claim()
+        sec_button.invoke()  # Decline.
+        if sec_picker.get() or cik_entry.get() or atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Declined SEC review retained transient evidence")
+        recall_button.invoke()
+        select_sec_claim()
+        sec_button.invoke()
+        sec_details = atlas_details.get("1.0", "end")
+        if (sha256(sec_raw).hexdigest() not in sec_details or receipt.observation_sha256 not in sec_details
+                or "LOCAL_RESPONSE_ORIGIN_UNAUTHENTICATED" not in sec_details
+                or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in sec_details
+                or "PRIVATE_NOT_PROJECTED" in sec_details or "SYNTHETIC COMPANY" in sec_details
+                or sec_picker.get() or cik_entry.get() or saved_receipt() != receipt):
+            raise RuntimeError("Atlas local SEC comparison lost evidence holds or retained transient input")
+        sec_path.unlink()
         remove_button = control(atlas_window, ttk.Button, "Remove selected receipt")
         remove_button.invoke()  # Declined confirmation; the stored receipt must survive.
         control(atlas_window, ttk.Button, "Recall stored claims").invoke()
@@ -2235,7 +2273,8 @@ def main(*, data_directory=None, gui_smoke=False):
         correlation = dict(format=CORRELATION_FORMAT, opportunity_key=evidence.opportunity_key,
             compiled_manifest_sha256=sha256(atlas_path.read_bytes()).hexdigest(),
             archive_observation_sha256=evidence.archive_observation_sha256,
-            buyer=declaration, suppliers=[dict(declaration, identifier="supplier", roles=["supplier"])],
+            buyer=dict(declaration, scheme="NEXUS-SEC-CIK", identifier="123"),
+            suppliers=[dict(declaration, identifier="supplier", roles=["supplier"])],
             classifications=atlas_codes, region="US-CA")
         declaration_path.write_text(json.dumps(correlation), encoding="utf-8")
         atlas_window.destroy()

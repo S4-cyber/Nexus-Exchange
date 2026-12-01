@@ -339,3 +339,27 @@ archive, persists raw bytes/path, issues network requests, or grants
 eligibility, identity verification or commercial authority. A native trusted
 selection and consent surface is the next candidate; independent evidence
 acquisition and authentication remain separate.
+
+## Native local SEC evidence review (review candidate)
+
+In standalone Atlas with an existing compiled archive, list stored organization
+receipts, select one exact digest pair, and choose **Recall stored claims**.
+Only recalled claims explicitly declaring the application-local NEXUS-SEC-CIK
+scheme populate the separate inline selector. Choose one to see the full
+organization and observation digests, enter the original CIK spelling, and
+choose **Review local SEC JSON**. Select a local submissions-format JSON file
+(up to 256 KiB) and confirm the exact scope in a default-No dialog. No network
+request is made. The existing backend revalidates the receipt and local file,
+including fresh archive snapshots before and after comparison. The original
+CIK spelling is required; zero padding is only for the expected endpoint.
+
+The report is historical, includes every hold and the exact local response
+digest, and labels the fixed SEC endpoint as expected, not retrieved. Names,
+contact fields, local paths and raw bytes are not rendered or persisted.
+A matching CIK does not authenticate the response origin, independently
+establish legal identity or grant eligibility, consent or authority. The
+selected claim and CIK entry are one-use transient controls; cancellation,
+failure, another receipt/review, hidden pane or scope/runtime change invalidates
+the corporate selection and report. The Scout-bound declarations pane does
+not expose these controls. Independent identity verification and release
+review remain pending.

@@ -18,6 +18,8 @@ from .atlas_memory_recall import review_claim_receipt, claim_receipt_text
 from .atlas_memory_revoke import revoke_selected_receipt
 from .atlas_memory_retain import preview_selected_receipts, retain_selected_receipt
 from .atlas_retention_controls import RetentionControls
+from .atlas_sec_controls import SecEvidenceControls
+from .atlas_sec_selected import review_selected_sec_evidence
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -228,7 +230,7 @@ def details_text(report, row=None):
 
 def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                       scout_scope=None, archive_path=None, compiled_archive_path=None,
-                      confirm_revoke=None, confirm_retention=None):
+                      confirm_revoke=None, confirm_retention=None, confirm_sec=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -259,6 +261,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
     memory_keys = ()
     receipt_selector = None
     retention_controls = None
+    sec_controls = None
 
     def write_details(text):
         details.configure(state="normal")
@@ -273,6 +276,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         memory_keys = ()
         if retention_controls is not None:
             retention_controls.clear()
+        if sec_controls is not None:
+            sec_controls.clear()
         if receipt_selector is not None:
             receipt_selector.set("")
             receipt_selector.configure(values=())
@@ -287,6 +292,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
 
     def load():
         nonlocal report
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if retention_controls is not None:
             retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
@@ -323,6 +330,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         display()
 
     def load_organizations(match_archive=False):
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if retention_controls is not None:
             retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
@@ -355,6 +364,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         write_details(organizations_text(reviews))
 
     def load_correlation():
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if retention_controls is not None:
             retention_controls.invalidate()
         def blocked():
@@ -409,6 +420,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         return memory_keys[index] if 0 <= index < len(memory_keys) else None
 
     def show_receipt_selection(_event=None):
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
             clear()
             status.configure(text="Halted or busy. No stored claims recalled.")
@@ -419,6 +432,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             write_details(claim_receipt_keys_text((selected,)))
 
     def recall_selected_claim():
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if retention_controls is not None:
             retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
@@ -440,8 +455,12 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         status.configure(text=("Historical unverified claims recalled." if result is not None
                                else "Stored receipt unavailable; no claims recalled."))
         write_details(claim_receipt_text(result))
+        if sec_controls is not None:
+            sec_controls.set_receipt(result)
 
     def remove_selected_claim():
+        if sec_controls is not None:
+            sec_controls.invalidate()
         if retention_controls is not None:
             retention_controls.invalidate()
         def blocked():
@@ -521,5 +540,14 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                     path, compiled_archive_path=compiled_archive_path, **kwargs),
                 render_receipt=claim_receipt_text, confirm=confirm_retention)
             retention_controls.frame.pack(before=listing, fill="x", padx=12, pady=3)
+            sec_controls = SecEvidenceControls(content, window=window, status=status,
+                write_details=write_details, blocked=retention_blocked,
+                scope_current=lambda receipt: selected_receipt() ==
+                    (receipt.opportunity_key, receipt.manifest_sha256),
+                select_file=filedialog.askopenfilename if select_file is None else select_file,
+                review=lambda path, **kwargs: review_selected_sec_evidence(
+                    path, compiled_archive_path=compiled_archive_path, **kwargs),
+                confirm=confirm_sec)
+            sec_controls.frame.pack(before=listing, fill="x", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window
