@@ -2155,9 +2155,11 @@ def main(*, data_directory=None, gui_smoke=False):
                 now=stamp, halted=False)])
         atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
         removal_confirmations = iter((False, True))
+        retention_confirmations = iter((False, True, True))
         atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
             select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive,
-            confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations))
+            confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations),
+            confirm_retention=lambda *_args, **_kwargs: next(retention_confirmations))
         archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
         archive_button.invoke()
         atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
@@ -2171,13 +2173,42 @@ def main(*, data_directory=None, gui_smoke=False):
         with OpportunityArchive.open_read_only(compiled_archive) as archive:
             evidence, = inspect_archived_organization_batch(atlas_path.read_bytes(),
                 archive=archive, now=stamp, halted=False)
-        from nexus_exchange.organization_memory import retain_compiled_claims
-        with OpportunityArchive(compiled_archive) as archive:
-            receipt = retain_compiled_claims(atlas_path.read_bytes(),
-                opportunity_key=evidence.opportunity_key, archive=archive,
-                now=stamp, approved=True, halted=False)
+        from nexus_exchange.atlas_memory_recall import review_claim_receipt
+        preview_button = control(atlas_window, ttk.Button, "Preview retention")
+        retain_button = control(atlas_window, ttk.Button, "Retain selected receipt")
+        picker, preview_picker = [w for w in descendants(atlas_window) if isinstance(w, ttk.Combobox)]
+        def select_preview():
+            preview_button.invoke()
+            if not retain_button.instate(("disabled",)):
+                raise RuntimeError("Atlas retention allowed save before explicit selection")
+            preview_picker.current(0)
+            preview_picker.event_generate("<<ComboboxSelected>>")
+            root.update()
+            if (evidence.archive_observation_sha256 not in atlas_details.get("1.0", "end")
+                    or retain_button.instate(("disabled",))):
+                raise RuntimeError("Atlas retention preview lost exact evidence or selection")
+        def saved_receipt():
+            return review_claim_receipt(compiled_archive_path=compiled_archive,
+                opportunity_key=evidence.opportunity_key, manifest_sha256=evidence.manifest_sha256,
+                approved=True, halt_check=lambda: False)
+        select_preview()
+        retain_button.invoke()  # Decline.
+        if saved_receipt() is not None or preview_picker.get():
+            raise RuntimeError("Declined retention wrote a receipt or kept a stale preview")
+        select_preview()
+        original = atlas_path.read_bytes()
+        atlas_path.write_bytes(original + b" ")
+        retain_button.invoke()  # Confirmed but the source changed.
+        if saved_receipt() is not None or preview_picker.get():
+            raise RuntimeError("Changed source survived Atlas retention confirmation")
+        atlas_path.write_bytes(original)
+        select_preview()
+        retain_button.invoke()
+        receipt = saved_receipt()
+        if (receipt is None or receipt.external_authority or preview_picker.get()
+                or "HISTORICAL STORED CLAIMS ONLY" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Atlas confirmed retention did not persist one unverified receipt")
         control(atlas_window, ttk.Button, "List stored organization receipts").invoke()
-        picker = next(w for w in descendants(atlas_window) if isinstance(w, ttk.Combobox))
         picker.current(0)
         control(atlas_window, ttk.Button, "Recall stored claims").invoke()
         recalled = atlas_details.get("1.0", "end")

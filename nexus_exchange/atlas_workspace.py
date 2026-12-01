@@ -16,6 +16,8 @@ from .opportunity_archive import OpportunityArchive
 from .organization_memory import list_claim_receipt_keys
 from .atlas_memory_recall import review_claim_receipt, claim_receipt_text
 from .atlas_memory_revoke import revoke_selected_receipt
+from .atlas_memory_retain import preview_selected_receipts, retain_selected_receipt
+from .atlas_retention_controls import RetentionControls
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -226,7 +228,7 @@ def details_text(report, row=None):
 
 def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                       scout_scope=None, archive_path=None, compiled_archive_path=None,
-                      confirm_revoke=None):
+                      confirm_revoke=None, confirm_retention=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -256,6 +258,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
     rows = {}
     memory_keys = ()
     receipt_selector = None
+    retention_controls = None
 
     def write_details(text):
         details.configure(state="normal")
@@ -268,6 +271,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         report = None
         rows.clear()
         memory_keys = ()
+        if retention_controls is not None:
+            retention_controls.clear()
         if receipt_selector is not None:
             receipt_selector.set("")
             receipt_selector.configure(values=())
@@ -282,6 +287,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
 
     def load():
         nonlocal report
+        if retention_controls is not None:
+            retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
             clear()
             status.configure(text="Halted or busy. Resume or finish the current task first.")
@@ -316,6 +323,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         display()
 
     def load_organizations(match_archive=False):
+        if retention_controls is not None:
+            retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
             clear()
             status.configure(text="Halted or busy. No organization claims reviewed.")
@@ -346,6 +355,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         write_details(organizations_text(reviews))
 
     def load_correlation():
+        if retention_controls is not None:
+            retention_controls.invalidate()
         def blocked():
             return halt_check() is not False or busy_check() is not False
         if blocked():
@@ -408,6 +419,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             write_details(claim_receipt_keys_text((selected,)))
 
     def recall_selected_claim():
+        if retention_controls is not None:
+            retention_controls.invalidate()
         if halt_check() is not False or busy_check() is not False:
             clear()
             status.configure(text="Halted or busy. No stored claims recalled.")
@@ -429,6 +442,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         write_details(claim_receipt_text(result))
 
     def remove_selected_claim():
+        if retention_controls is not None:
+            retention_controls.invalidate()
         def blocked():
             return halt_check() is not False or busy_check() is not False
 
@@ -489,5 +504,22 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                        command=recall_selected_claim).pack(side="left")
             ttk.Button(content, text="Remove selected receipt",
                        command=remove_selected_claim).pack(before=listing, anchor="w", padx=12, pady=3)
+
+            def retention_blocked():
+                if not window.winfo_exists() or halt_check() is not False or busy_check() is not False:
+                    return True
+                host = getattr(window, "host", None)
+                return host is not None and (not host.stack or host.stack[-1] is not window
+                    or host.tabs.select() != str(host.page))
+
+            retention_controls = RetentionControls(content, window=window, status=status,
+                write_details=write_details, clear_workspace=clear, blocked=retention_blocked,
+                select_file=filedialog.askopenfilename if select_file is None else select_file,
+                preview=lambda path, **kwargs: preview_selected_receipts(
+                    path, compiled_archive_path=compiled_archive_path, **kwargs),
+                retain=lambda path, **kwargs: retain_selected_receipt(
+                    path, compiled_archive_path=compiled_archive_path, **kwargs),
+                render_receipt=claim_receipt_text, confirm=confirm_retention)
+            retention_controls.frame.pack(before=listing, fill="x", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window

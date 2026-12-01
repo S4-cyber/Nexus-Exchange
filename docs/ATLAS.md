@@ -277,3 +277,20 @@ transaction. Replay preserves original capture time; no raw source or path
 is persisted. The preview is not a bearer authorization token or source
 authentication. UI wiring, confirmation lifecycle and independent review
 remain outstanding.
+
+## Native retention preview and confirmation (review candidate)
+
+In the standalone Atlas Tools pane choose **Preview retention**, select a
+local compiled JSON, then select one matched opportunity in the inline
+selector. The detail area shows complete opportunity, manifest and saved
+observation digests and minimal historical role claims. Choose **Retain
+selected receipt** only after reviewing them; the default-No confirmation
+shows the exact scope and the 30-day recall limit. Expiry is not automatic
+deletion. The selected source is freshly read and pinned to the same
+archive observation by the existing transaction. No source path or raw
+document is persisted. No independent identity or commercial authority is
+inferred. Cancellation, a different selection during confirmation, runtime
+denial, hidden pane or another review invalidates the transient preview.
+The selector clears after a write; list stored receipts to recall or remove
+them. The Scout-scoped declaration pane has no retention controls. The
+native integration awaits hosted GUI/frozen and independent release review.
