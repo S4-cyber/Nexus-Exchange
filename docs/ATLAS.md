@@ -294,3 +294,28 @@ denial, hidden pane or another review invalidates the transient preview.
 The selector clears after a write; list stored receipts to recall or remove
 them. The Scout-scoped declaration pane has no retention controls. The
 native integration awaits hosted GUI/frozen and independent release review.
+
+## Offline SEC-format claim comparison (backend candidate)
+
+`atlas_sec_evidence.review_sec_claim` accepts one explicitly selected claim
+from a trusted caller's bounded historical review, the exact opportunity,
+manifest and observation digests, the original declared CIK spelling, and
+local SEC-format response bytes. It accepts only the explicitly application-
+local `NEXUS-SEC-CIK` scheme; this is not an official org-id registration
+code or an automatic mapping from US-SAM, EIN, other registries or names.
+The existing Atlas hash uses the original identifier spelling; only the
+expected SEC submissions endpoint uses 10-digit zero padding. The existing
+SEC parser validates the response CIK and operating-company metadata.
+See the [SEC public submissions API documentation](https://www.sec.gov/search-filings/edgar-application-programming-interfaces).
+
+The immutable result contains scope and response digests, role, expected
+endpoint, evaluation time and all SEC parser holds plus unauthenticated
+local origin and pending archive revalidation. It omits names, contact
+details, raw response bytes and arbitrary source URLs. A matching CIK
+does not establish independent collection, actual legal identity,
+authority, demand, capacity, contact consent or commercial eligibility.
+The expected endpoint is not a claim of retrieval. Source authenticity,
+fresh archive scope and selected-file permissions must be validated at
+the trusted application boundary; no new native controls, persistence,
+network access or automated crosswalk yet. No source-specific hold is
+removed and all authority flags remain false.
