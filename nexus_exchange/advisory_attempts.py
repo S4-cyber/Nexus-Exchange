@@ -9,6 +9,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .advisory_storage_guard import require_ledger_table
 from .local_advisory import MAX_ATTEMPTS, _digest, _json, _permit, _pin, _utc, build_request, review_response
 
 MAX_TASKS = 10000
@@ -116,12 +117,7 @@ def validate_ledger_snapshot(db):
     The caller owns the offline SQLite connection. No reservations are
     recovered or consumed, and a valid unresolved reservation stays unresolved.
     """
-    if db.execute("SELECT type FROM sqlite_master WHERE name=?",
-                  ("advisory_attempts_v1",)).fetchone() != ("table",):
-        raise ValueError("advisory ledger schema missing")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' "
-                  "AND tbl_name='advisory_attempts_v1' LIMIT 1").fetchone():
-        raise ValueError("unexpected advisory ledger trigger")
+    require_ledger_table(db, reject_triggers=True)
     cursor = db.execute("""SELECT
         CASE WHEN typeof(plan_id)='text'
              AND length(CAST(plan_id AS BLOB))=64 THEN CAST(plan_id AS BLOB) END,
@@ -130,7 +126,7 @@ def validate_ledger_snapshot(db):
              THEN CAST(payload AS BLOB) END,
         CASE WHEN typeof(digest)='text'
              AND length(CAST(digest AS BLOB))=64 THEN CAST(digest AS BLOB) END
-        FROM advisory_attempts_v1 LIMIT ?""", (MAX_PAYLOAD, MAX_TASKS + 1))
+        FROM main.advisory_attempts_v1 LIMIT ?""", (MAX_PAYLOAD, MAX_TASKS + 1))
     seen = set()
     for key, payload, digest in cursor:
         plan = _pin(_ascii_field(key))
@@ -174,7 +170,9 @@ class AdvisoryAttemptStore:
     def _transaction(self, *, write=True):
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
+            require_ledger_table(self.db, reject_triggers=write)
             yield
+            require_ledger_table(self.db, reject_triggers=write)
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
@@ -189,7 +187,7 @@ class AdvisoryAttemptStore:
             CASE WHEN typeof(digest)='text'
                  AND length(CAST(digest AS BLOB))=64
                  THEN CAST(digest AS BLOB) END
-            FROM advisory_attempts_v1 WHERE plan_id=? LIMIT 2""", (MAX_PAYLOAD, _pin(plan))).fetchall()
+            FROM main.advisory_attempts_v1 WHERE plan_id COLLATE BINARY=? LIMIT 2""", (MAX_PAYLOAD, _pin(plan))).fetchall()
         if len(rows) > 1:
             raise ValueError("duplicate advisory ledger identity")
         return None if not rows else _decode(plan, *map(_ascii_field, rows[0]))
@@ -204,10 +202,11 @@ class AdvisoryAttemptStore:
         plan = record["plan_id"]
         payload, digest = _json(record), _digest(record)
         _decode(plan, payload, digest)
+        require_ledger_table(self.db, reject_triggers=True)
         if new:
-            cursor = self.db.execute("INSERT INTO advisory_attempts_v1 VALUES (?,?,?)", (plan, payload, digest))
+            cursor = self.db.execute("INSERT INTO main.advisory_attempts_v1 VALUES (?,?,?)", (plan, payload, digest))
         else:
-            cursor = self.db.execute("UPDATE advisory_attempts_v1 SET payload=?,digest=? WHERE plan_id=?", (payload, digest, plan))
+            cursor = self.db.execute("UPDATE main.advisory_attempts_v1 SET payload=?,digest=? WHERE plan_id COLLATE BINARY=?", (payload, digest, plan))
         if cursor.rowcount != 1 or self._read(plan) != record:
             raise ValueError("advisory ledger write not persisted exactly")
 
@@ -246,7 +245,7 @@ class AdvisoryAttemptStore:
             record = self._read(plan)
             new = record is None
             if new:
-                if self.db.execute("SELECT COUNT(*) FROM advisory_attempts_v1").fetchone()[0] >= MAX_TASKS:
+                if self.db.execute("SELECT COUNT(*) FROM main.advisory_attempts_v1").fetchone()[0] >= MAX_TASKS:
                     raise ValueError("advisory ledger capacity review required")
                 record = dict(version=1, plan_id=plan, attempts=[])
             else:
@@ -359,7 +358,7 @@ class AdvisoryAttemptStore:
     def _runtime_plan_ids(self):
         rows = self.db.execute("""SELECT CASE WHEN typeof(plan_id)='text'
             AND length(CAST(plan_id AS BLOB))=64 THEN CAST(plan_id AS BLOB) END
-            FROM advisory_attempts_v1 ORDER BY plan_id LIMIT ?""",
+            FROM main.advisory_attempts_v1 ORDER BY plan_id LIMIT ?""",
                                (MAX_TASKS + 1,)).fetchall()
         if len(rows) > MAX_TASKS:
             raise ValueError("advisory runtime recovery capacity exceeded")

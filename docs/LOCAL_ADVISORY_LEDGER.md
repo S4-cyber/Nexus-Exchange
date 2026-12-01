@@ -59,3 +59,20 @@ and independent review remain necessary. No new runtime dependency.
 - E15/E16/E17/E18/E19/E31/E37/E38/E40, H03/H06/H07: new explicit `complete_current` ledger path reconstructs the exact original request and validates a second trusted Council snapshot after reservation. It compares all stable scope fields, with absolute modeled collection instant rather than relative countdown, and permits the clock-dependent snapshot/schedule digests to change only when the evaluation instant changes. Source hold, evidence IDs, criteria, scenario and plan identity changes fail closed. Drift leaves the reservation open. Legacy exact-original completion is retained for historical fixture compatibility, not fresh dispatch.
 - Local TDD: expected absent-module and absent-method red; 16 isolated comparison and SQLite tests pass using actual advisory ledger/clock logic and mocked review boundaries. Three Council-schema integration tests are queued for hosted verification. Exact source/test blob hashes match local. Full checkout unavailable; no full local regression claim. Parent #108 at 5dcf6450aaa7d3c93dfe4e46839e5d2daeb5848b passed the Python 3.10/3.13 hosted checks; Windows preview 45680762786 still running at inspection. Preserve its build and the separate synthetic-worker branch.
 - Trust boundary: fresh snapshots must actually be produced by the idle owner-thread ScenarioCouncil after the child has drained. Digest comparison cannot authenticate that caller, and the new method does not yet wire dispatch/re-inspection or provide OS sandboxing. No model, network, commercial action, spend or Operative changes. Formal main acceptance 0/42. Next: consolidate synthetic child supervision with the new owner-side exact scope completion; test re-inspection against real saved scenarios and process death, then separately review model/runtime dependencies.
+
+## Main-table and mutation-trigger boundary (2026-12-01)
+
+The advisory ledger requires its exact main table and rejects any TEMP
+table/view with the same case-insensitive name. Reads and writes explicitly
+qualify the main schema; plan lookups and updates use binary equality.
+Mutating transactions reject unexpected main or TEMP ledger triggers
+after acquiring the transaction, immediately before a row write, and
+before commit. Offline snapshot validation also rejects those triggers.
+Diagnostic reads may inspect the main table while an unexpected trigger
+exists, but no attempt may be reserved, completed, failed or recovered
+through that schema. The guard reads only bounded presence indicators,
+not untrusted DDL text, and preserves transaction ownership and rollback.
+No automatic repair, deletion, retry reset, dispatch or permission change.
+This is a defense for a trusted cooperating connection; a hostile local
+administrator, replaced database or arbitrary in-process code is outside
+the security boundary. Independent release review remains outstanding.
