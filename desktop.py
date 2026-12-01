@@ -2162,6 +2162,37 @@ def main(*, data_directory=None, gui_smoke=False):
         if ("Saved compiled observation SHA-256:" not in atlas_details.get("1.0", "end")
                 or "PARTY_CLAIMS_NOT_ARCHIVED" not in atlas_details.get("1.0", "end")):
             raise RuntimeError("Compiled Atlas archive match lost provenance or holds")
+        # The two-file correlation uses exact historical scope and cannot promote a party.
+        from hashlib import sha256
+        from nexus_exchange.ocds_parties import inspect_archived_organization_batch
+        from nexus_exchange.atlas_workspace import CORRELATION_FORMAT
+        with OpportunityArchive.open_read_only(compiled_archive) as archive:
+            evidence, = inspect_archived_organization_batch(atlas_path.read_bytes(),
+                archive=archive, now=stamp, halted=False)
+        declaration_path = directory / "atlas-declarations-smoke.json"
+        correlation = dict(format=CORRELATION_FORMAT, opportunity_key=evidence.opportunity_key,
+            compiled_manifest_sha256=sha256(atlas_path.read_bytes()).hexdigest(),
+            archive_observation_sha256=evidence.archive_observation_sha256,
+            buyer=declaration, suppliers=[dict(declaration, identifier="supplier", roles=["supplier"])],
+            classifications=atlas_codes, region="US-CA")
+        declaration_path.write_text(json.dumps(correlation), encoding="utf-8")
+        atlas_window.destroy()
+        selections = iter((str(atlas_path.resolve()), str(declaration_path.resolve())))
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: next(selections), compiled_archive_path=compiled_archive)
+        control(atlas_window, ttk.Button, "Correlate archived declarations").invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if ("ALL CANDIDATES HELD" not in atlas_details.get("1.0", "end")
+                or "INDEPENDENT_PARTY_VERIFICATION_REQUIRED" not in atlas_details.get("1.0", "end")
+                or "Supplier role asserted: yes" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Atlas correlation lost role overlap or mandatory holds")
+        atlas_window.destroy()
+        declaration_path.unlink()
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive)
+        archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
+        archive_button.invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
         compiled["releases"][0]["tender"]["title"] = "Changed compiled notice"
         atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
         archive_button.invoke()

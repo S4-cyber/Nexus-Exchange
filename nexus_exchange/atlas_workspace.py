@@ -1,13 +1,17 @@
 """Single native Tools pane for an explicit, local counterparty manifest."""
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import re
 import sqlite3
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from .atlas_manifest import review_manifest
-from .ocds_parties import inspect_organizations, inspect_archived_organization_batch
+from .atlas_manifest import MAX_BYTES, _number, _pairs, review_manifest
+from .ocds_parties import (inspect_organizations, inspect_archived_organization_batch,
+                           correlate_archived_declarations)
 from .opportunity_archive import OpportunityArchive
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
@@ -67,6 +71,76 @@ def review_selected_organizations(path, *, halt_check, clock=None, compiled_arch
     if halt_check() is not False:
         raise PermissionError("HALTED_OR_UNKNOWN")
     return result
+
+
+CORRELATION_FORMAT = "nexus-atlas-compiled-declarations-v1"
+_CORRELATION_FIELDS = {"format", "opportunity_key", "compiled_manifest_sha256",
+                       "archive_observation_sha256", "buyer", "suppliers",
+                       "classifications", "region"}
+
+
+def parse_correlation_declarations(raw):
+    """Strictly parse a party-only declaration bound to an explicit historical scope."""
+    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_BYTES:
+        raise ValueError("ATLAS_DECLARATION_SIZE_OR_TYPE")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                          parse_int=_number, parse_float=_number, parse_constant=_number)
+    except (ValueError, RecursionError):
+        raise ValueError("INVALID_ATLAS_CORRELATION_JSON") from None
+    if (type(data) is not dict or set(data) != _CORRELATION_FIELDS
+            or data["format"] != CORRELATION_FORMAT):
+        raise ValueError("INVALID_ATLAS_CORRELATION_DECLARATIONS")
+    for key in ("opportunity_key", "compiled_manifest_sha256", "archive_observation_sha256"):
+        if type(data[key]) is not str or not re.fullmatch("[0-9a-f]{64}", data[key]):
+            raise ValueError("INVALID_ATLAS_CORRELATION_SCOPE")
+    return data
+
+
+def review_selected_correlation(compiled_path, declaration_path, *, compiled_archive_path,
+                                halt_check, clock=None):
+    """Explicit two-file review with an existing read-only archive; never writes."""
+    def check():
+        if halt_check() is not False:
+            raise PermissionError("HALTED_OR_UNKNOWN")
+    check()
+    if compiled_archive_path is None:
+        raise ValueError("COMPILED_ARCHIVE_UNAVAILABLE")
+    raw = read_selected_csv(compiled_path, halted=False, halt_check=halt_check,
+                            source_format=JSON_SOURCE)
+    check()
+    declaration_raw = read_selected_csv(declaration_path, halted=False, halt_check=halt_check,
+                                        source_format=JSON_SOURCE)
+    check()
+    data = parse_correlation_declarations(declaration_raw)
+    if sha256(raw).hexdigest() != data["compiled_manifest_sha256"]:
+        raise ValueError("ATLAS_COMPILED_MANIFEST_CHANGED")
+    now = datetime.now(timezone.utc) if clock is None else clock()
+    check()
+    with OpportunityArchive.open_read_only(compiled_archive_path) as archive:
+        result = correlate_archived_declarations(raw, opportunity_key=data["opportunity_key"],
+            archive=archive, buyer_raw=data["buyer"], supplier_raws=data["suppliers"],
+            classifications=data["classifications"], region=data["region"],
+            now=now, halted=halt_check())
+        if result.evidence.archive_observation_sha256 != data["archive_observation_sha256"]:
+            raise ValueError("ATLAS_COMPILED_OBSERVATION_CHANGED")
+    check()
+    return result, sha256(declaration_raw).hexdigest()
+
+
+def correlation_text(result, declaration_sha256):
+    """Minimal held-only review; no raw declaration identity or contact data."""
+    lines = ["HISTORICAL ROLE CORRELATION ONLY — ALL CANDIDATES HELD",
+             "NO INDEPENDENT VERIFICATION OR AUTHORITY",
+             "Declaration SHA-256: " + declaration_sha256,
+             organizations_text((result.evidence,)),
+             "", "Buyer key: " + result.buyer_key,
+             "Buyer role asserted: " + ("yes" if result.buyer_role_asserted else "no")]
+    for supplier in result.suppliers:
+        lines += ["", "Supplier key: " + supplier.organization_key,
+                  "Supplier role asserted: " + ("yes" if supplier.supplier_role_asserted else "no"),
+                  "Review disposition: Held", "Hold reasons: " + ", ".join(supplier.holds)]
+    return "\n".join(lines)
 
 
 def organizations_text(reviews):
@@ -237,11 +311,45 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                               + "not a qualified shortlist; all claims remain unverified.")
         write_details(organizations_text(reviews))
 
+    def load_correlation():
+        def blocked():
+            return halt_check() is not False or busy_check() is not False
+        if blocked():
+            clear()
+            status.configure(text="Halted or busy. No role correlation reviewed.")
+            return
+        picker = filedialog.askopenfilename if select_file is None else select_file
+        compiled = picker(parent=window, filetypes=[("Compiled procurement manifest", "*.json")])
+        if blocked():
+            clear()
+            status.configure(text="Halted or busy. No role correlation reviewed.")
+            return
+        if not compiled:
+            return
+        declarations = picker(parent=window, filetypes=[("Atlas compiled declarations", "*.json")])
+        if blocked():
+            clear()
+            status.configure(text="Halted or busy. No role correlation reviewed.")
+            return
+        if not declarations:
+            return
+        clear()
+        try:
+            result, digest = review_selected_correlation(compiled, declarations,
+                compiled_archive_path=compiled_archive_path, halt_check=blocked)
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            status.configure(text="Role correlation rejected. Check both manifests, exact scope digests and the saved archive.")
+            return
+        status.configure(text=f"Historical role correlation: {len(result.suppliers)} supplier declarations; all held.")
+        write_details(correlation_text(result, digest))
+
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
     if scout_scope is None:
         ttk.Button(actions, text="Inspect compiled organizations (256 KiB)", command=load_organizations).pack(side="left", padx=5)
         if compiled_archive_path is not None:
             ttk.Button(actions, text="Match compiled archive",
                        command=lambda: load_organizations(True)).pack(side="left", padx=5)
+            ttk.Button(content, text="Correlate archived declarations",
+                       command=load_correlation).pack(before=listing, anchor="w", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window

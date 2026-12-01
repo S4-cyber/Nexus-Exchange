@@ -163,3 +163,26 @@ exact matches remain held with PARTY_CLAIMS_NOT_ARCHIVED and
 INDEPENDENT_PARTY_VERIFICATION_REQUIRED. No persistence, automatic source
 discovery, identity authentication, recipient selection or authority. Use a
 trusted read-only archive transaction at the future native file boundary.
+
+
+## Native compiled role correlation (review candidate)
+
+The standalone Atlas pane offers **Correlate archived declarations** when the
+application-owned compiled archive is configured. Explicitly select a compiled
+manifest, then a separate party-only declaration JSON (each at most 256 KiB).
+Use format `nexus-atlas-compiled-declarations-v1` with exactly these fields:
+`format`, `opportunity_key`, `compiled_manifest_sha256`,
+`archive_observation_sha256`, `buyer`, `suppliers`,
+`classifications`, `region`. Copy the three exact scope values from Match
+compiled archive; party and requirement syntax matches the earlier Atlas
+manifest example. No duplicate keys, numeric tokens, authority flags, or
+opportunity overrides. An exact file digest prevents substitution of party-only
+source changes; the separate observation digest pins the saved normalized
+record. Both selected files are read through the guarded local boundary and
+the existing archive is opened read-only. The result includes the separate
+declaration digest, role overlap and pseudonymous identities; every supplier
+remains held, including exact matches. No network, persistence, export or
+commercial authority. Rejected or halted work clears the prior display;
+cancelling either picker preserves a previously labelled historical display.
+Independent organizational evidence collection and authenticated review remain
+outstanding.

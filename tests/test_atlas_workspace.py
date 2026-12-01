@@ -236,3 +236,92 @@ class AtlasCompiledArchiveWorkspaceTests(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     review_selected_organizations(path, halt_check=lambda: next(state),
                         clock=lambda: now, compiled_archive_path=archive_path)
+
+
+
+class AtlasCorrelationWorkspaceTests(unittest.TestCase):
+    def setup_files(self, root):
+        from hashlib import sha256
+        from test_ocds_parties import manifest, NOW as CLAIM_NOW
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+        from nexus_exchange.pipeline import evaluate_snapshots
+        from nexus_exchange.atlas_workspace import CORRELATION_FORMAT
+        data = manifest()
+        compiled = root / "compiled.json"
+        compiled.write_bytes(json.dumps(data).encode())
+        observation = evaluate_snapshots(data["publisher"], data["releases"],
+            data["source_url"], data["retrieved_at"], now=CLAIM_NOW, halted=False)[0].observation
+        archive_path = root / "archive.sqlite3"
+        with OpportunityArchive(archive_path) as archive:
+            archive.record([observation])
+            digest = archive.match_latest_observation(observation, now=CLAIM_NOW)
+        declarations = json.loads(fixture())
+        declarations.pop("opportunity")
+        declarations.update(format=CORRELATION_FORMAT, opportunity_key=observation.opportunity.key,
+            compiled_manifest_sha256=sha256(compiled.read_bytes()).hexdigest(),
+            archive_observation_sha256=digest)
+        declarations["buyer"].update(identifier="b", observed_at=CLAIM_NOW.isoformat())
+        declarations["suppliers"][0].update(identifier="s", observed_at=CLAIM_NOW.isoformat())
+        path = root / "declared.json"
+        path.write_bytes(json.dumps(declarations).encode())
+        return compiled, path, archive_path, declarations, CLAIM_NOW
+
+    def test_real_two_file_review_keeps_holds_and_minimizes_projection(self):
+        from hashlib import sha256
+        from nexus_exchange.atlas_workspace import review_selected_correlation, correlation_text
+        with tempfile.TemporaryDirectory() as directory:
+            compiled, path, archive, _, now = self.setup_files(Path(directory).resolve())
+            original = archive.read_bytes()
+            result, digest = review_selected_correlation(compiled, path,
+                compiled_archive_path=archive, halt_check=lambda: False, clock=lambda: now)
+            self.assertEqual(digest, sha256(path.read_bytes()).hexdigest())
+            self.assertTrue(result.buyer_role_asserted)
+            supplier, = result.suppliers
+            self.assertTrue(supplier.supplier_role_asserted)
+            self.assertFalse(supplier.eligible_for_review)
+            self.assertFalse(result.external_authority)
+            text = correlation_text(result, digest)
+            for fragment in (digest, "PARTY_CLAIMS_NOT_ARCHIVED",
+                    "INDEPENDENT_PARTY_VERIFICATION_REQUIRED", "ALL CANDIDATES HELD"):
+                self.assertIn(fragment, text)
+            for private in ("Synthetic buyer", "Synthetic supplier", "private@example.org", str(path)):
+                self.assertNotIn(private, text)
+            self.assertEqual(archive.read_bytes(), original)
+
+    def test_exact_pins_and_strict_schema(self):
+        from nexus_exchange.atlas_workspace import review_selected_correlation
+        with tempfile.TemporaryDirectory() as directory:
+            compiled, path, archive, data, now = self.setup_files(Path(directory).resolve())
+            def review():
+                return review_selected_correlation(compiled, path, compiled_archive_path=archive,
+                    halt_check=lambda: False, clock=lambda: now)
+            for field in ("compiled_manifest_sha256", "archive_observation_sha256", "opportunity_key"):
+                path.write_bytes(json.dumps(dict(data, **{field: "0" * 64})).encode())
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    review()
+            for bad in (dict(data, external_authority=True), dict(data, opportunity={}),
+                        dict(data, compiled_manifest_sha256="A"*64)):
+                path.write_bytes(json.dumps(bad).encode())
+                with self.assertRaises(ValueError):
+                    review()
+            path.write_bytes(json.dumps(data).encode())
+            compiled.write_bytes(compiled.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "MANIFEST_CHANGED"):
+                review()
+
+    def test_halt_before_second_read_and_missing_archive_not_created(self):
+        from nexus_exchange.atlas_workspace import review_selected_correlation
+        with tempfile.TemporaryDirectory() as directory:
+            compiled, path, archive, _, now = self.setup_files(Path(directory).resolve())
+            missing = archive.with_name("missing.sqlite3")
+            with self.assertRaises(ValueError):
+                review_selected_correlation(compiled, path, compiled_archive_path=missing,
+                    halt_check=lambda: False, clock=lambda: now)
+            self.assertFalse(missing.exists())
+            state = iter((False, True))
+            with patch("nexus_exchange.atlas_workspace.read_selected_csv",
+                       return_value=compiled.read_bytes()) as reader:
+                with self.assertRaises(PermissionError):
+                    review_selected_correlation(compiled, path, compiled_archive_path=archive,
+                        halt_check=lambda: next(state), clock=lambda: now)
+                reader.assert_called_once()
