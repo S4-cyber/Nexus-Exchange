@@ -76,3 +76,16 @@ No automatic repair, deletion, retry reset, dispatch or permission change.
 This is a defense for a trusted cooperating connection; a hostile local
 administrator, replaced database or arbitrary in-process code is outside
 the security boundary. Independent release review remains outstanding.
+
+## Batch rollback fixture and trigger refusal regression (2026-12-01)
+
+A deliberate unexpected ledger trigger is now refused at transaction entry,
+rather than being allowed to fail on a later update. The batch recovery test
+therefore uses a separate test-only unique constraint to raise a real
+SQLite integrity error after two actual ledger writes. It verifies exact
+row and digest rollback, unchanged pending reservations and a subsequent
+explicit recovery without consuming more attempts. A separate test exercises
+both main and TEMP ledger triggers and asserts that neither the ledger
+write method nor the trigger side effect executes. The guard remains intact;
+no runtime error suppression, automatic repair, automatic retry, or new
+commercial permissions. Hosted full regression must pass before acceptance.

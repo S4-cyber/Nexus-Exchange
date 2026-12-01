@@ -42,13 +42,65 @@ class BatchRecoveryTests(unittest.TestCase):
             second = 'f' * 64
             self.snapshot['plan_id'] = second
             self.reserve(store)
-            store.db.execute("CREATE TRIGGER reject_second BEFORE UPDATE ON advisory_attempts_v1 "
-                             "WHEN OLD.plan_id='" + second + "' BEGIN SELECT RAISE(ABORT,'fixture'); END")
-            with self.assertRaises(sqlite3.IntegrityError):
-                store._runtime_recover_all(now=NOW)
+            query = "SELECT plan_id,payload,digest FROM main.advisory_attempts_v1 ORDER BY plan_id"
+            before = store.db.execute(query).fetchall()
+            store.db.execute("CREATE TABLE fixture_unique(value TEXT PRIMARY KEY)")
+            store.db.execute("INSERT INTO fixture_unique VALUES ('owned')")
+            original_write = store._write
+            written = []
+
+            def fail_after_second_write(record, **kwargs):
+                original_write(record, **kwargs)
+                plan = record['plan_id']
+                self.assertTrue(store.db.in_transaction)
+                self.assertEqual(store._require(plan)['attempts'][-1]['state'], 'INTERRUPTED')
+                written.append(plan)
+                if plan == second:
+                    # An actual SQL constraint failure after both real ledger updates.
+                    # Do not introduce or bypass an unexpected ledger trigger.
+                    store.db.execute("INSERT INTO fixture_unique VALUES ('owned')")
+
+            with patch.object(store, '_write', side_effect=fail_after_second_write):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    store._runtime_recover_all(now=NOW)
+            self.assertEqual(written, [PLAN, second])
             self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute(query).fetchall(), before)
             for plan in (PLAN, second):
                 self.assertEqual(store.status(plan, halted=False)['state'], 'RESERVED')
+            self.assertEqual(store._runtime_pending(now=NOW), 2)
+            # Explicit later recovery is possible; no automatic retry or budget reset.
+            self.assertEqual(store._runtime_recover_all(now=NOW), dict(recovered=2, escalated=0))
+            self.assertEqual(store._runtime_pending(now=NOW), 0)
+            for plan in (PLAN, second):
+                status = store.status(plan, halted=False)
+                self.assertEqual(status['state'], 'INTERRUPTED')
+                self.assertEqual(status['attempts_used'], 1)
+
+    def test_batch_rejects_unexpected_main_and_temp_triggers_before_writing(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            self.reserve(store)
+            second = 'f' * 64
+            self.snapshot['plan_id'] = second
+            self.reserve(store)
+            query = "SELECT plan_id,payload,digest FROM main.advisory_attempts_v1 ORDER BY plan_id"
+            before = store.db.execute(query).fetchall()
+            store.db.execute("CREATE TABLE fixture_effect(value TEXT)")
+            for prefix, schema in (('', 'main'), ('TEMP ', 'temp')):
+                with self.subTest(schema=schema):
+                    store.db.execute(f"CREATE {prefix}TRIGGER reject_batch AFTER UPDATE ON main.advisory_attempts_v1 "
+                                     "BEGIN INSERT INTO fixture_effect VALUES ('unexpected'); END")
+                    with patch.object(store, '_write', wraps=store._write) as write:
+                        with self.assertRaisesRegex(ValueError, 'unexpected advisory ledger trigger'):
+                            store._runtime_recover_all(now=NOW)
+                        write.assert_not_called()
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute(query).fetchall(), before)
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM fixture_effect").fetchone(), (0,))
+                    self.assertEqual(store._runtime_pending(now=NOW), 2)
+                    store.db.execute(f"DROP TRIGGER {schema}.reject_batch")
+            self.assertEqual(store._runtime_recover_all(now=NOW), dict(recovered=2, escalated=0))
+            self.assertEqual(store._runtime_pending(now=NOW), 0)
 
     def test_batch_fails_closed_on_capacity_corruption_or_future_clock(self):
         with AdvisoryAttemptStore(self.path) as store:
