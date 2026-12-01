@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -72,10 +73,16 @@ class OrganizationMemoryWriteTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM organization_claims_v1').fetchone(), (2,))
         self.assertFalse(self.db.in_transaction)
         self.db.execute('BEGIN')
-        with self.assertRaises(ValueError):
+        self.db.execute("INSERT INTO observations_v1 VALUES ('caller pending')")
+        with self.assertRaisesRegex(sqlite3.OperationalError, 'ORGANIZATION_WRITE_REQUIRES_OWN_TRANSACTION'):
             self.revoke()
         self.assertTrue(self.db.in_transaction)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM organization_claims_v1').fetchone(), (2,))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM observations_v1').fetchone(), (2,))
+        with closing(sqlite3.connect(self.path)) as observer:
+            self.assertEqual(observer.execute('SELECT count(*) FROM observations_v1').fetchone(), (1,))
         self.db.execute('ROLLBACK')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM observations_v1').fetchone(), (1,))
 
     def test_main_scope_ignores_temp_shadow_and_invalid_digest(self):
         self.seed()

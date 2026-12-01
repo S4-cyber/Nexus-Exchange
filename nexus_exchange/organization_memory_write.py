@@ -30,7 +30,8 @@ def revoke_exact(db, key, manifest, *, check_active):
             raise ValueError('INVALID_ORGANIZATION_DIGEST')
     check_active()
     if db.in_transaction:
-        raise ValueError('ORGANIZATION_WRITE_REQUIRES_OWN_TRANSACTION')
+        # Preserve the public SQLite transaction-conflict contract.
+        raise sqlite3.OperationalError('ORGANIZATION_WRITE_REQUIRES_OWN_TRANSACTION')
     db.execute('BEGIN IMMEDIATE')
     try:
         rows = db.execute("SELECT type FROM main.sqlite_master WHERE name COLLATE NOCASE='organization_claims_v1'").fetchall()
