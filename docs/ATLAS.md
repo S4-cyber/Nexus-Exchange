@@ -363,3 +363,29 @@ failure, another receipt/review, hidden pane or scope/runtime change invalidates
 the corporate selection and report. The Scout-bound declarations pane does
 not expose these controls. Independent identity verification and release
 review remain pending.
+
+## Explicit archive-bound SEC provider read (backend candidate)
+
+`atlas_sec_provider.review_fetched_sec_evidence` prepares one read-only
+public-company metadata request using the existing fixed SEC adapter. It
+accepts only the exact previously recalled `NEXUS-SEC-CIK` claim, original
+CIK spelling and a trusted owner's explicit consent to send that CIK and
+their actual requester business/contact in the SEC-required User-Agent
+header. Exact fresh receipt snapshots bracket the operation; ambiguous
+claims, expiry before transmission, clock regression, archive change or
+halt deny or withhold results. The existing adapter enforces its single
+request, rate and response limits without automatic retries.
+
+The returned immutable projection is adapter-reported public metadata:
+exact archived scope, organization key/role, fixed endpoint, response
+digest, retrieval time and all conservative holds. It does not return
+requester details, company name, raw response or arbitrary source URLs.
+Inconsistent adapter report fields and authority flags are rejected.
+Origin authentication and independent identity verification are not
+established; commercial eligibility, contact permission and authority
+remain false. A late halt cannot undo a request already transmitted.
+No persistence, background provider dispatch or native control is
+introduced. Tests patch the transport and archive recall; no real SEC
+request or new commercial action was performed. A separately reviewed,
+default-denied native consent surface and actual archive integration
+fixture remain required.

@@ -12,16 +12,10 @@ from .organization_memory import ClaimReceipt, RETENTION
 from .sec_company import normalize_cik
 
 
-def review_selected_sec_evidence(path, *, compiled_archive_path, selected_receipt,
-                                 organization_key, declared_cik, approved=None,
-                                 halt_check, clock=None):
-    """Compare one selected local JSON (256 KiB cap) without writing anything.
-
-    The trusted UI must supply the exact previously recalled receipt, explicit
-    consent and current halt/busy predicate. Fresh read-only snapshots bracket
-    the file read and comparison. This is historical review, not an atomic
-    guarantee against later archive changes or authentication of the SEC file.
-    """
+def _review_bound_receipt(*, compiled_archive_path, selected_receipt,
+                          organization_key, declared_cik, approved, halt_check,
+                          clock, perform):
+    """Bracket one trusted read operation with fresh, exact receipt snapshots."""
     def active():
         if approved is not True or halt_check() is not False:
             raise PermissionError('ATLAS_IDENTITY_REVIEW_DENIED')
@@ -44,6 +38,8 @@ def review_selected_sec_evidence(path, *, compiled_archive_path, selected_receip
                                  separators=(',', ':')).encode()).hexdigest()
     if (expected != organization_key or type(selected_receipt.claims) is not tuple
             or not 1 <= len(selected_receipt.claims) <= 100
+            or sum(type(claim) is tuple and len(claim) == 3 and claim[0] == organization_key
+                   for claim in selected_receipt.claims) != 1
             or not any((organization_key, SCHEME, role) in selected_receipt.claims
                        for role in ('buyer', 'supplier'))):
         raise ValueError('ATLAS_SEC_CLAIM_SCOPE_MISMATCH')
@@ -65,16 +61,36 @@ def review_selected_sec_evidence(path, *, compiled_archive_path, selected_receip
 
     start = instant()
     receipt = fresh(start)
-    raw = read_selected_csv(path, halted=False, halt_check=halt_check, source_format=JSON_SOURCE)
-    active()
-    result = review_sec_claim(opportunity_key=receipt.opportunity_key,
-        manifest_sha256=receipt.manifest_sha256, observation_sha256=receipt.observation_sha256,
-        claims=receipt.claims, organization_key=organization_key, declared_cik=declared_cik,
-        raw=raw, now=start, approved=True, halt_check=halt_check)
+    result, evidence_time = perform(receipt, start, instant, active)
     active()
     finish = instant()
-    if finish < start:
+    if not start <= evidence_time <= finish:
         raise ValueError('ATLAS_SEC_CLOCK_REGRESSION')
     fresh(finish)
     active()
     return result
+
+
+def review_selected_sec_evidence(path, *, compiled_archive_path, selected_receipt,
+                                 organization_key, declared_cik, approved=None,
+                                 halt_check, clock=None):
+    """Compare one selected local JSON (256 KiB cap) without writing anything.
+
+    The trusted UI must supply the exact previously recalled receipt, explicit
+    consent and current halt/busy predicate. Fresh read-only snapshots bracket
+    the file read and comparison. This is historical review, not an atomic
+    guarantee against later archive changes or authentication of the SEC file.
+    """
+    def perform(receipt, start, _instant, active):
+        raw = read_selected_csv(path, halted=False, halt_check=halt_check, source_format=JSON_SOURCE)
+        active()
+        result = review_sec_claim(opportunity_key=receipt.opportunity_key,
+            manifest_sha256=receipt.manifest_sha256, observation_sha256=receipt.observation_sha256,
+            claims=receipt.claims, organization_key=organization_key, declared_cik=declared_cik,
+            raw=raw, now=start, approved=True, halt_check=halt_check)
+        return result, start
+
+    return _review_bound_receipt(compiled_archive_path=compiled_archive_path,
+        selected_receipt=selected_receipt, organization_key=organization_key,
+        declared_cik=declared_cik, approved=approved, halt_check=halt_check,
+        clock=clock, perform=perform)
