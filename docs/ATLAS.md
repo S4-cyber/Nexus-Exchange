@@ -259,3 +259,21 @@ does not authenticate the source or confer commercial authority; no new
 native save action, automatic retention or secure erasure. Next, expose a
 bounded selected-file preview/confirmation path using the existing-only
 archive writer and the runtime's current halt/busy state.
+
+## Selected-file retention boundary (review candidate)
+
+`atlas_memory_retain.preview_selected_receipts` reads one explicitly
+selected local compiled JSON through the existing bounded guarded reader.
+It matches every selected observation in one read-only archive snapshot
+and returns immutable minimal receipt previews (key, manifest/observation
+digests, hashed identities and role/scheme only). It never writes.
+
+`retain_selected_receipt` accepts one preview from the trusted caller's
+confirmation surface, explicit True consent, and a live halt/busy callback.
+It re-reads the selected file, rejects changed bytes, opens only an existing
+trusted archive without running its schema-creating constructor, then
+rechecks the latest observation and runtime state in the retention
+transaction. Replay preserves original capture time; no raw source or path
+is persisted. The preview is not a bearer authorization token or source
+authentication. UI wiring, confirmation lifecycle and independent review
+remain outstanding.
