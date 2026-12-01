@@ -2169,6 +2169,20 @@ def main(*, data_directory=None, gui_smoke=False):
         with OpportunityArchive.open_read_only(compiled_archive) as archive:
             evidence, = inspect_archived_organization_batch(atlas_path.read_bytes(),
                 archive=archive, now=stamp, halted=False)
+        from nexus_exchange.organization_memory import retain_compiled_claims
+        with OpportunityArchive(compiled_archive) as archive:
+            receipt = retain_compiled_claims(atlas_path.read_bytes(),
+                opportunity_key=evidence.opportunity_key, archive=archive,
+                now=stamp, approved=True, halted=False)
+        control(atlas_window, ttk.Button, "List stored organization receipts").invoke()
+        picker = next(w for w in descendants(atlas_window) if isinstance(w, ttk.Combobox))
+        picker.current(0)
+        control(atlas_window, ttk.Button, "Recall stored claims").invoke()
+        recalled = atlas_details.get("1.0", "end")
+        if (receipt.manifest_sha256 not in recalled
+                or "HISTORICAL STORED CLAIMS ONLY" not in recalled
+                or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in recalled):
+            raise RuntimeError("Atlas native receipt recall lost scope or mandatory holds")
         declaration_path = directory / "atlas-declarations-smoke.json"
         correlation = dict(format=CORRELATION_FORMAT, opportunity_key=evidence.opportunity_key,
             compiled_manifest_sha256=sha256(atlas_path.read_bytes()).hexdigest(),

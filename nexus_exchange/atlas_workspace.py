@@ -14,6 +14,7 @@ from .ocds_parties import (inspect_organizations, inspect_archived_organization_
                            correlate_archived_declarations)
 from .opportunity_archive import OpportunityArchive
 from .organization_memory import list_claim_receipt_keys
+from .atlas_memory_recall import review_claim_receipt, claim_receipt_text
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -251,6 +252,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
     details.pack(fill="both", expand=True, padx=12, pady=8)
     report = None
     rows = {}
+    memory_keys = ()
+    receipt_selector = None
 
     def write_details(text):
         details.configure(state="normal")
@@ -259,9 +262,13 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         details.configure(state="disabled")
 
     def clear():
-        nonlocal report
+        nonlocal report, memory_keys
         report = None
         rows.clear()
+        memory_keys = ()
+        if receipt_selector is not None:
+            receipt_selector.set("")
+            receipt_selector.configure(values=())
         for item in tree.get_children():
             tree.delete(item)
         write_details("")
@@ -369,6 +376,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         write_details(correlation_text(result, digest))
 
     def load_claim_receipt_keys():
+        nonlocal memory_keys
         clear()
         try:
             keys = review_claim_receipt_keys(compiled_archive_path=compiled_archive_path,
@@ -376,8 +384,47 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
             status.configure(text="Stored receipt inventory unavailable or rejected. Check archive and halt state.")
             return
+        memory_keys = keys
+        receipt_selector.configure(values=tuple(
+            f"{index + 1}: {key[:12]} / {manifest[:12]}"
+            for index, (key, manifest) in enumerate(keys)))
         status.configure(text=f"Historical memory: {len(keys)} stored receipt handles; not verified claims.")
         write_details(claim_receipt_keys_text(keys))
+
+    def selected_receipt():
+        index = receipt_selector.current()
+        return memory_keys[index] if 0 <= index < len(memory_keys) else None
+
+    def show_receipt_selection(_event=None):
+        if halt_check() is not False or busy_check() is not False:
+            clear()
+            status.configure(text="Halted or busy. No stored claims recalled.")
+            return
+        selected = selected_receipt()
+        if selected is not None:
+            status.configure(text="Selected exact receipt. Select Recall stored claims to review it.")
+            write_details(claim_receipt_keys_text((selected,)))
+
+    def recall_selected_claim():
+        if halt_check() is not False or busy_check() is not False:
+            clear()
+            status.configure(text="Halted or busy. No stored claims recalled.")
+            return
+        selected = selected_receipt()
+        write_details("")
+        if selected is None:
+            status.configure(text="List and select a stored receipt first.")
+            return
+        try:
+            result = review_claim_receipt(compiled_archive_path=compiled_archive_path,
+                opportunity_key=selected[0], manifest_sha256=selected[1], approved=True,
+                halt_check=lambda: halt_check() is not False or busy_check() is not False)
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            status.configure(text="Stored receipt recall rejected or unavailable. No claims recalled.")
+            return
+        status.configure(text=("Historical unverified claims recalled." if result is not None
+                               else "Stored receipt unavailable; no claims recalled."))
+        write_details(claim_receipt_text(result))
 
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
     if scout_scope is None:
@@ -387,7 +434,14 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                        command=lambda: load_organizations(True)).pack(side="left", padx=5)
             ttk.Button(content, text="Correlate archived declarations",
                        command=load_correlation).pack(before=listing, anchor="w", padx=12, pady=3)
-            ttk.Button(content, text="List stored organization receipts",
-                       command=load_claim_receipt_keys).pack(before=listing, anchor="w", padx=12, pady=3)
+            memory_actions = ttk.Frame(content)
+            memory_actions.pack(before=listing, fill="x", padx=12, pady=3)
+            ttk.Button(memory_actions, text="List stored organization receipts",
+                       command=load_claim_receipt_keys).pack(side="left")
+            receipt_selector = ttk.Combobox(memory_actions, state="readonly", width=36)
+            receipt_selector.pack(side="left", padx=5, fill="x", expand=True)
+            receipt_selector.bind("<<ComboboxSelected>>", show_receipt_selection)
+            ttk.Button(memory_actions, text="Recall stored claims",
+                       command=recall_selected_claim).pack(side="left")
     tree.bind("<<TreeviewSelect>>", display)
     return window

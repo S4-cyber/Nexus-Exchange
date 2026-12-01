@@ -211,3 +211,18 @@ decoding, source reading, identity authentication, eligibility or authority.
 The result is historical metadata, not a successful claim recall; halt or
 busy state clears previous output and rejects the action. No new write
 controls, privacy-only halt exception or automatic retention are introduced.
+
+
+## Native exact organization receipt recall (review candidate)
+
+After **List stored organization receipts**, choose an indexed receipt in the
+read-only selector and select **Recall stored claims**. The exact full digest
+pair is taken from the bounded inventory, not editable text. Selection alone
+does not recall any payload. The explicit action opens a fresh read-only
+snapshot and applies the existing 30-day, current observation and payload
+integrity checks. Missing, expired, superseded and revoked receipts do not
+return claims. Rejected operations clear prior claim text; other Atlas views
+clear the selector. Recalled minimal role/scheme/fingerprint rows are labelled
+historical and unverified, with no identity, eligibility or authority grant.
+No source file read, automatic retention, write or transmission. Native
+retention and revocation still require a separately reviewed writable boundary.
