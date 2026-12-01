@@ -123,3 +123,38 @@ class AtlasTests(unittest.TestCase):
         by_id = {row.supplier.identifier: row for row in rows}
         self.assertTrue(by_id["s1"].eligible_for_review)
         self.assertIn("SUPPLIER_CAPACITY_INSUFFICIENT", by_id["s2"].reasons)
+
+    def test_sec_cik_aliases_are_held_without_rewriting_evidence_keys(self):
+        buyer = party("buyer", "123", scheme="NEXUS-SEC-CIK")
+        supplier = party("supplier", "0000000123", scheme="NEXUS-SEC-CIK")
+        row = self.match([supplier], buyer=buyer)[0]
+        self.assertNotEqual(row.buyer.key, row.supplier.key)
+        self.assertEqual(row.buyer.key, normalize_party(buyer).key)
+        self.assertEqual(row.supplier.key, normalize_party(supplier).key)
+        self.assertIn("SAME_ORGANIZATION", row.reasons)
+        self.assertFalse(row.eligible_for_review)
+
+    def test_sec_cik_duplicate_supplier_spellings_rejected(self):
+        a = party("supplier", "123", scheme="NEXUS-SEC-CIK")
+        b = party("supplier", "0000000123", scheme="NEXUS-SEC-CIK")
+        for suppliers in ([a, b], [b, a]):
+            with self.subTest(suppliers=suppliers), self.assertRaises(ValueError):
+                self.match(suppliers)
+
+    def test_invalid_declared_cik_cannot_qualify(self):
+        for invalid in ("0", "0000000000", "12345678901", "abc", "１２３"):
+            for role in ("buyer", "supplier"):
+                with self.subTest(invalid=invalid, role=role), self.assertRaises(ValueError):
+                    raw = party(role, invalid, scheme="NEXUS-SEC-CIK")
+                    if role == "buyer":
+                        self.match([], buyer=raw)
+                    else:
+                        self.match([raw])
+
+    def test_sec_comparison_does_not_infer_cross_scheme_identity(self):
+        buyer = party("buyer", "123", scheme="NEXUS-SEC-CIK")
+        suppliers = [party("supplier", "0000000123", scheme="OTHER"),
+                     party("supplier", "124", scheme="NEXUS-SEC-CIK")]
+        rows = self.match(suppliers, buyer=buyer)
+        self.assertEqual(rows, self.match(list(reversed(suppliers)), buyer=buyer))
+        self.assertTrue(all(row.eligible_for_review for row in rows))

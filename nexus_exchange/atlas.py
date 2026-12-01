@@ -100,6 +100,17 @@ def normalize_party(raw):
         _unique([_region(x) for x in _list(raw["regions"],32)]),currency,capacity,
         _url(raw["source_url"]),_timestamp(raw["observed_at"]))
 
+def _matching_identity(party):
+    """Compare only explicit same-scheme claims; never rewrite evidence keys."""
+    identifier = party.identifier
+    if party.scheme == "NEXUS-SEC-CIK":
+        # Same syntax and padding as the SEC adapter, not a registry crosswalk.
+        if not re.fullmatch(r"[0-9]{1,10}", identifier) or int(identifier) == 0:
+            raise ValueError("invalid declared SEC CIK")
+        identifier = identifier.zfill(10)
+    return party.scheme, identifier
+
+
 def _party_reasons(party, role, opportunity, codes, region, now, max_age):
     prefix = role.upper() + "_"
     reasons = []
@@ -145,14 +156,15 @@ def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,regi
     if type(supplier_raws) is not list or len(supplier_raws)>MAX_SUPPLIERS:
         raise ValueError("bounded supplier list required")
     suppliers = [normalize_party(raw) for raw in supplier_raws]
-    if len({p.key for p in suppliers}) != len(suppliers):
+    buyer_identity = _matching_identity(buyer)
+    if len({_matching_identity(p) for p in suppliers}) != len(suppliers):
         raise ValueError("duplicate supplier identity")
     common = ["OPPORTUNITY_"+reason for reason in result.reasons]
     common += _party_reasons(buyer,"buyer",opportunity,codes,region,now,max_age)
     rows = []
     for supplier in sorted(suppliers,key=lambda p:p.key):
         reasons = list(common)
-        if supplier.key == buyer.key:
+        if _matching_identity(supplier) == buyer_identity:
             reasons.append("SAME_ORGANIZATION")
         reasons += _party_reasons(supplier,"supplier",opportunity,codes,region,now,max_age)
         rows.append(Candidate(opportunity.key,buyer,supplier,not reasons,tuple(reasons)))

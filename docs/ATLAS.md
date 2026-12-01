@@ -428,3 +428,16 @@ The root-owned SEC dispatcher uses the existing desktop executor, busy interlock
 
 ## Native archive-linked SEC metadata consent (review candidate)
 The standalone Atlas pane offers **Fetch SEC metadata** after recalling one stored claim and selecting its exact original CIK. Two transient requester prompts and a default-No confirmation disclose the CIK, endpoint, receipt fingerprints and actual requester header. A confirmation is not a commercial authorization. The shared desktop dispatcher reserves one worker; navigation, receipt changes, close and emergency halt invalidate the selection and discard pending results. An already sent request cannot be undone. The inline historical report contains only source, scope and response fingerprints, retrieval time and hold reasons; no raw response, requester fields, persistence or identity/eligibility clearance. No automatic retries. The Windows GUI smoke test uses an owned synthetic worker to exercise refusal, hidden-pane cancellation and successful completion. No real SEC requests in development.
+
+## Same-scheme CIK alias exclusion in qualification (review candidate)
+
+Atlas qualification compares explicit NEXUS-SEC-CIK claims using positive
+1–10 ASCII digits and ten-digit zero padding, matching the existing SEC
+adapter syntax. Original spelling, Counterparty key and archive evidence
+fingerprints are unchanged. A buyer and supplier declaring the same padded
+CIK remain held as SAME_ORGANIZATION; a supplier batch containing two
+spellings of the same CIK is rejected rather than counted twice. Invalid
+CIK claims cannot pass qualification. Other schemes remain exact and
+scheme-scoped; no cross-registry inference or verification is performed.
+This is a conservative exclusion on declared identifiers only, not a
+positive identity, capacity, demand, contact or authority determination.
