@@ -26,6 +26,7 @@ from nexus_exchange.operator_workspace import open_operator_window
 from nexus_exchange.csv_workspace import open_csv_window
 from nexus_exchange.ranking_workspace import open_ranking_window
 from nexus_exchange.atlas_workspace import open_atlas_window
+from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
 from nexus_exchange.opportunity_archive import OpportunityArchive
@@ -189,9 +190,12 @@ def main(*, data_directory=None, gui_smoke=False):
     updates = SimpleQueue()
     scenario_report = None
     latest_results_window = None
-    def busy():
+    def other_busy():
         return (future is not None or stop.browser_process_pending()
                 or stop.advisory_process_pending())
+    sec_dispatch = SecTaskDispatcher(executor=executor, other_busy=other_busy, halt_check=stop.is_set)
+    def busy():
+        return sec_dispatch.pending() or other_busy()
     def close():
         if activity_tick is not None:
             root.after_cancel(activity_tick)
@@ -199,6 +203,7 @@ def main(*, data_directory=None, gui_smoke=False):
             stop.set()
         except Exception:
             pass  # In-memory halt is asserted even when persistence fails.
+        sec_dispatch.close()
         executor.shutdown(wait=True, cancel_futures=True)
         stop.drain_browser_process()
         stop.drain_advisory_process()
@@ -266,6 +271,7 @@ def main(*, data_directory=None, gui_smoke=False):
     def tick():
         nonlocal activity_tick
         try:
+            sec_dispatch.poll()
             refresh()
         finally:
             activity_tick = root.after(300, tick)
@@ -358,6 +364,7 @@ def main(*, data_directory=None, gui_smoke=False):
                     button.configure(state="normal")
     def show_halted(message):
         nonlocal scenario_report, engaged, timer, next_due
+        sec_dispatch.cancel()
         engaged = False
         next_due = None
         if timer is not None:
@@ -2253,6 +2260,56 @@ def main(*, data_directory=None, gui_smoke=False):
                 or "PRIVATE_NOT_PROJECTED" in sec_details or "SYNTHETIC COMPANY" in sec_details
                 or sec_picker.get() or cik_entry.get() or saved_receipt() != receipt):
             raise RuntimeError("Atlas local SEC comparison lost evidence holds or retained transient input")
+        # Exercise the shared root dispatch slot with an owned synthetic worker.
+        # The injected callable is captured by executor.submit; no SEC transport is used.
+        from nexus_exchange import atlas_sec_task as sec_task
+        from nexus_exchange import atlas_sec_provider as sec_provider
+        claim_key = next(key for key, scheme, role in receipt.claims if scheme == "NEXUS-SEC-CIK")
+        consent = sec_provider.prepare_sec_provider_consent(selected_receipt=receipt,
+            organization_key=claim_key, declared_cik="123", requester_organization="Synthetic fixture",
+            requester_email="fixture@example.test")
+        sec_entered, sec_release = Event(), Event()
+        delivered = []
+        def synthetic_sec_read(*_args):
+            sec_entered.set()
+            if not sec_release.wait(10):
+                raise RuntimeError("SEC fixture release timed out")
+            return sec_provider.SecProviderReview(receipt.opportunity_key, receipt.manifest_sha256,
+                receipt.observation_sha256, claim_key, consent.role, consent.endpoint,
+                sha256(sec_raw).hexdigest(), datetime.now(timezone.utc), ("SOURCE_ASSERTIONS_ONLY",))
+        original_sec_read = sec_task._read_once
+        sec_task._read_once = synthetic_sec_read
+        try:
+            sec_dispatch.start(preview=consent, compiled_archive_path=compiled_archive,
+                approved=True, owner_current=lambda: True, deliver=delivered.append)
+            if not busy() or not sec_entered.wait(3):
+                raise RuntimeError("SEC root dispatch did not reserve the shared worker")
+            halt()
+            resume()
+            if not stop.is_set() or not busy():
+                raise RuntimeError("SEC pending work did not interlock resume")
+            sec_release.set()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            if busy() or [item.state for item in delivered] != ["DISCARDED"]:
+                raise RuntimeError("SEC halted work was not drained and withheld")
+            resume()
+            if stop.is_set():
+                raise RuntimeError("SEC drained work blocked explicit offline resume")
+            sec_dispatch.start(preview=consent, compiled_archive_path=compiled_archive,
+                approved=True, owner_current=lambda: True, deliver=delivered.append)
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            if busy() or [item.state for item in delivered] != ["DISCARDED", "COMPLETE"]:
+                raise RuntimeError("SEC root did not deliver one synthetic terminal result")
+        finally:
+            sec_release.set()
+            sec_dispatch.cancel()
+            sec_task._read_once = original_sec_read
         sec_path.unlink()
         remove_button = control(atlas_window, ttk.Button, "Remove selected receipt")
         remove_button.invoke()  # Declined confirmation; the stored receipt must survive.
