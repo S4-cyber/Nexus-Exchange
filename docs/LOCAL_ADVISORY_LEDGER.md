@@ -116,3 +116,18 @@ reset, recovery clearance or authority is added. The synthetic fixtures do
 not establish support for modified schemas. Local SQL tests reproduced the
 replacement defect and passed after the change; three actual store-level
 regressions await hosted verification.
+
+## Advisory ledger durability admission (2026-12-01)
+
+The disk-backed attempt ledger requires FULL or EXTRA synchronous settings
+and a persistent DELETE, TRUNCATE, PERSIST or WAL journal before initialization
+and within every owner write transaction, including immediately before row
+mutation and commit. Unsafe settings deny reservation, failure recording,
+completion and interrupted recovery rather than silently accepting a less
+durable retry budget. Read-only diagnostic transactions and offline snapshot
+validation retain their previous contract; the check does not change journal
+mode, reset attempts, authorize recovery or repair data. The pathless MEMORY
+exception is for nondurable SQLite fixtures only. This is configuration
+admission, not a guarantee of power-loss durability, process-tree cleanup
+or malicious database-writer containment. Five focused SQLite tests passed
+locally; three store-level tests and full hosted verification are pending.

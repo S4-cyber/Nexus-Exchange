@@ -30,3 +30,20 @@ def require_ledger_table(db, *, reject_triggers=False):
                 fk."table"='advisory_attempts_v1' COLLATE NOCASE)
             LIMIT 1""").fetchone():
             raise ValueError("unexpected advisory ledger foreign key")
+
+
+def require_ledger_durability(db):
+    """Refuse unsafe write settings without modifying the owner's connection.
+
+    Pathless memory databases are only supported as nondurable test fixtures.
+    A disk-backed ledger requires a persistent journal and FULL or EXTRA sync.
+    """
+    settings = db.execute("""SELECT
+        (SELECT synchronous FROM pragma_synchronous('main')) IN (2,3),
+        (SELECT journal_mode FROM pragma_journal_mode('main')) IN
+            ('delete','truncate','persist','wal') OR (
+            (SELECT journal_mode FROM pragma_journal_mode('main'))='memory'
+            AND (SELECT file='' FROM pragma_database_list WHERE seq=0 AND name='main')
+        )""").fetchone()
+    if settings != (1, 1):
+        raise PermissionError("unsafe advisory ledger durability settings")

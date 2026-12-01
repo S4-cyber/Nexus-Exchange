@@ -9,7 +9,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from .advisory_storage_guard import require_ledger_table
+from .advisory_storage_guard import require_ledger_table, require_ledger_durability
 from .local_advisory import MAX_ATTEMPTS, _digest, _json, _permit, _pin, _utc, build_request, review_response
 
 MAX_TASKS = 10000
@@ -151,6 +151,7 @@ class AdvisoryAttemptStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
+            require_ledger_durability(self.db)
             if exists and self.db.execute("SELECT type FROM sqlite_master WHERE name=?",
                     ("advisory_attempts_v1",)).fetchone() != ("table",):
                 raise ValueError("existing advisory ledger schema missing")
@@ -170,8 +171,12 @@ class AdvisoryAttemptStore:
     def _transaction(self, *, write=True):
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
+            if write:
+                require_ledger_durability(self.db)
             require_ledger_table(self.db, reject_triggers=write)
             yield
+            if write:
+                require_ledger_durability(self.db)
             require_ledger_table(self.db, reject_triggers=write)
             self.db.execute("COMMIT")
         except BaseException:
@@ -202,6 +207,7 @@ class AdvisoryAttemptStore:
         plan = record["plan_id"]
         payload, digest = _json(record), _digest(record)
         _decode(plan, payload, digest)
+        require_ledger_durability(self.db)
         require_ledger_table(self.db, reject_triggers=True)
         # Override schema-level REPLACE/IGNORE/ROLLBACK policies. A conflict
         # must fail the statement so our owner transaction rolls back without
