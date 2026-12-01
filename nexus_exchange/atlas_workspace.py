@@ -13,6 +13,7 @@ from .atlas_manifest import MAX_BYTES, _number, _pairs, review_manifest
 from .ocds_parties import (inspect_organizations, inspect_archived_organization_batch,
                            correlate_archived_declarations)
 from .opportunity_archive import OpportunityArchive
+from .organization_memory import list_claim_receipt_keys
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -126,6 +127,30 @@ def review_selected_correlation(compiled_path, declaration_path, *, compiled_arc
             raise ValueError("ATLAS_COMPILED_OBSERVATION_CHANGED")
     check()
     return result, sha256(declaration_raw).hexdigest()
+
+
+def review_claim_receipt_keys(*, compiled_archive_path, halt_check, clock=None):
+    """Read local receipt handles only; no file picker, source or payload access."""
+    if halt_check() is not False:
+        raise PermissionError("ORGANIZATION_MEMORY_HALTED")
+    if compiled_archive_path is None:
+        raise ValueError("COMPILED_ARCHIVE_REQUIRED")
+    now = datetime.now(timezone.utc) if clock is None else clock()
+    with OpportunityArchive.open_read_only(compiled_archive_path) as archive:
+        result = list_claim_receipt_keys(archive=archive, now=now, approved=True,
+                                         halted=halt_check())
+    if halt_check() is not False:
+        raise PermissionError("ORGANIZATION_MEMORY_HALTED")
+    return result
+
+
+def claim_receipt_keys_text(keys):
+    lines = ["Stored receipt handles only — not validated or recallable claims.",
+             "Expired, superseded or corrupt-payload receipts may appear.",
+             "No identity verification or commercial authority.", ""]
+    for key, manifest in keys:
+        lines.extend(("Opportunity key: " + key, "Manifest SHA-256: " + manifest, ""))
+    return "\n".join(lines)
 
 
 def correlation_text(result, declaration_sha256):
@@ -343,6 +368,17 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         status.configure(text=f"Historical role correlation: {len(result.suppliers)} supplier declarations; all held.")
         write_details(correlation_text(result, digest))
 
+    def load_claim_receipt_keys():
+        clear()
+        try:
+            keys = review_claim_receipt_keys(compiled_archive_path=compiled_archive_path,
+                halt_check=lambda: halt_check() is not False or busy_check() is not False)
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
+            status.configure(text="Stored receipt inventory unavailable or rejected. Check archive and halt state.")
+            return
+        status.configure(text=f"Historical memory: {len(keys)} stored receipt handles; not verified claims.")
+        write_details(claim_receipt_keys_text(keys))
+
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
     if scout_scope is None:
         ttk.Button(actions, text="Inspect compiled organizations (256 KiB)", command=load_organizations).pack(side="left", padx=5)
@@ -351,5 +387,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                        command=lambda: load_organizations(True)).pack(side="left", padx=5)
             ttk.Button(content, text="Correlate archived declarations",
                        command=load_correlation).pack(before=listing, anchor="w", padx=12, pady=3)
+            ttk.Button(content, text="List stored organization receipts",
+                       command=load_claim_receipt_keys).pack(before=listing, anchor="w", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window

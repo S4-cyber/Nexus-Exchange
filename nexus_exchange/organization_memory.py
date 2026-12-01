@@ -246,3 +246,34 @@ def revoke_compiled_claims(*, archive, opportunity_key, manifest_sha256, now,
         if db.in_transaction:
             db.execute('ROLLBACK')
         raise
+
+
+def list_claim_receipt_keys(*, archive, now, approved=None, halted=None):
+    """List bounded local deletion handles, not validated or recallable claims.
+
+    Includes expired, superseded and corrupt-payload receipts so the owner can
+    identify exact deletion targets. No payload reads or schema creation.
+    """
+    _guard(archive, now, approved, halted)
+    db = archive.db
+    own_transaction = not db.in_transaction
+    if own_transaction:
+        db.execute('BEGIN')
+    try:
+        rows = db.execute('''SELECT
+            CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64 THEN opportunity_key END,
+            CASE WHEN typeof(manifest_sha256)='text' AND length(CAST(manifest_sha256 AS BLOB))=64 THEN manifest_sha256 END
+            FROM main.organization_claims_v1 ORDER BY opportunity_key, manifest_sha256 LIMIT ?''',
+            (MAX_RECEIPTS + 1,)).fetchall() if _exists(db) else []
+        if len(rows) > MAX_RECEIPTS:
+            raise ValueError('ORGANIZATION_MEMORY_CAPACITY_REVIEW_REQUIRED')
+        result = tuple((_digest(key), _digest(manifest)) for key, manifest in rows)
+        if len(set(result)) != len(result):
+            raise ValueError('INVALID_ORGANIZATION_RECEIPT_KEYS')
+        if own_transaction:
+            db.execute('COMMIT')
+        return result
+    except BaseException:
+        if own_transaction and db.in_transaction:
+            db.execute('ROLLBACK')
+        raise

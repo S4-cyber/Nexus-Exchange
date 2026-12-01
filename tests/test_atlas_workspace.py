@@ -325,3 +325,45 @@ class AtlasCorrelationWorkspaceTests(unittest.TestCase):
                     review_selected_correlation(compiled, path, compiled_archive_path=archive,
                         halt_check=lambda: next(state), clock=lambda: now)
                 reader.assert_called_once()
+
+
+class ClaimReceiptInventoryWorkspaceTests(unittest.TestCase):
+    def test_native_read_only_inventory_and_missing_archive(self):
+        from nexus_exchange.atlas_workspace import review_claim_receipt_keys, claim_receipt_keys_text
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+        from nexus_exchange.organization_memory import retain_compiled_claims
+        from test_ocds_parties import manifest, ArchivedOrganizationProjectionTests
+        from datetime import datetime, timezone
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import json
+        import sqlite3
+        now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        data = manifest()
+        observation = ArchivedOrganizationProjectionTests().observation(data)
+        key = observation.opportunity.key
+        with TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / 'archive.sqlite3'
+            def review():
+                return review_claim_receipt_keys(compiled_archive_path=path,
+                    halt_check=lambda: False, clock=lambda: now)
+            with self.assertRaises((OSError, ValueError, sqlite3.Error)):
+                review()
+            self.assertFalse(path.exists())
+            with OpportunityArchive(path) as archive:
+                archive.record([observation])
+                receipt = retain_compiled_claims(json.dumps(data).encode(), opportunity_key=key,
+                    archive=archive, now=now, approved=True, halted=False)
+            original = path.read_bytes()
+            keys = review()
+            self.assertEqual(keys, ((key, receipt.manifest_sha256),))
+            rendered = claim_receipt_keys_text(keys)
+            self.assertIn(receipt.manifest_sha256, rendered)
+            self.assertIn('not validated or recallable', rendered)
+            self.assertNotIn(str(path), rendered)
+            self.assertEqual(path.read_bytes(), original)
+            for states in ((True,), (False, True), (False, False, True)):
+                state = iter(states)
+                with self.assertRaises(PermissionError):
+                    review_claim_receipt_keys(compiled_archive_path=path,
+                        halt_check=lambda: next(state), clock=lambda: now)

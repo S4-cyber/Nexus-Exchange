@@ -6,6 +6,7 @@ from hashlib import sha256
 from nexus_exchange.organization_memory import (
     _encode_claims, _decode_claims, retain_compiled_claims,
     recall_compiled_claims, purge_expired_claims, revoke_compiled_claims,
+    list_claim_receipt_keys,
 )
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -185,3 +186,40 @@ class OrganizationMemoryTests(unittest.TestCase):
                 # A new explicit consent can retain the same bytes; no hidden tombstone.
                 renewed = self.retain(archive, m, key, NOW + timedelta(hours=1))
                 self.assertGreater(renewed.captured_at, receipt.captured_at)
+
+    def test_receipt_inventory_is_bounded_read_only_and_includes_corrupt_payload(self):
+        archive, m, key = self.setup_archive()
+        def listing(now=NOW):
+            return list_claim_receipt_keys(archive=archive, now=now, approved=True, halted=False)
+        self.assertEqual(listing(), ())
+        self.assertIsNone(archive.db.execute("SELECT name FROM main.sqlite_master WHERE name='organization_claims_v1'").fetchone())
+        first = self.retain(archive, m, key)
+        second = retain_compiled_claims(json.dumps(m, indent=2).encode(),
+            opportunity_key=key, archive=archive, now=NOW, approved=True, halted=False)
+        archive.db.execute("UPDATE main.organization_claims_v1 SET claims_json='bad'")
+        expected = tuple(sorted((key, r.manifest_sha256) for r in (first, second)))
+        self.assertEqual(listing(NOW + timedelta(days=31)), expected)
+        self.assertEqual(self.revoke(archive, key, first.manifest_sha256), 1)
+        self.assertEqual(listing(), ((key, second.manifest_sha256),))
+
+    def test_receipt_inventory_rejects_invalid_keys_and_preserves_outer_transaction(self):
+        archive, m, key = self.setup_archive()
+        self.retain(archive, m, key)
+        archive.db.execute("UPDATE main.organization_claims_v1 SET manifest_sha256='bad'")
+        archive.db.execute('BEGIN')
+        with self.assertRaises(ValueError):
+            list_claim_receipt_keys(archive=archive, now=NOW, approved=True, halted=False)
+        self.assertTrue(archive.db.in_transaction)
+        archive.db.execute('ROLLBACK')
+        for approved, halted in ((None, False), (True, True), (True, None)):
+            with self.assertRaises(PermissionError):
+                list_claim_receipt_keys(archive=archive, now=NOW, approved=approved, halted=halted)
+
+    def test_receipt_inventory_rejects_over_capacity(self):
+        archive, m, key = self.setup_archive()
+        self.retain(archive, m, key)
+        archive.db.executemany("INSERT INTO main.organization_claims_v1 VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ((KEY, f'{i:064x}', KEY, 'bad', 'bad', KEY, KEY) for i in range(1001)))
+        with self.assertRaises(ValueError):
+            list_claim_receipt_keys(archive=archive, now=NOW, approved=True, halted=False)
+        self.assertFalse(archive.db.in_transaction)

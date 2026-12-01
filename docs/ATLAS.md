@@ -197,3 +197,17 @@ The backend `organization_memory.py` adds an explicit, default-denied retention 
 ## Exact claim revocation (backend review candidate)
 
 `revoke_compiled_claims` requires the exact opportunity key and manifest digest, trusted explicit consent and known non-halted state under the existing local research Governor. It deletes one receipt in an independent SQLite write transaction without decoding the claims, requiring fresh source evidence, creating a missing table or deleting opportunity observations. Missing receipts return zero; successful deletion returns one. A caller-owned transaction is never rolled back if acquisition of the write transaction fails. Other receipts and connection-local TEMP tables are unaffected. Subsequent fresh recall transactions cannot retrieve the deleted receipt; an already-open read snapshot may still see its prior state. Revocation is logical deletion, not secure media erasure, backup cleanup, a retention/legal decision or a tombstone. A later reimport requires fresh explicit consent. No automatic retention, UI or authority. Native consent/revocation and a separately reviewed privacy-only deletion path during emergency halt remain outstanding.
+
+## Native stored receipt inventory (review candidate)
+
+The standalone Atlas **List stored organization receipts** control reads the
+existing application-owned compiled archive in read-only mode after an explicit
+local user action. It lists only exact opportunity/manifest digest pairs in
+stable order, including expired, superseded and corrupt-payload records so
+future deletion controls need not reconstruct the source. A missing table
+returns an empty inventory; a missing archive, malformed key, duplicate pair
+or more than 1,000 rows rejects the inventory. No schema creation, payload
+decoding, source reading, identity authentication, eligibility or authority.
+The result is historical metadata, not a successful claim recall; halt or
+busy state clears previous output and rejects the action. No new write
+controls, privacy-only halt exception or automatic retention are introduced.
