@@ -242,3 +242,20 @@ request, external action, automatic retention or privacy-only exception during
 halt. This is logical deletion, not secure erasure, backup removal, a retention
 law determination or a guarantee against an already-open read snapshot. Later
 reimport requires separate explicit consent; native retention remains outstanding.
+
+## Pinned retention transaction (review candidate)
+
+The existing trusted `retain_compiled_claims` backend now accepts optional
+paired `expected_manifest_sha256` and `expected_observation_sha256` pins
+from a prior explicit review and a trusted `halt_check` callback. Supplying
+one pin requires the other. The transaction compares fresh source projection
+and latest saved normalized observation to the pins before schema or row
+mutation. A dynamic denial after write-lock acquisition, before mutation
+or before commit rolls back its own transaction. Receipt insertion verifies
+the exact binary key pair, single-row change and canonical readback, rejects
+main/TEMP triggers and duplicate scoped rows, and retains the original
+capture time on replay. Legacy trusted callers remain compatible. This
+does not authenticate the source or confer commercial authority; no new
+native save action, automatic retention or secure erasure. Next, expose a
+bounded selected-file preview/confirmation path using the existing-only
+archive writer and the runtime's current halt/busy state.

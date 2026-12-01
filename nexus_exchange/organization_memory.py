@@ -97,18 +97,21 @@ def _receipt_hash(key, manifest, observation, captured, payload, claims_digest):
 def _read(db, key, manifest):
     if not _exists(db):
         return None
-    row = db.execute('''SELECT
+    rows = db.execute('''SELECT
         CASE WHEN typeof(observation_sha256)='text' AND length(CAST(observation_sha256 AS BLOB))=64 THEN observation_sha256 END,
         CASE WHEN typeof(captured_at)='text' AND length(CAST(captured_at AS BLOB))=32 THEN captured_at END,
         CASE WHEN typeof(claims_json)='text' AND length(CAST(claims_json AS BLOB))<=?
             THEN claims_json ELSE NULL END,
         CASE WHEN typeof(claims_sha256)='text' AND length(CAST(claims_sha256 AS BLOB))=64 THEN claims_sha256 END,
         CASE WHEN typeof(receipt_sha256)='text' AND length(CAST(receipt_sha256 AS BLOB))=64 THEN receipt_sha256 END
-        FROM main.organization_claims_v1 WHERE opportunity_key=? AND manifest_sha256=?''',
-        (MAX_PAYLOAD_BYTES, key, manifest)).fetchone()
-    if row is None:
+        FROM main.organization_claims_v1 WHERE opportunity_key COLLATE BINARY=?
+        AND manifest_sha256 COLLATE BINARY=? LIMIT 2''',
+        (MAX_PAYLOAD_BYTES, key, manifest)).fetchall()
+    if not rows:
         return None
-    observation, captured, payload, claims_digest, receipt_digest = row
+    if len(rows) != 1:
+        raise ValueError('INVALID_ORGANIZATION_RECEIPT_SCOPE')
+    observation, captured, payload, claims_digest, receipt_digest = rows[0]
     _digest(observation)
     if type(captured) is not str or len(captured) != 32:
         raise ValueError('INVALID_STORED_ORGANIZATION_TIME')
@@ -125,29 +128,53 @@ def _fresh(receipt, now):
     return timedelta(0) <= now - receipt.captured_at < RETENTION
 
 
-def retain_compiled_claims(raw, *, opportunity_key, archive, now, approved=None, halted=None):
+def retain_compiled_claims(raw, *, opportunity_key, archive, now, approved=None, halted=None,
+                           expected_manifest_sha256=None, expected_observation_sha256=None,
+                           halt_check=None):
     """Explicitly retain a minimal claim receipt after exact archive comparison.
 
     Consent and time are supplied by a trusted caller, not a source manifest.
-    Existing receipts never extend their retention period on replay.
+    Existing receipts never extend their retention period on replay. Optional
+    paired preview digests bind a caller-reviewed source and observation. A
+    trusted live halt callback is checked again before mutation and commit.
     """
-    stamp = _guard(archive, now, approved, halted)
+    def check():
+        stamp = _guard(archive, now, approved, halted)
+        if halt_check is not None and halt_check() is not False:
+            raise PermissionError('ORGANIZATION_MEMORY_CONSENT_REQUIRED_OR_HALTED')
+        return stamp
+
+    stamp = check()
     _digest(opportunity_key)
+    pinned = expected_manifest_sha256 is not None or expected_observation_sha256 is not None
+    if pinned:
+        _digest(expected_manifest_sha256)
+        _digest(expected_observation_sha256)
     from .ocds_parties import inspect_archived_organizations
     db = archive.db
     db.execute('BEGIN IMMEDIATE')
     try:
+        check()
         review = inspect_archived_organizations(raw, opportunity_key=opportunity_key,
             archive=archive, now=now, halted=halted)
         manifest = _digest(review.manifest_sha256)
         observation = _digest(review.archive_observation_sha256)
+        if pinned and (manifest, observation) != (expected_manifest_sha256, expected_observation_sha256):
+            raise ValueError('ORGANIZATION_RETENTION_PREVIEW_CHANGED')
         payload = _encode_claims(tuple((c.organization_key, c.scheme, c.role) for c in review.claims))
         claims_digest = sha256(payload.encode()).hexdigest()
+        check()
+        objects = db.execute("SELECT name,type FROM main.sqlite_master WHERE name COLLATE NOCASE='organization_claims_v1'").fetchall()
+        if objects and objects != [('organization_claims_v1', 'table')]:
+            raise ValueError('INVALID_ORGANIZATION_MEMORY_SCHEMA')
         db.execute('''CREATE TABLE IF NOT EXISTS main.organization_claims_v1 (
             opportunity_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL,
             observation_sha256 TEXT NOT NULL, captured_at TEXT NOT NULL,
             claims_json TEXT NOT NULL, claims_sha256 TEXT NOT NULL, receipt_sha256 TEXT NOT NULL,
             PRIMARY KEY(opportunity_key, manifest_sha256))''')
+        for schema in ('main', 'temp'):
+            if db.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE type='trigger' AND tbl_name COLLATE NOCASE='organization_claims_v1' LIMIT 1").fetchone():
+                raise ValueError('ORGANIZATION_MEMORY_TRIGGER_REJECTED')
         prior = _read(db, opportunity_key, manifest)
         claims = _decode_claims(payload, claims_digest)
         if prior is not None:
@@ -156,14 +183,22 @@ def retain_compiled_claims(raw, *, opportunity_key, archive, now, approved=None,
                 raise ValueError('ORGANIZATION_RECEIPT_CONFLICT_OR_EXPIRED')
             receipt = prior
         else:
-            count = db.execute('SELECT COUNT(*) FROM main.organization_claims_v1').fetchone()[0]
+            count = db.execute('SELECT COUNT(*) FROM (SELECT 1 FROM main.organization_claims_v1 LIMIT ?)',
+                               (MAX_RECEIPTS,)).fetchone()[0]
             if count >= MAX_RECEIPTS:
                 raise ValueError('ORGANIZATION_MEMORY_CAPACITY_REVIEW_REQUIRED')
             digest = _receipt_hash(opportunity_key, manifest, observation, stamp, payload, claims_digest)
-            db.execute('INSERT INTO main.organization_claims_v1 VALUES (?, ?, ?, ?, ?, ?, ?)',
-                (opportunity_key, manifest, observation, stamp, payload, claims_digest, digest))
+            check()
+            changes = db.total_changes
+            inserted = db.execute('''INSERT INTO main.organization_claims_v1
+                (opportunity_key, manifest_sha256, observation_sha256, captured_at,
+                 claims_json, claims_sha256, receipt_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                (opportunity_key, manifest, observation, stamp, payload, claims_digest, digest)).rowcount
             receipt = ClaimReceipt(opportunity_key, observation, manifest,
                                    datetime.fromisoformat(stamp), claims)
+            if inserted != 1 or db.total_changes - changes != 1 or _read(db, opportunity_key, manifest) != receipt:
+                raise ValueError('ORGANIZATION_RETENTION_VERIFICATION_FAILED')
+        check()
         db.execute('COMMIT')
         return receipt
     except BaseException:
