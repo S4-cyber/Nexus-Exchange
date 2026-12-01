@@ -230,7 +230,8 @@ def details_text(report, row=None):
 
 def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                       scout_scope=None, archive_path=None, compiled_archive_path=None,
-                      confirm_revoke=None, confirm_retention=None, confirm_sec=None):
+                      confirm_revoke=None, confirm_retention=None, confirm_sec=None,
+                      dispatch_sec=None, confirm_sec_provider=None, ask_sec_requester=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -524,12 +525,15 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             ttk.Button(content, text="Remove selected receipt",
                        command=remove_selected_claim).pack(before=listing, anchor="w", padx=12, pady=3)
 
-            def retention_blocked():
-                if not window.winfo_exists() or halt_check() is not False or busy_check() is not False:
-                    return True
+            def provider_current():
+                if not window.winfo_exists() or halt_check() is not False:
+                    return False
                 host = getattr(window, "host", None)
-                return host is not None and (not host.stack or host.stack[-1] is not window
-                    or host.tabs.select() != str(host.page))
+                return host is None or bool(host.stack and host.stack[-1] is window
+                    and host.tabs.select() == str(host.page))
+
+            def retention_blocked():
+                return not provider_current() or busy_check() is not False
 
             retention_controls = RetentionControls(content, window=window, status=status,
                 write_details=write_details, clear_workspace=clear, blocked=retention_blocked,
@@ -547,7 +551,10 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                 select_file=filedialog.askopenfilename if select_file is None else select_file,
                 review=lambda path, **kwargs: review_selected_sec_evidence(
                     path, compiled_archive_path=compiled_archive_path, **kwargs),
-                confirm=confirm_sec)
+                confirm=confirm_sec, provider_current=provider_current,
+                dispatch=(None if dispatch_sec is None else lambda **kwargs: dispatch_sec(
+                    compiled_archive_path=compiled_archive_path, **kwargs)),
+                confirm_provider=confirm_sec_provider, ask_requester=ask_sec_requester)
             sec_controls.frame.pack(before=listing, fill="x", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window

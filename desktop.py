@@ -1848,7 +1848,8 @@ def main(*, data_directory=None, gui_smoke=False):
     tools_host.button(lead_actions, "Compare leads", ranked_matrix).pack(side="left", padx=5)
     tools_host.button(lead_actions, "Atlas counterparties",
         lambda: open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
-            compiled_archive_path=(directory / "archive.sqlite3").absolute())).pack(side="left", padx=5)
+            compiled_archive_path=(directory / "archive.sqlite3").absolute(),
+            dispatch_sec=sec_dispatch.start)).pack(side="left", padx=5)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
@@ -2164,6 +2165,13 @@ def main(*, data_directory=None, gui_smoke=False):
         removal_confirmations = iter((False, True))
         retention_confirmations = iter((False, True, True))
         sec_confirmations = iter((False, True))
+        provider_confirmations = iter((False, True, True))
+        def confirm_provider(_title, message, **kwargs):
+            if (kwargs.get("default") != messagebox.NO or "fixture@example.test" not in message
+                    or "GET https://data.sec.gov/" not in message):
+                raise RuntimeError("SEC provider consent did not disclose exact transmission or default No")
+            return next(provider_confirmations)
+        requester_values = iter(("Synthetic fixture", "fixture@example.test") * 3)
         sec_path = directory / "atlas-sec-smoke.json"
         sec_raw = json.dumps(dict(cik="123", entityType="operating", name="SYNTHETIC COMPANY",
             phone="PRIVATE_NOT_PROJECTED", filings=dict(recent=dict(
@@ -2175,7 +2183,9 @@ def main(*, data_directory=None, gui_smoke=False):
             compiled_archive_path=compiled_archive,
             confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations),
             confirm_retention=lambda *_args, **_kwargs: next(retention_confirmations),
-            confirm_sec=lambda *_args, **_kwargs: next(sec_confirmations))
+            confirm_sec=lambda *_args, **_kwargs: next(sec_confirmations),
+            dispatch_sec=sec_dispatch.start, confirm_sec_provider=confirm_provider,
+            ask_sec_requester=lambda *_args, **_kwargs: next(requester_values))
         archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
         archive_button.invoke()
         atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
@@ -2306,6 +2316,44 @@ def main(*, data_directory=None, gui_smoke=False):
                 sleep(0.01)
             if busy() or [item.state for item in delivered] != ["DISCARDED", "COMPLETE"]:
                 raise RuntimeError("SEC root did not deliver one synthetic terminal result")
+            provider_button = control(atlas_window, ttk.Button, "Fetch SEC metadata")
+            recall_button.invoke()
+            select_sec_claim()
+            sec_entered.clear()
+            provider_button.invoke()  # Default-No fixture declines.
+            if busy() or sec_entered.is_set() or cik_entry.get():
+                raise RuntimeError("Declined native SEC consent launched or retained input")
+            recall_button.invoke()
+            select_sec_claim()
+            sec_release.clear()
+            provider_button.invoke()
+            if not busy() or not sec_entered.wait(3):
+                raise RuntimeError("Confirmed native SEC consent did not reserve worker")
+            atlas_window.host.tabs.select(atlas_window.origin)
+            root.update()
+            sec_release.set()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            atlas_window.host.show(atlas_window)
+            root.update()
+            if busy() or "HISTORICAL SEC PROVIDER METADATA" in atlas_details.get("1.0", "end"):
+                raise RuntimeError("Hidden Atlas pane published a cancelled SEC response")
+            recall_button.invoke()
+            select_sec_claim()
+            provider_button.invoke()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            result_text = atlas_details.get("1.0", "end")
+            if (busy() or "HISTORICAL SEC PROVIDER METADATA" not in result_text
+                    or sha256(sec_raw).hexdigest() not in result_text
+                    or receipt.observation_sha256 not in result_text
+                    or "fixture@example.test" in result_text or "Synthetic fixture" in result_text
+                    or cik_entry.get() or saved_receipt() != receipt):
+                raise RuntimeError("Native SEC result lost provenance or retained requester input")
         finally:
             sec_release.set()
             sec_dispatch.cancel()
