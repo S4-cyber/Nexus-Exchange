@@ -416,3 +416,7 @@ The existing provider backend uses the same preparation before calling its
 adapter; Governor and fresh receipt checks remain mandatory. Native dispatch
 is not wired: a responsive owner-thread consent/worker lifecycle and
 scope-safe result delivery must be verified before exposing the control.
+
+## Explicit provider worker boundary (review candidate)
+
+`SecProviderTask` submits exactly one explicitly approved prepared SEC read to an existing executor. The desktop owner thread alone polls or cancels; the worker sees only a thread-safe halt predicate and cancellation event, never widget callbacks. Owner polling checks exact result scope before returning a single terminal outcome. The desktop must reserve its shared busy slot until terminal drain, cancel on selection changes, hiding, closing and halt, and never treat a preview as permission. Provider freshness checks remain mandatory. This is cooperative cancellation, not an OS sandbox or reversal of a transmitted request. Requester fields must remain transient; no new automatic acquisition or outreach. The native dispatcher and confirmation form are not wired in this increment.
