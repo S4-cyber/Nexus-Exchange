@@ -91,3 +91,44 @@ class ProviderArchiveIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'RECEIPT_UNAVAILABLE_OR_CHANGED'):
             self.review(clock=lambda: later)
         self.request.assert_not_called()
+
+    def correlation_inputs(self):
+        helper = ocds.ArchivedOrganizationProjectionTests()
+        buyer = helper.declaration('b', 'buyer')
+        supplier = helper.declaration('123', 'supplier', scheme='NEXUS-SEC-CIK', capacity='1')
+        with OpportunityArchive.open_read_only(self.path) as archive:
+            qualification = helper.correlate(self.data, archive, self.receipt.opportunity_key,
+                                             buyer, [supplier])
+        return qualification, self.review()
+
+    def test_real_metadata_candidate_correlation_is_read_only(self):
+        from nexus_exchange.atlas_sec_correlation import correlate_sec_metadata
+        qualification, report = self.correlation_inputs()
+        before = self.path.read_bytes()
+        result = correlate_sec_metadata(compiled_archive_path=self.path,
+            selected_receipt=self.receipt, qualification=qualification, supplier_key=self.key,
+            report=report, declared_cik='123', approved=True, halt_check=lambda: False,
+            clock=lambda: ocds.NOW)
+        self.assertEqual(result.metadata, report)
+        self.assertEqual(result.supplier_key, self.key)
+        self.assertIn('SUPPLIER_CAPACITY_INSUFFICIENT', result.holds)
+        self.assertIn('INDEPENDENT_IDENTITY_REVIEW_REQUIRED', result.holds)
+        self.assertFalse(result.eligible_for_review)
+        self.assertFalse(result.external_authority)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.request.assert_called_once()
+
+    def test_real_revoked_receipt_prevents_candidate_correlation(self):
+        from nexus_exchange.atlas_sec_correlation import correlate_sec_metadata
+        qualification, report = self.correlation_inputs()
+        with OpportunityArchive(self.path) as archive:
+            self.assertEqual(revoke_compiled_claims(archive=archive,
+                opportunity_key=self.receipt.opportunity_key,
+                manifest_sha256=self.receipt.manifest_sha256, now=ocds.NOW,
+                approved=True, halted=False), 1)
+        with self.assertRaisesRegex(ValueError, 'RECEIPT_UNAVAILABLE_OR_CHANGED'):
+            correlate_sec_metadata(compiled_archive_path=self.path,
+                selected_receipt=self.receipt, qualification=qualification, supplier_key=self.key,
+                report=report, declared_cik='123', approved=True, halt_check=lambda: False,
+                clock=lambda: ocds.NOW)
+        self.request.assert_called_once()

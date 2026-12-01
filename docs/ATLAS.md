@@ -441,3 +441,26 @@ CIK claims cannot pass qualification. Other schemes remain exact and
 scheme-scoped; no cross-registry inference or verification is performed.
 This is a conservative exclusion on declared identifiers only, not a
 positive identity, capacity, demand, contact or authority determination.
+
+
+## Historical corporate metadata correlation (backend candidate)
+
+`atlas_sec_correlation.correlate_sec_metadata` joins one previously obtained
+SEC provider metadata report to one selected supplier row in the existing
+compiled-archive declaration correlation. The report may concern that exact
+supplier or the exact buyer. The trusted in-process caller must supply the
+historical qualification, original CIK spelling, selected receipt, explicit
+consent and current halt predicate. The opportunity, manifest and observation
+digests, complete role claims, chosen identity, provider endpoint, retrieval
+time and response digest must agree; missing or changed/expired receipts and
+duplicate candidates fail closed. Fresh read-only receipt recalls bracket
+the join. All original candidate and provider holds are retained; eligibility,
+identity verification, contact permission and authority stay false.
+
+This is an in-memory historical research annotation, not an authenticated
+provider record, fresh re-score, independently verified identity or binding
+to declaration-file bytes. No request, storage, new UI, automatic retry or
+commercial action occurs. Native selection and generation-bound display,
+fresh qualification at the next workflow boundary, and independent
+identity/economic evidence remain future work. Synthetic tests include
+mismatched scope, alias spellings, missing holds, denial and recall revocation.
