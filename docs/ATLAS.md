@@ -319,3 +319,23 @@ fresh archive scope and selected-file permissions must be validated at
 the trusted application boundary; no new native controls, persistence,
 network access or automated crosswalk yet. No source-specific hold is
 removed and all authority flags remain false.
+
+## Selected local SEC file and exact stored receipt (backend candidate)
+
+`atlas_sec_selected.review_selected_sec_evidence` takes a previously recalled
+`ClaimReceipt`, one selected organization digest, the original declared CIK
+spelling, a selected local JSON file and explicit trusted consent. Invalid
+scope, unknown/halted runtime or expired receipt fail closed. The current
+receipt is recalled from the existing read-only archive before the guarded
+file read, with the existing native 256 KiB JSON limit. The exact immutable
+receipt must match, including capture time and claims. After comparison a
+separate fresh read-only recall must still match; a revoked, superseded,
+expired or changed receipt, clock regression or late halt rejects the result.
+
+The result retains all conservative SEC-format comparison holds. This is a
+point-in-time historical comparison, not atomic protection against later
+archive changes or proof that the file came from SEC. It never creates an
+archive, persists raw bytes/path, issues network requests, or grants
+eligibility, identity verification or commercial authority. A native trusted
+selection and consent surface is the next candidate; independent evidence
+acquisition and authentication remain separate.
