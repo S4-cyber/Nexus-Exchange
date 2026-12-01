@@ -89,3 +89,17 @@ both main and TEMP ledger triggers and asserts that neither the ledger
 write method nor the trigger side effect executes. The guard remains intact;
 no runtime error suppression, automatic repair, automatic retry, or new
 commercial permissions. Hosted full regression must pass before acceptance.
+
+## Relational isolation of advisory ledger (2026-12-01)
+
+The shared write/snapshot schema guard now rejects main-schema foreign-key
+declarations into or out of the ledger, including self-references and
+case-variant targets. This applies even if enforcement is currently disabled:
+a later connection can enable it, and cascading operations can affect other
+tables without a user trigger. Unrelated relations and TEMP relations that
+cannot reference main tables are not blocked. Diagnostic reads retain their
+existing behavior; writes and offline snapshot acceptance reject such schemas.
+The guard does not decode DDL or change transaction ownership. No automatic
+repair, retry reset, recovery clearance or new authority. Four new and five
+existing focused SQLite guard tests passed locally; full hosted and independent
+verification remain required.
