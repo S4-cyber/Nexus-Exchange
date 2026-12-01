@@ -389,3 +389,16 @@ introduced. Tests patch the transport and archive recall; no real SEC
 request or new commercial action was performed. A separately reviewed,
 default-denied native consent surface and actual archive integration
 fixture remain required.
+
+## Final receipt publication freshness
+
+Both selected-file and explicit SEC provider review sample the aware UTC
+clock again after final archive recall. Expiry at the 30-day boundary
+during that recall, or clock regression, withholds the report. This
+does not change its original evidence timestamp or issue a second
+provider request, and does not authenticate the source. Two focused
+regression methods exercise both paths. Three additional synthetic
+integration methods exercise actual archive retention and read-only
+recall, revocation during a substituted provider request, supersession
+and expiry before lookup. Full archive integration awaits hosted
+verification; no live provider call or new native controls.

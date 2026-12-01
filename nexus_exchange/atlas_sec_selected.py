@@ -67,6 +67,12 @@ def _review_bound_receipt(*, compiled_archive_path, selected_receipt,
     if not start <= evidence_time <= finish:
         raise ValueError('ATLAS_SEC_CLOCK_REGRESSION')
     fresh(finish)
+    # A slow final recall must not publish expired or time-regressed evidence.
+    published = instant()
+    if published < finish:
+        raise ValueError('ATLAS_SEC_CLOCK_REGRESSION')
+    if not timedelta(0) <= published - receipt.captured_at < RETENTION:
+        raise ValueError('ATLAS_SEC_RECEIPT_UNAVAILABLE_OR_CHANGED')
     active()
     return result
 
