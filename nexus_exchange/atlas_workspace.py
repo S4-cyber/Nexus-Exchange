@@ -6,7 +6,7 @@ import re
 import sqlite3
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from .atlas_manifest import MAX_BYTES, _number, _pairs, review_manifest
@@ -15,6 +15,7 @@ from .ocds_parties import (inspect_organizations, inspect_archived_organization_
 from .opportunity_archive import OpportunityArchive
 from .organization_memory import list_claim_receipt_keys
 from .atlas_memory_recall import review_claim_receipt, claim_receipt_text
+from .atlas_memory_revoke import revoke_selected_receipt
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
 from .workspace_host import open_workspace
@@ -224,7 +225,8 @@ def details_text(report, row=None):
 
 
 def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
-                      scout_scope=None, archive_path=None, compiled_archive_path=None):
+                      scout_scope=None, archive_path=None, compiled_archive_path=None,
+                      confirm_revoke=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -402,7 +404,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             return
         selected = selected_receipt()
         if selected is not None:
-            status.configure(text="Selected exact receipt. Select Recall stored claims to review it.")
+            status.configure(text="Selected exact receipt. Recall or explicitly remove this stored receipt.")
             write_details(claim_receipt_keys_text((selected,)))
 
     def recall_selected_claim():
@@ -426,6 +428,48 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                                else "Stored receipt unavailable; no claims recalled."))
         write_details(claim_receipt_text(result))
 
+    def remove_selected_claim():
+        def blocked():
+            return halt_check() is not False or busy_check() is not False
+
+        if blocked():
+            clear()
+            status.configure(text="Halted or busy. No receipt removed.")
+            return
+        selected = selected_receipt()
+        write_details("")
+        if selected is None:
+            status.configure(text="List and select a stored receipt first.")
+            return
+        write_details(claim_receipt_keys_text((selected,)))
+        confirm = messagebox.askyesno if confirm_revoke is None else confirm_revoke
+        approved = confirm("Remove one stored receipt",
+            "Logically delete this exact local receipt? No observation or source will be deleted. "
+            "This is not secure erasure or backup deletion.\n\n"
+            "Opportunity key: " + selected[0] + "\nManifest SHA-256: " + selected[1],
+            parent=window.winfo_toplevel(), default=messagebox.NO)
+        if not window.winfo_exists():
+            return
+        if blocked() or selected_receipt() != selected:
+            clear()
+            status.configure(text="Receipt selection or runtime changed. No receipt removed.")
+            return
+        if approved is not True:
+            status.configure(text="Removal cancelled. No receipt removed.")
+            return
+        clear()
+        try:
+            deleted = revoke_selected_receipt(compiled_archive_path=compiled_archive_path,
+                opportunity_key=selected[0], manifest_sha256=selected[1],
+                approved=approved, halt_check=blocked)
+        except (OSError, ValueError, TypeError, sqlite3.Error):
+            status.configure(text="Receipt removal rejected or unavailable. List stored receipts to recheck.")
+            return
+        result_text = ("Removed one local receipt. Observations preserved."
+                       if deleted == 1 else "Receipt already absent. No receipt removed.")
+        status.configure(text=result_text + " List stored receipts to refresh.")
+        write_details(result_text + "\nLogical deletion only; not secure erasure or backup cleanup.")
+
     ttk.Button(actions, text="Review local manifest", command=load).pack(side="left")
     if scout_scope is None:
         ttk.Button(actions, text="Inspect compiled organizations (256 KiB)", command=load_organizations).pack(side="left", padx=5)
@@ -443,5 +487,7 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
             receipt_selector.bind("<<ComboboxSelected>>", show_receipt_selection)
             ttk.Button(memory_actions, text="Recall stored claims",
                        command=recall_selected_claim).pack(side="left")
+            ttk.Button(content, text="Remove selected receipt",
+                       command=remove_selected_claim).pack(before=listing, anchor="w", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window

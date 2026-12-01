@@ -2154,8 +2154,10 @@ def main(*, data_directory=None, gui_smoke=False):
                 compiled["releases"], compiled["source_url"], compiled["retrieved_at"],
                 now=stamp, halted=False)])
         atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
+        removal_confirmations = iter((False, True))
         atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
-            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive)
+            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive,
+            confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations))
         archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
         archive_button.invoke()
         atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
@@ -2183,6 +2185,21 @@ def main(*, data_directory=None, gui_smoke=False):
                 or "HISTORICAL STORED CLAIMS ONLY" not in recalled
                 or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in recalled):
             raise RuntimeError("Atlas native receipt recall lost scope or mandatory holds")
+        remove_button = control(atlas_window, ttk.Button, "Remove selected receipt")
+        remove_button.invoke()  # Declined confirmation; the stored receipt must survive.
+        control(atlas_window, ttk.Button, "Recall stored claims").invoke()
+        if "HISTORICAL STORED CLAIMS ONLY" not in atlas_details.get("1.0", "end"):
+            raise RuntimeError("Declined Atlas receipt removal changed the archive")
+        remove_button.invoke()  # Explicit confirmation of the same selected digest pair.
+        if ("Removed one local receipt" not in atlas_details.get("1.0", "end")
+                or picker.get() or picker.cget("values")):
+            raise RuntimeError("Atlas receipt removal failed or retained stale selection")
+        control(atlas_window, ttk.Button, "List stored organization receipts").invoke()
+        if picker.cget("values"):
+            raise RuntimeError("Removed Atlas receipt still appears in fresh inventory")
+        with OpportunityArchive.open_read_only(compiled_archive) as archive:
+            if not archive.history_for(receipt.opportunity_key, now=stamp, limit=1):
+                raise RuntimeError("Atlas receipt removal deleted its saved observation")
         declaration_path = directory / "atlas-declarations-smoke.json"
         correlation = dict(format=CORRELATION_FORMAT, opportunity_key=evidence.opportunity_key,
             compiled_manifest_sha256=sha256(atlas_path.read_bytes()).hexdigest(),

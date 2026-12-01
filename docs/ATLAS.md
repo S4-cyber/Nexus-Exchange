@@ -226,3 +226,19 @@ clear the selector. Recalled minimal role/scheme/fingerprint rows are labelled
 historical and unverified, with no identity, eligibility or authority grant.
 No source file read, automatic retention, write or transmission. Native
 retention and revocation still require a separately reviewed writable boundary.
+
+## Native exact receipt removal (review candidate)
+
+After listing stored receipts, select one digest pair and choose **Remove selected
+receipt**. The default-No confirmation displays both complete digests; declining
+does not write. The application rechecks current selection and halt/busy state
+after the dialog, then opens only the existing application-owned archive and
+rechecks local Governor consent before mutation and commit. The exact deletion
+does not need the original manifest or a decodable claim payload. It preserves
+other receipts and opportunity observations; a missing receipt is a no-op. The
+selector and old claim text are cleared before a confirmed write; list again for
+a fresh inventory. A precommit denial rolls back the local deletion. No source
+request, external action, automatic retention or privacy-only exception during
+halt. This is logical deletion, not secure erasure, backup removal, a retention
+law determination or a guarantee against an already-open read snapshot. Later
+reimport requires separate explicit consent; native retention remains outstanding.
