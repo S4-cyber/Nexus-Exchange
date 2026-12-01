@@ -103,3 +103,16 @@ The guard does not decode DDL or change transaction ownership. No automatic
 repair, retry reset, recovery clearance or new authority. Four new and five
 existing focused SQLite guard tests passed locally; full hosted and independent
 verification remain required.
+
+## Conflict-policy isolation (2026-12-01)
+
+Explicit INSERT OR ABORT and UPDATE OR ABORT override schema-level conflict
+policies. An unexpected unique constraint configured with REPLACE must not
+silently delete another plan while successfully writing the selected plan.
+A constraint violation now propagates to the existing owner transaction for
+rollback. The existing bounded record readback, trigger and foreign-key
+refusal remain unchanged. No automatic repair, schema migration, retry
+reset, recovery clearance or authority is added. The synthetic fixtures do
+not establish support for modified schemas. Local SQL tests reproduced the
+replacement defect and passed after the change; three actual store-level
+regressions await hosted verification.

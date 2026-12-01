@@ -203,10 +203,13 @@ class AdvisoryAttemptStore:
         payload, digest = _json(record), _digest(record)
         _decode(plan, payload, digest)
         require_ledger_table(self.db, reject_triggers=True)
+        # Override schema-level REPLACE/IGNORE/ROLLBACK policies. A conflict
+        # must fail the statement so our owner transaction rolls back without
+        # deleting another plan or silently changing its retry budget.
         if new:
-            cursor = self.db.execute("INSERT INTO main.advisory_attempts_v1 VALUES (?,?,?)", (plan, payload, digest))
+            cursor = self.db.execute("INSERT OR ABORT INTO main.advisory_attempts_v1 VALUES (?,?,?)", (plan, payload, digest))
         else:
-            cursor = self.db.execute("UPDATE main.advisory_attempts_v1 SET payload=?,digest=? WHERE plan_id COLLATE BINARY=?", (payload, digest, plan))
+            cursor = self.db.execute("UPDATE OR ABORT main.advisory_attempts_v1 SET payload=?,digest=? WHERE plan_id COLLATE BINARY=?", (payload, digest, plan))
         if cursor.rowcount != 1 or self._read(plan) != record:
             raise ValueError("advisory ledger write not persisted exactly")
 
