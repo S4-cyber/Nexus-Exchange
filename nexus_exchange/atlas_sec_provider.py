@@ -4,9 +4,46 @@ from datetime import datetime, timedelta, timezone
 import re
 
 from .atlas_sec_evidence import SCHEME
-from .atlas_sec_selected import _review_bound_receipt
-from .sec_company import fetch_company, normalize_cik, source_url
-from .organization_memory import RETENTION
+from .atlas_sec_selected import _review_bound_receipt, _validate_claim_scope
+from .sec_company import fetch_company, normalize_cik, source_url, _declared_agent
+from .organization_memory import RETENTION, ClaimReceipt
+
+
+@dataclass(frozen=True, slots=True)
+class SecConsentPreview:
+    """Transient dialog data only; never persist or treat as approval."""
+    receipt: ClaimReceipt = field(repr=False)
+    organization_key: str
+    role: str
+    declared_cik: str
+    endpoint: str
+    requester_organization: str = field(repr=False)
+    requester_email: str = field(repr=False)
+
+    def confirmation_text(self):
+        """Sensitive owner-only dialog text; never write to reports or logs."""
+        return '\n'.join((
+            'Authorize exactly one read-only SEC metadata request?',
+            'The request transmits the selected CIK and your business/contact header to SEC.',
+            'Opportunity key: ' + self.receipt.opportunity_key,
+            'Manifest SHA-256: ' + self.receipt.manifest_sha256,
+            'Saved observation SHA-256: ' + self.receipt.observation_sha256,
+            'Organization key: ' + self.organization_key,
+            'Claimed role: ' + self.role,
+            'Original CIK: ' + self.declared_cik,
+            'GET ' + self.endpoint,
+            'User-Agent: ' + _declared_agent(self.requester_organization, self.requester_email),
+            'This preview does not authorize a request or any commercial action.',
+            'Fresh receipt and runtime checks are still required. No automatic retries.'))
+
+
+def prepare_sec_provider_consent(*, selected_receipt, organization_key, declared_cik,
+                                 requester_organization, requester_email):
+    """Prepare exact scope for explicit owner consent without network or archive I/O."""
+    role = _validate_claim_scope(selected_receipt, organization_key, declared_cik)
+    _declared_agent(requester_organization, requester_email)
+    return SecConsentPreview(selected_receipt, organization_key, role, declared_cik,
+                             source_url(declared_cik), requester_organization, requester_email)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +136,10 @@ def review_fetched_sec_evidence(*, compiled_archive_path, selected_receipt,
             return current
 
         active()
-        report = fetch_company(declared_cik, requester_organization, requester_email,
+        preview = prepare_sec_provider_consent(selected_receipt=receipt,
+            organization_key=organization_key, declared_cik=declared_cik,
+            requester_organization=requester_organization, requester_email=requester_email)
+        report = fetch_company(preview.declared_cik, preview.requester_organization, preview.requester_email,
             approved=approved, halt_check=halt_check, clock=provider_clock)
         active()
         result = _project(report, receipt=receipt, organization_key=organization_key,

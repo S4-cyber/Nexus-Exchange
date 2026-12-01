@@ -402,3 +402,17 @@ integration methods exercise actual archive retention and read-only
 recall, revocation during a substituted provider request, supersession
 and expiry before lookup. Full archive integration awaits hosted
 verification; no live provider call or new native controls.
+
+## Exact SEC consent preview (backend candidate)
+
+The transient `prepare_sec_provider_consent` function validates the same exact
+receipt/organization scope used by both evidence review paths and the existing
+SEC adapter's requester header rules. It supplies the original CIK, fixed GET
+endpoint, claimed role, receipt digests and exact User-Agent for a future
+owner-only confirmation dialog. Previewing requires no archive access or
+network; it grants no approval, does not establish receipt freshness, and
+must never be serialized or logged (the dialog contains requester details).
+The existing provider backend uses the same preparation before calling its
+adapter; Governor and fresh receipt checks remain mandatory. Native dispatch
+is not wired: a responsive owner-thread consent/worker lifecycle and
+scope-safe result delivery must be verified before exposing the control.
