@@ -491,3 +491,8 @@ and consumed after attachment or cancellation. The display preserves all
 candidate and provider holds. It is not a Council score or independently
 verified commercial identity. Council integration and independent acceptance
 remain pending.
+
+
+### Candidate attachment boundary (review candidate)
+
+A confirmed two-file review returns an immutable CandidateAttachment containing the exact declaration digest, compiled release key and correlated historical SEC metadata, including all original holds. The attachment verifies the returned buyer/supplier pins, metadata, and exact hold union before native display. It identifies the compiled-opportunity-archive namespace explicitly. A compiled archive observation digest must not be treated as a Scout lead-store observation digest or a saved Council scenario context. No current assessment, persistent grant, authority, contact permission or new provider call follows. Council integration requires an independently validated cross-store scope mapping and fresh review.

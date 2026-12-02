@@ -24,7 +24,8 @@ QUALIFICATION = OrganizationQualification(EVIDENCE, BUYER, True,
 REPORT = SecProviderReview(RECEIPT.opportunity_key, RECEIPT.manifest_sha256,
     RECEIPT.observation_sha256, SUPPLIER, 'supplier', 'https://data.sec.gov/submissions/CIK0000000124.json',
     '5'*64, NOW, ('SOURCE_ASSERTIONS_ONLY',))
-RESULT = CorrelatedSecMetadata(BUYER, SUPPLIER, REPORT, ('SUPPLIER_CAPACITY_INSUFFICIENT',))
+RESULT = CorrelatedSecMetadata(BUYER, SUPPLIER, REPORT,
+    tuple(sorted(QUALIFICATION.suppliers[0].holds + REPORT.holds + ('HISTORICAL_CORPORATE_METADATA_ONLY',))))
 
 
 def preview(report=REPORT):
@@ -54,7 +55,11 @@ class CandidateTests(unittest.TestCase):
                 preview(report)
 
     def test_fresh_declaration_bound_to_same_selected_candidate(self):
-        self.assertEqual(self.confirm(), RESULT)
+        attachment = self.confirm()
+        self.assertEqual(attachment.correlation, RESULT)
+        self.assertEqual(attachment.declaration_sha256, DIGEST)
+        self.assertEqual(attachment.release_key, EVIDENCE.release_key)
+        self.assertFalse(attachment.external_authority)
         self.assertEqual(self.reader.call_count, 1)
         self.assertEqual(self.join.call_args.kwargs['qualification'], QUALIFICATION)
         self.assertEqual(self.join.call_args.kwargs['selected_receipt'], RECEIPT)
@@ -121,6 +126,8 @@ class CandidateControlsTests(unittest.TestCase):
         self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
         self.join.assert_called_once()
         self.assertIn(DIGEST, self.text.call_args.args[0])
+        self.assertIn('compiled-opportunity-archive', self.text.call_args.args[0])
+        self.assertIn(EVIDENCE.release_key, self.text.call_args.args[0])
         self.assertIn('ALL COMMERCIAL ACTIONS HELD', self.text.call_args.args[0])
         self.assertIsNone(self.controls.context)
         self.assertIsNone(self.controls.paths)

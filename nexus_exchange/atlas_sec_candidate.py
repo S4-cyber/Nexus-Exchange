@@ -6,6 +6,7 @@ import sqlite3
 from tkinter import messagebox, ttk
 
 from .atlas_sec_correlation import correlate_sec_metadata
+from .atlas_candidate_attachment import bind_candidate_attachment
 from .atlas_sec_provider import SecProviderReview
 from .ocds_parties import OrganizationQualification, OrganizationReview, CorrelatedSupplier
 from .organization_memory import ClaimReceipt
@@ -96,16 +97,25 @@ def confirm_candidate_preview(preview, supplier_key, *, read_qualification,
                                       qualification, digest)
     if fresh != preview:
         raise ValueError('ATLAS_CANDIDATE_DECLARATION_CHANGED')
-    return correlate_sec_metadata(compiled_archive_path=compiled_archive_path,
+    correlation = correlate_sec_metadata(compiled_archive_path=compiled_archive_path,
         selected_receipt=preview.receipt, qualification=qualification, supplier_key=supplier_key,
         report=preview.report, declared_cik=preview.declared_cik, approved=True,
         halt_check=halt_check, clock=instant)
+    active()
+    attachment = bind_candidate_attachment(qualification=qualification,
+        declaration_sha256=digest, supplier_key=supplier_key, report=preview.report,
+        correlation=correlation)
+    active()
+    return attachment
 
 
-def candidate_text(result, digest):
+def candidate_text(attachment):
+    result = attachment.correlation
     return '\n'.join((
         'HISTORICAL CORPORATE CANDIDATE — ALL COMMERCIAL ACTIONS HELD',
-        'Declaration SHA-256: ' + digest,
+        'Evidence namespace: ' + attachment.scope_kind,
+        'Declaration SHA-256: ' + attachment.declaration_sha256,
+        'Release key: ' + attachment.release_key,
         'Opportunity key: ' + result.metadata.opportunity_key,
         'Manifest SHA-256: ' + result.metadata.manifest_sha256,
         'Saved observation SHA-256: ' + result.metadata.observation_sha256,
@@ -229,7 +239,7 @@ class SecCandidateControls:
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
             self._finish(token, 'Historical metadata attached locally. All commercial actions held.',
-                         candidate_text(result, preview.declaration_sha256))
+                         candidate_text(result))
         except _ERRORS:
             self._finish(token, 'Corporate candidate attachment cancelled, rejected or scope changed. Recall again.')
         finally:

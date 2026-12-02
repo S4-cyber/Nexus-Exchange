@@ -132,3 +132,55 @@ class ProviderArchiveIntegrationTests(unittest.TestCase):
                 report=report, declared_cik='123', approved=True, halt_check=lambda: False,
                 clock=lambda: ocds.NOW)
         self.request.assert_called_once()
+
+
+    def attachment_inputs(self):
+        from nexus_exchange.atlas_workspace import CORRELATION_FORMAT, review_selected_correlation
+        from nexus_exchange.atlas_sec_candidate import prepare_candidate_preview
+        helper = ocds.ArchivedOrganizationProjectionTests()
+        compiled = self.path.with_name('compiled.json')
+        declarations = self.path.with_name('declarations.json')
+        compiled.write_bytes(json.dumps(self.data).encode())
+        declaration = dict(format=CORRELATION_FORMAT, opportunity_key=self.receipt.opportunity_key,
+            compiled_manifest_sha256=self.receipt.manifest_sha256,
+            archive_observation_sha256=self.receipt.observation_sha256,
+            buyer=helper.declaration('b', 'buyer'),
+            suppliers=[helper.declaration('123', 'supplier', scheme='NEXUS-SEC-CIK', capacity='1')],
+            classifications=[dict(scheme='CPV', code='30200000')], region='US')
+        declarations.write_bytes(json.dumps(declaration).encode())
+
+        def reader(**kw):
+            return review_selected_correlation(compiled, declarations,
+                compiled_archive_path=self.path, **kw)
+
+        qualification, digest = reader(clock=lambda: ocds.NOW, halt_check=lambda: False)
+        report = self.review()
+        preview = prepare_candidate_preview(self.receipt, report, '123', qualification, digest)
+        return preview, reader, declarations
+
+    def test_real_two_file_attachment_preserves_exact_scope_and_holds(self):
+        from nexus_exchange.atlas_sec_candidate import confirm_candidate_preview
+        preview, reader, declarations = self.attachment_inputs()
+        before = self.path.read_bytes()
+        attachment = confirm_candidate_preview(preview, self.key, read_qualification=reader,
+            compiled_archive_path=self.path, approved=True, halt_check=lambda: False,
+            clock=lambda: ocds.NOW)
+        self.assertEqual(attachment.declaration_sha256, sha256(declarations.read_bytes()).hexdigest())
+        self.assertEqual(attachment.release_key, preview.qualification.evidence.release_key)
+        self.assertEqual(attachment.scope_kind, 'compiled-opportunity-archive')
+        self.assertEqual(attachment.correlation.metadata, preview.report)
+        self.assertIn('SUPPLIER_CAPACITY_INSUFFICIENT', attachment.correlation.holds)
+        self.assertIn('INDEPENDENT_IDENTITY_REVIEW_REQUIRED', attachment.correlation.holds)
+        self.assertFalse(attachment.external_authority)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.request.assert_called_once()
+
+    def test_real_declaration_byte_drift_rejected_after_preview(self):
+        from nexus_exchange.atlas_sec_candidate import confirm_candidate_preview
+        preview, reader, declarations = self.attachment_inputs()
+        declarations.write_bytes(declarations.read_bytes() + b' ')
+        with self.assertRaisesRegex(ValueError, 'ATLAS_CANDIDATE_DECLARATION_CHANGED'):
+            confirm_candidate_preview(preview, self.key, read_qualification=reader,
+                compiled_archive_path=self.path, approved=True, halt_check=lambda: False,
+                clock=lambda: ocds.NOW)
+        self.request.assert_called_once()
