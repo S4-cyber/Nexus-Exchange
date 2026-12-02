@@ -3,6 +3,7 @@ import json
 import tempfile
 import sqlite3
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock,patch
@@ -54,8 +55,11 @@ class LeadStoreTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 LeadStore.open_read_only(path)
         self.assertFalse(self.path.exists())
-        with sqlite3.connect(self.path) as db:
+        # A sqlite3 connection context commits/rolls back but does not close.
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("CREATE TABLE sentinel(value INTEGER)")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
         before = self.path.read_bytes()
         with LeadStore.open_read_only(self.path) as store:
             with self.assertRaises(sqlite3.OperationalError):
