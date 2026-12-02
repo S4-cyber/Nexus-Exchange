@@ -208,9 +208,15 @@ def _view(record):
 
 class DraftStore:
     """Trusted local storage; one immutable content identity and optional local acknowledgment."""
-    def __init__(self, path, *, existing_only=False):
-        if type(existing_only) is not bool:
+    def __init__(self, path, *, existing_only=False, read_only=False):
+        if (type(existing_only) is not bool or type(read_only) is not bool
+                or (read_only and not existing_only)):
             raise ValueError('invalid draft storage mode')
+        self._read_only = read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db = open_history(path, table='operator_drafts_v1')
+            return
         if existing_only:
             path = Path(path)
             if path.is_symlink() or not path.is_file():
@@ -239,6 +245,8 @@ class DraftStore:
 
     @contextmanager
     def _transaction(self):
+        if self._read_only:
+            raise PermissionError('read-only Operator history cannot be modified')
         self.db.execute('BEGIN IMMEDIATE')
         try:
             yield

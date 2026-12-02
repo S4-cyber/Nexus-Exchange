@@ -172,9 +172,15 @@ def _view(data):
 
 class RecipientStore:
     """Trusted local immutable role-contact records; no authenticated party or approval."""
-    def __init__(self,path,*,existing_only=False):
-        if type(existing_only) is not bool:
+    def __init__(self,path,*,existing_only=False,read_only=False):
+        if (type(existing_only) is not bool or type(read_only) is not bool
+                or (read_only and not existing_only)):
             raise ValueError("invalid recipient storage mode")
+        self._read_only = read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db = open_history(path, table='operator_recipients_v1')
+            return
         path=Path(path)
         if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
             raise ValueError("invalid recipient database path")
@@ -205,6 +211,8 @@ class RecipientStore:
 
     @contextmanager
     def _transaction(self):
+        if self._read_only:
+            raise PermissionError('read-only Operator history cannot be modified')
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield

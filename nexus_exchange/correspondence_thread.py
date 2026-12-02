@@ -127,9 +127,15 @@ class ThreadStore:
     paths, addresses or external authority are stored here.
     """
 
-    def __init__(self, path, *, existing_only=False):
-        if type(existing_only) is not bool:
+    def __init__(self, path, *, existing_only=False, read_only=False):
+        if (type(existing_only) is not bool or type(read_only) is not bool
+                or (read_only and not existing_only)):
             raise ValueError("invalid thread storage mode")
+        self._read_only = read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db = open_history(path, table='operator_threads_v1')
+            return
         path = Path(path)
         exists = os.path.lexists(path)
         if exists and (path.is_symlink() or not path.is_file()):
@@ -162,6 +168,8 @@ class ThreadStore:
 
     @contextmanager
     def _transaction(self):
+        if self._read_only:
+            raise PermissionError('read-only Operator history cannot be modified')
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield
@@ -200,11 +208,14 @@ class ThreadStore:
     def _read(self, draft, recipient):
         scope = self._scope(draft, recipient)
         # Bound every projected column by bytes before materializing in Python.
-        row = self.db.execute("SELECT "+_THREAD_READ_COLUMNS+"""
-            FROM operator_threads_v1 WHERE draft_id=? AND recipient_id=?""",
-            (MAX_THREAD_PAYLOAD, *scope)).fetchone()
-        if row is None:
+        rows = self.db.execute("SELECT "+_THREAD_READ_COLUMNS+"""
+            FROM main.operator_threads_v1 WHERE draft_id=? AND recipient_id=? LIMIT 2""",
+            (MAX_THREAD_PAYLOAD, *scope)).fetchall()
+        if len(rows) > 1:
+            raise ValueError("duplicate correspondence thread identity")
+        if not rows:
             return None
+        row = rows[0]
         payload = row[4]
         if (any(type(value) is not str for value in row) or not payload.isascii()
                 or _digest(payload) != row[5]):

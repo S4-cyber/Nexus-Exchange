@@ -6,3 +6,7 @@ Select a scoped saved RFQ and reenter the matching supplier declaration in Opera
 Four controller regression methods and an expanded owned synthetic source/frozen GUI smoke flow included. Full private checkout blocked by DNS; atomic implementation/tests/docs submitted together for hosted verification. No new dependencies. Candidate only; E25/E34/E38/E40 remain pending exact-head verification and formal acceptance; main 0/42. No live operations.
 
 Read-only reuse review: Operative journal blob 59ee08e7734347897b29af33603dffba783ec9ad (bounded history); agency-agents MIT pinned 8ae6164602c95ca78828b148b9052460ee426885 handoff template (scope/evidence discipline), no copied code or dependencies. No upstream installation or benchmark claim.
+
+
+## Read-only historical inspection (candidate, 2026-12-02)
+Existing draft, recipient and correspondence thread history reads now select the explicit read-only store mode. The SQLite URI cannot write the main database even if query-only is later cleared. No creation or repair of missing storage; the store transaction guard denies mutation/replay in read-only mode. Thread reads use the main schema and reject duplicate exact identities. Explicit save, acknowledge, open and append actions retain their original separate writable paths and permissions. This is not OS-level isolation, atomic cross-store consistency, current mailbox authentication or authority to send. WAL sidecar behavior remains SQLite-managed. Five isolated connection tests passed; four actual-store tests and hosted verification pending.

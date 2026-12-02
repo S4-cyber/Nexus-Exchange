@@ -57,7 +57,9 @@ class OperatorScenario:
         return ScenarioCouncil(self.directory, halt_check=self.halt_check,
                                clock=lambda:now).inspect(plan_id)
 
-    def _storage(self, *, existing=False):
+    def _storage(self, *, existing=False, read_only=False):
+        if read_only:
+            return DraftStore(self.path, existing_only=True, read_only=True)
         if os.path.lexists(self.path):
             if self.path.is_symlink() or not self.path.is_file():
                 raise ValueError('invalid local Operator database path')
@@ -135,7 +137,7 @@ class OperatorScenario:
         self._allowed()
         _hash(plan_id)
         _hash(draft_id)
-        with self._storage(existing=True) as store:
+        with self._storage(existing=True, read_only=True) as store:
             result = store.get(draft_id, halted=False)
         self._allowed()
         if result is None or result['draft']['request']['plan_id'] != plan_id:
@@ -152,7 +154,7 @@ class OperatorScenario:
             result = dict(plan_id=plan_id,rows=[],truncated=False,historical_only=True,
                           **dict.fromkeys(_FLAGS,False))
         else:
-            with self._storage(existing=True) as store:
+            with self._storage(existing=True, read_only=True) as store:
                 result = store.list_plan(plan_id,limit=limit,halted=False)
             result['rows'] = [self._history_view(row) for row in result['rows']]
         self._allowed()
@@ -229,7 +231,7 @@ class OperatorScenario:
             result=dict(scope=scope,rows=[],truncated=False,historical_only=True,
                 **dict.fromkeys(_FLAGS_EXTRA,False))
         else:
-            with RecipientStore(path,existing_only=True) as store:
+            with RecipientStore(path,existing_only=True,read_only=True) as store:
                 result=store.list_draft(draft,limit=limit,halted=False)
         self._allowed()
         return result
@@ -239,7 +241,7 @@ class OperatorScenario:
         self._allowed()
         from .operator_recipients import RecipientStore
         draft=self.history(plan_id,draft_id)["draft"]
-        with RecipientStore(self.directory/"operator-recipients.sqlite3",existing_only=True) as store:
+        with RecipientStore(self.directory/"operator-recipients.sqlite3",existing_only=True,read_only=True) as store:
             record=store.get(draft,recipient_id,halted=False)
         if record is None:
             raise ValueError("saved recipient outside selected draft")
@@ -251,8 +253,9 @@ class OperatorScenario:
         draft,recipient=self._thread_scope(plan_id,draft_id,recipient_id)
         path=self.directory/"operator-threads.sqlite3"
         if not os.path.lexists(path):
+            self._allowed()
             return None
-        with ThreadStore(path,existing_only=True) as store:
+        with ThreadStore(path,existing_only=True,read_only=True) as store:
             result=store.get(draft,recipient,halted=False)
         self._allowed()
         return result
