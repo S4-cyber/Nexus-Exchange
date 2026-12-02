@@ -510,3 +510,8 @@ grant, or a cross-store mapping. A future Council consumer must revalidate both
 stores independently. The compiled archive hashes publisher/release identity;
 Scout hashes its own provider/notice identity and uses a different observation
 schema. Do not map by equal-looking digests, titles or organization names.
+
+
+## Contracts Finder historical cross-store link (backend candidate)
+
+The owner-only `link_cf_compiled_scope` helper matches a selected `uk_contracts` Scout record to a separately archived compiled manifest with publisher `contractsfinder.service.gov.uk`. It pins both distinct keys and observation digests plus the raw manifest digest and re-reads the stores. Matching release identity, OCID, canonical source link, title, publication and deadline is required; a newer or conflicting observation rejects the link. It preserves all Scout holds and adds explicit no-authentication/no-scoring holds. This is local historical context, not proof that the compiled data came from the provider or is current, and cannot verify counterparties or grant authority. No UI, Council wiring, persistence, network or automated retries. Other sources remain unsupported.
