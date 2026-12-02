@@ -142,3 +142,42 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
                 self.review(guard)
             self.assertEqual(self.bytes(), before)
             self.assertFalse(guard._council_active)
+
+    def test_scoped_plan_discovery_preserves_stores(self):
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            with patch('nexus_exchange.sec_company._request',
+                       side_effect=AssertionError('no provider request permitted')) as request:
+                result = guard.council_corporate_plans(preview=self.preview,
+                    compiled_path=self.compiled, confirmed=True)
+                request.assert_not_called()
+            self.assertEqual(result, (self.plan_id,))
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
+            self.assertFalse((self.directory / 'council.sqlite3').exists())
+
+    def test_scoped_plan_discovery_denies_missing_consent_and_changed_manifest(self):
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            with self.assertRaises(PermissionError):
+                guard.council_corporate_plans(preview=self.preview, compiled_path=self.compiled)
+            self.compiled.write_bytes(self.compiled.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'corporate manifest changed'):
+                guard.council_corporate_plans(preview=self.preview,
+                    compiled_path=self.compiled, confirmed=True)
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
+
+    def test_scoped_plan_discovery_excludes_previous_profile_revision(self):
+        with ProfileStore(self.profile_path) as profiles:
+            profiles.save(profile(sources=['uk_contracts'], cpv=['31']), halted=False)
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            result = guard.council_corporate_plans(preview=self.preview,
+                compiled_path=self.compiled, confirmed=True)
+            self.assertEqual(result, ())
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)

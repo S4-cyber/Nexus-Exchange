@@ -507,6 +507,100 @@ class RuntimeGuard:
         finally:
             self._council_active=False
 
+
+    def council_corporate_plans(self, *, preview, compiled_path, confirmed=None):
+        """List bounded saved plan IDs for the exact current local corporate scope.
+
+        Discovery is historical only. No plan is selected or approved here;
+        the existing corporate context review must independently revalidate.
+        """
+        self._require_idle()
+        if confirmed is not True or self._faulted or self.is_set():
+            raise PermissionError("explicit offline plan discovery consent required")
+        from hashlib import sha256
+        from .atlas_sec_candidate import CandidatePreview, prepare_candidate_preview
+        from .cf_compiled_scope import PUBLISHER, SOURCE, link_cf_compiled_scope
+        from .cf_search import notice_url
+        from .checklist_store import context_for
+        from .deliverable_files import read_selected_csv
+        from .digital_deliverable import JSON_SOURCE
+        from .lead_store import LeadStore, _now
+        from .local_import import _parse_manifest
+        from .ocds_snapshots import select_snapshots
+        from .opportunity_archive import OpportunityArchive
+        from .owner_profile import ProfileStore
+        from .scenario_store import ScenarioStore
+        from .scout import _opportunity_key
+
+        if type(preview) is not CandidatePreview or preview != prepare_candidate_preview(
+                preview.receipt, preview.report, preview.declared_cik,
+                preview.qualification, preview.declaration_sha256):
+            raise ValueError("ATLAS_CANDIDATE_PREVIEW_INVALID")
+        self._council_active = True
+        try:
+            def permit():
+                self._require_owner()
+                if self._faulted or self.is_set():
+                    raise PermissionError("corporate plan discovery halted or faulted")
+
+            def halted():
+                permit()
+                return False
+
+            def recall():
+                permit()
+                now = _now(self._clock())
+                raw = read_selected_csv(compiled_path, halted=False,
+                                        halt_check=halted, source_format=JSON_SOURCE)
+                receipt = preview.receipt
+                if sha256(raw).hexdigest() != receipt.manifest_sha256:
+                    raise ValueError("corporate manifest changed")
+                publisher, url, _, releases = _parse_manifest(raw, now)
+                if publisher != PUBLISHER or url != preview.qualification.evidence.source_url:
+                    raise ValueError("unsupported corporate plan source")
+                matches = [r for r in select_snapshots(publisher, releases)
+                           if notice_url(r["id"]) == url]
+                if len(matches) != 1:
+                    raise ValueError("ambiguous corporate plan release")
+                key = _opportunity_key(SOURCE, matches[0]["id"])
+                with ProfileStore.open_read_only(self._directory / "owner-profile.sqlite3") as profiles:
+                    owner = profiles.load(halted=False)
+                if owner is None:
+                    raise ValueError("current declared owner profile required")
+                permit()
+                path = self._directory / "scout-leads.sqlite3"
+                with LeadStore.open_read_only(path) as leads:
+                    with OpportunityArchive.open_read_only(self._directory / "archive.sqlite3") as archive:
+                        rows = leads.browse(now=now, source=SOURCE, lead_key=key,
+                                            profile=owner, limit=1, halted=False)["leads"]
+                        if len(rows) != 1:
+                            raise ValueError("corporate plan observation unavailable")
+                        context = context_for(rows[0])
+                        link_cf_compiled_scope(raw=raw, manifest_sha256=receipt.manifest_sha256,
+                            scout_key=key, scout_sha256=context["observation_sha256"],
+                            compiled_key=receipt.opportunity_key,
+                            compiled_sha256=receipt.observation_sha256,
+                            lead_store=leads, archive=archive, now=now,
+                            confirmed=True, halt_check=halted)
+                permit()
+                with ScenarioStore.open_read_only(path) as scenarios:
+                    # Bind listing to the same current observation and profile.
+                    scenarios._current(context, owner, now, False)
+                    rows = scenarios.list(context, limit=100, halted=False)
+                    if any(_timestamp(row["created_at"]) > now for row in rows):
+                        raise ValueError("corporate plan discovery predates saved plan")
+                    ids = tuple(row["plan_id"] for row in rows)
+                permit()
+                return context, ids
+
+            first = recall()
+            if recall() != first:
+                raise ValueError("corporate plan scope changed during discovery")
+            permit()
+            return first[1]
+        finally:
+            self._council_active = False
+
     def council_corporate_context(self, plan_id, *, preview, supplier_key,
                                   compiled_path, declaration_path, confirmed=None):
         """Owner-thread local evidence handoff; no acquisition or Council attempt.

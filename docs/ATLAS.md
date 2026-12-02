@@ -534,3 +534,6 @@ The trusted runtime now rejects noncanonical candidate selections before opening
 
 ### Native saved Council plan review (candidate)
 Standalone Atlas now offers an inline exact saved Council plan ID and local-only review button after candidate file selection. Paste the saved 64-character ID from the scenario workspace; no automatic search or authority. The default-No confirmation pins plan, supplier, declaration and response. Selection/generation changes cancel before runtime dispatch or display. The existing owner runtime rechecks idle/halt and both stores; result is transient in the existing details pane, with no export or scoring change. Native regression and independent QA await hosted execution.
+
+### Scoped saved-plan discovery backend (candidate)
+The owner runtime can enumerate at most 100 saved plan IDs from the exact current Contracts Finder observation and declared profile revision, using existing read-only stores and the selected manifest digest. Two bounded recalls must agree. A discovered ID is not an eligibility decision, consent token or permission; the existing exact review must still rerun. Native selection is not wired in this increment. No network calls or new storage.
