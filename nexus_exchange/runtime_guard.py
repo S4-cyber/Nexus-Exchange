@@ -734,6 +734,83 @@ class RuntimeGuard:
         permit()
         return result
 
+    def council_corporate_correspondence(self, plan_id, *, preview, supplier_key,
+                                         compiled_path, declaration_path, draft_id,
+                                         recipient_id, confirmed=None):
+        """Read-only exact local linkage, never a sent or authenticated message."""
+        from hashlib import sha256
+        from .atlas import normalize_party
+        from .atlas_workspace import parse_correlation_declarations
+        from .corporate_correspondence_link import link_history
+        from .corporate_inquiry import prepare_corporate_inquiry
+        from .deliverable_files import read_selected_csv
+        from .digital_deliverable import JSON_SOURCE
+        from .governor import Action, decide
+        from .operator_drafts import _hash
+        from .operator_scenarios import OperatorScenario, supplier_digest
+
+        def active():
+            self._require_owner()
+            if (confirmed is not True or self._faulted
+                    or not decide(Action.DRAFT, halted=self.is_set()).allowed):
+                raise PermissionError("explicit offline correspondence review required")
+
+        def permit():
+            self._require_idle()
+            active()
+
+        def halted():
+            active()
+            return False
+
+        def recall():
+            permit()
+            self._operator_active = True
+            try:
+                adapter = OperatorScenario(self._directory, halt_check=halted,
+                                           clock=self._clock)
+                return adapter.correspondence_snapshot(plan_id, draft_id, recipient_id)
+            finally:
+                self._operator_active = False
+
+        permit()
+        for identity in (plan_id, supplier_key, draft_id, recipient_id):
+            _hash(identity)
+        before = recall()
+        context = self.council_corporate_context(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, confirmed=True)
+        permit()
+        inquiry = prepare_corporate_inquiry(context, plan_id=plan_id,
+                                            supplier_key=supplier_key)
+
+        def declaration():
+            permit()
+            raw = read_selected_csv(declaration_path, halted=False,
+                                    halt_check=halted, source_format=JSON_SOURCE)
+            if sha256(raw).hexdigest() != context["corporate"]["declaration_sha256"]:
+                raise ValueError("corporate supplier declaration changed")
+            data = parse_correlation_declarations(raw)
+            if type(data["suppliers"]) is not list or not 1 <= len(data["suppliers"]) <= 100:
+                raise ValueError("invalid corporate supplier declarations")
+            parties = [normalize_party(row) for row in data["suppliers"]]
+            selected = [party for party in parties if party.key == supplier_key]
+            if len(selected) != 1 or "supplier" not in selected[0].roles:
+                raise ValueError("exact declared supplier required")
+            permit()
+            return selected[0]
+
+        party = declaration()
+        current = recall()
+        if before != current or declaration() != party:
+            raise ValueError("correspondence scope changed; review again")
+        result = link_history(inquiry=inquiry,
+            observation_sha256=context["corporate"]["scout_sha256"],
+            supplier_profile_sha256=supplier_digest(party), supplier_name=party.name,
+            draft_id=draft_id, recipient_id=recipient_id, snapshot=current)
+        permit()
+        return result
+
     def operator_action(self,action,plan_id,**inputs):
         """Fixed local draft operations, owner thread only; no recipient dispatch."""
         self._require_idle()

@@ -248,6 +248,19 @@ class OperatorScenario:
         self._allowed()
         return draft,record["candidate"]
 
+    def correspondence_snapshot(self, plan_id, draft_id, recipient_id):
+        """Exact existing local history; no new records, contact or dispatch."""
+        from .correspondence_thread import ThreadStore
+        self._allowed()
+        draft, recipient = self._thread_scope(plan_id, draft_id, recipient_id)
+        with ThreadStore(self.directory / "operator-threads.sqlite3",
+                         existing_only=True, read_only=True) as store:
+            thread = store.get(draft, recipient, halted=False)
+        self._allowed()
+        if thread is None:
+            raise ValueError("existing correspondence thread required")
+        return dict(draft=draft, recipient=recipient, thread=thread)
+
     def thread_history(self,plan_id,draft_id,recipient_id):
         from .correspondence_thread import ThreadStore
         draft,recipient=self._thread_scope(plan_id,draft_id,recipient_id)

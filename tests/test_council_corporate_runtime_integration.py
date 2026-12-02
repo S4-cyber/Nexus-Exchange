@@ -274,3 +274,62 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
                 guard.council_corporate_inquiry(self.plan_id, confirmed=True, **args)
             self.assertEqual(self.bytes(), before)
             self.assertFalse(guard._council_active)
+
+
+    def test_corporate_correspondence_links_exact_saved_history_without_writes(self):
+        from nexus_exchange.atlas import normalize_party
+        from nexus_exchange.correspondence_thread import ThreadStore
+        from nexus_exchange.operator_drafts import DraftStore, prepare_rfq
+        from nexus_exchange.operator_recipients import RecipientStore, prepare_recipient
+        from nexus_exchange.operator_scenarios import supplier_digest
+        raw = json.loads(self.declarations.read_text())["suppliers"][0]
+        party = normalize_party(raw)
+        rfq = prepare_rfq(dict(plan_id=self.plan_id,
+            observation_sha256=self.context["observation_sha256"],
+            profile_revision=self.context["profile_revision"],
+            supplier=dict(scheme=party.scheme, identifier=party.identifier),
+            supplier_profile_sha256=supplier_digest(party), region="US", currency="USD",
+            items=[dict(description="Synthetic requirement", quantity="1", unit="item",
+                        classification=dict(scheme="CPV", code="30200000"))]), halted=False)
+        recipient = prepare_recipient(rfq, dict(scheme=party.scheme,
+            identifier=party.identifier, organization_name=party.name,
+            email="quotes@example.test", source_url="https://example.test/contact",
+            observed_at=NOW.isoformat()), organization_name=party.name,
+            evidence_reference="sha256:"+"a"*64+";bytes:12", now=NOW, halted=False)
+        paths = [self.directory / name for name in ("operator.sqlite3",
+                 "operator-recipients.sqlite3", "operator-threads.sqlite3")]
+        with DraftStore(paths[0]) as store:
+            store.save(rfq, now=NOW, halted=False)
+        with RecipientStore(paths[1]) as store:
+            store.save(rfq, recipient, confirmed=True, now=NOW, halted=False)
+        with ThreadStore(paths[2]) as store:
+            thread = store.open(rfq, recipient, confirmed=True, now=NOW, halted=False)
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes(), tuple(path.read_bytes() for path in paths)
+            args = dict(preview=self.preview, supplier_key=self.supplier,
+                        compiled_path=self.compiled, declaration_path=self.declarations,
+                        draft_id=rfq["draft_id"], recipient_id=recipient["recipient_id"],
+                        confirmed=True)
+            with patch("nexus_exchange.sec_company._request",
+                       side_effect=AssertionError("no provider acquisition")):
+                result = guard.council_corporate_correspondence(self.plan_id, **args)
+            self.assertEqual(result["thread_id"], thread["thread_id"])
+            self.assertEqual(result["thread_head_sha256"], thread["head_sha256"])
+            self.assertEqual(result["supplier_profile_sha256"], supplier_digest(party))
+            self.assertIs(result["recipient_verified"], False)
+            self.assertIs(result["inquiry_saved_as_rfq"], False)
+            self.assertIs(result["send_enabled"], False)
+            self.assertNotIn("quotes@example.test", json.dumps(result))
+            with self.assertRaises(PermissionError):
+                guard.council_corporate_correspondence(self.plan_id,
+                                                       **dict(args, confirmed=False))
+            with self.assertRaises(ValueError):
+                guard.council_corporate_correspondence(self.plan_id,
+                                                       **dict(args, recipient_id="0"*64))
+            self.declarations.write_bytes(self.declarations.read_bytes()+b" ")
+            with self.assertRaises(ValueError):
+                guard.council_corporate_correspondence(self.plan_id, **args)
+            self.assertEqual((self.bytes(), tuple(path.read_bytes() for path in paths)), before)
+            self.assertFalse(guard._operator_active)
+            self.assertFalse(guard._council_active)
