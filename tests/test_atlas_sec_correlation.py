@@ -103,3 +103,41 @@ class SecCorrelationTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(PermissionError):
                 self.review(**changes)
         self.recall.assert_not_called()
+
+    def test_supplier_report_rejects_inconsistent_buyer_role(self):
+        for qualification in (replace(QUALIFICATION, buyer_key=OTHER),
+                              replace(QUALIFICATION, buyer_role_asserted=False),
+                              replace(QUALIFICATION, buyer_role_asserted=1)):
+            with self.subTest(qualification=qualification), self.assertRaises(ValueError):
+                self.review(qualification=qualification)
+
+    def test_buyer_report_rejects_inconsistent_supplier_role(self):
+        report = replace(REPORT, organization_key=BUYER, role='buyer',
+                         source_url='https://data.sec.gov/submissions/CIK0000000123.json')
+        for row in (replace(ROW, supplier_role_asserted=False),
+                    replace(ROW, supplier_role_asserted=1),
+                    replace(ROW, organization_key=OTHER)):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                self.review(report=report, declared_cik='123', supplier_key=row.organization_key,
+                            qualification=replace(QUALIFICATION, suppliers=(row,)))
+
+    def test_absent_role_requires_hold_and_preserves_it(self):
+        qualification = replace(QUALIFICATION, buyer_key=OTHER, buyer_role_asserted=False)
+        with self.assertRaises(ValueError):
+            self.review(qualification=qualification)
+        row = replace(ROW, holds=ROW_HOLDS + ('BUYER_ROLE_NOT_ASSERTED_IN_MANIFEST',))
+        result = self.review(qualification=replace(qualification, suppliers=(row,)))
+        self.assertIn('BUYER_ROLE_NOT_ASSERTED_IN_MANIFEST', result.holds)
+        self.assertFalse(result.external_authority)
+        self.assertFalse(result.eligible_for_review)
+
+    def test_buyer_report_preserves_unasserted_supplier_hold(self):
+        report = replace(REPORT, organization_key=BUYER, role='buyer',
+                         source_url='https://data.sec.gov/submissions/CIK0000000123.json')
+        row = CorrelatedSupplier(OTHER, False, ROW_HOLDS)
+        with self.assertRaises(ValueError):
+            self.review(report=report, declared_cik='123', supplier_key=OTHER,
+                        qualification=replace(QUALIFICATION, suppliers=(row,)))
+        result = self.review(report=report, declared_cik='123', supplier_key=OTHER)
+        self.assertIn('SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST', result.holds)
+        self.assertFalse(result.contact_permission)

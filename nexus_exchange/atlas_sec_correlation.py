@@ -81,6 +81,19 @@ def correlate_sec_metadata(*, compiled_archive_path, selected_receipt, qualifica
         if len(selected) != 1 or selected[0].eligible_for_review is not False:
             raise ValueError('ATLAS_SEC_CORRELATION_CANDIDATE_INVALID')
         row = selected[0]
+        # Both role flags must agree with the freshly recalled claims, not just
+        # the party covered by the selected provider response.
+        roles = {(c.organization_key, c.role) for c in evidence.claims}
+        buyer_asserted = (qualification.buyer_key, 'buyer') in roles
+        supplier_asserted = (supplier_key, 'supplier') in roles
+        if (qualification.buyer_role_asserted is not buyer_asserted
+                or row.supplier_role_asserted is not supplier_asserted):
+            raise ValueError('ATLAS_SEC_CORRELATION_CANDIDATE_INVALID')
+        role_holds = set()
+        if not buyer_asserted:
+            role_holds.add('BUYER_ROLE_NOT_ASSERTED_IN_MANIFEST')
+        if not supplier_asserted:
+            role_holds.add('SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST')
         role = _validate_claim_scope(receipt, report.organization_key, declared_cik)
         expected_key = qualification.buyer_key if role == 'buyer' else supplier_key
         asserted = qualification.buyer_role_asserted if role == 'buyer' else row.supplier_role_asserted
@@ -97,7 +110,7 @@ def correlate_sec_metadata(*, compiled_archive_path, selected_receipt, qualifica
         evidence_holds = _holds(evidence.holds, 128)
         row_holds = _holds(row.holds, 128)
         provider_holds = _holds(report.holds, 34)
-        if (not (evidence_holds | {'PARTY_CLAIMS_NOT_ARCHIVED', 'INDEPENDENT_PARTY_VERIFICATION_REQUIRED'}) <= row_holds
+        if (not (evidence_holds | role_holds | {'PARTY_CLAIMS_NOT_ARCHIVED', 'INDEPENDENT_PARTY_VERIFICATION_REQUIRED'}) <= row_holds
                 or not (_REQUIRED_HOLDS | {'PROVIDER_RESPONSE_NOT_INDEPENDENTLY_AUTHENTICATED',
                                            'ARCHIVED_SCOPE_REVALIDATION_REQUIRED'}) <= provider_holds):
             raise ValueError('ATLAS_SEC_CORRELATION_HOLDS_INVALID')

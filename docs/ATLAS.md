@@ -464,3 +464,12 @@ commercial action occurs. Native selection and generation-bound display,
 fresh qualification at the next workflow boundary, and independent
 identity/economic evidence remain future work. Synthetic tests include
 mismatched scope, alias spellings, missing holds, denial and recall revocation.
+
+### Two-party role consistency
+
+Before attaching corporate metadata, the selected buyer and supplier role
+flags must both match the exact recalled claims, including the party not
+covered by the provider report. Non-boolean role flags and missing
+non-asserted-role holds reject the join. Legitimately unasserted roles stay
+held and visible; this does not establish legal identity, fresh capacity or
+contact permission.
