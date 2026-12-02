@@ -8,6 +8,8 @@ from hashlib import sha256
 import json
 import re
 
+from .corporate_thread_events import project_events
+
 
 def _pin(value):
     if type(value) is not str or re.fullmatch('[0-9a-f]{64}', value) is None:
@@ -48,7 +50,9 @@ def link_history(*, inquiry, observation_sha256, supplier_profile_sha256,
             context_sha256=_pin(inquiry['context_sha256']),
             preview_sha256=_pin(inquiry['preview_sha256']), draft_id=draft_id,
             recipient_id=recipient_id, thread_id=_pin(thread['thread_id']),
-            thread_head_sha256=_pin(thread['head_sha256']), historical_only=True,
+            thread_head_sha256=_pin(thread['head_sha256']),
+            thread_created_at=thread['created_at'], events=project_events(thread['thread_id'],
+                thread['head_sha256'], thread['created_at'], thread['events']), historical_only=True,
             draft_only=True, external_authority=False, send_enabled=False,
             recipient_verified=False, delivery_verified=False, reply_authenticated=False,
             inquiry_saved_as_rfq=False, independently_verified=False,

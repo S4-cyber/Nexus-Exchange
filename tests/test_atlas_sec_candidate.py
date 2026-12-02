@@ -358,12 +358,13 @@ class CandidateControlsTests(unittest.TestCase):
             recipient_id=row['recipient_id'], preview=preview(), supplier_key=SUPPLIER,
             compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
         self.assertIn('NO SENDING AUTHORITY', self.text.call_args.args[0])
+        self.assertIn('No local events recorded.', self.text.call_args.args[0])
         self.assertIsNone(self.controls.context)
 
     def test_native_history_drift_clears_selection_without_publication(self):
         from test_corporate_history_display import link
         self.history_discovery.return_value = (link(plan_id='9'*64, supplier_key=SUPPLIER),)
-        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER, thread_head_sha256='0'*64)
+        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER, thread_id='0'*64)
         self.controls.load()
         self.controls.discover_plans()
         self.controls.plan_entry.current(0)

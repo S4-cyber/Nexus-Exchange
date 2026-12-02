@@ -15,7 +15,8 @@ def fixture():
         observation_sha256='f'*64, supplier=supplier, supplier_profile_sha256='1'*64))
     recipient = dict(recipient_id='2'*64, scope=dict(plan_id='a'*64, draft_id='e'*64,
         supplier=supplier, supplier_profile_sha256='1'*64), recipient={'organization_name':'Synthetic supplier'})
-    thread = dict(thread_id='3'*64, head_sha256='4'*64, draft_id='e'*64, recipient_id='2'*64)
+    thread = dict(thread_id='3'*64, head_sha256='3'*64, draft_id='e'*64, recipient_id='2'*64,
+                  created_at='2026-12-02T00:00:00.000000+00:00', events=[])
     return dict(inquiry=inquiry, observation_sha256='f'*64, supplier_profile_sha256='1'*64,
                 supplier_name='Synthetic supplier', draft_id='e'*64, recipient_id='2'*64,
                 review_scope_sha256='5'*64,
@@ -27,7 +28,7 @@ class CorrespondenceLinkTests(unittest.TestCase):
         args = fixture()
         result = link_history(**args)
         self.assertEqual(result, link_history(**copy.deepcopy(args)))
-        self.assertEqual(result['thread_head_sha256'], '4'*64)
+        self.assertEqual(result['thread_head_sha256'], '3'*64)
         self.assertEqual(result['review_scope_sha256'], '5'*64)
         self.assertTrue(result['historical_only'])
         for flag in ('external_authority', 'send_enabled', 'recipient_verified',

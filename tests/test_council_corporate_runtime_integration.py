@@ -304,6 +304,9 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
             store.save(rfq, recipient, confirmed=True, now=NOW, halted=False)
         with ThreadStore(paths[2]) as store:
             thread = store.open(rfq, recipient, confirmed=True, now=NOW, halted=False)
+            thread = store.append(rfq, recipient, kind='SIMULATED_REPLY',
+                evidence_reference='sha256:'+'b'*64+';bytes:24', now=NOW,
+                expected_head=thread['head_sha256'], confirmed=True, halted=False)
         with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
             guard.resume()
             before = self.bytes(), tuple(path.read_bytes() for path in paths)
@@ -316,6 +319,8 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
                 result = guard.council_corporate_correspondence(self.plan_id, **args)
             self.assertEqual(result["thread_id"], thread["thread_id"])
             self.assertEqual(result["thread_head_sha256"], thread["head_sha256"])
+            self.assertEqual(result['events'], thread['events'])
+            self.assertEqual(result['thread_created_at'], thread['created_at'])
             self.assertEqual(result["supplier_profile_sha256"], supplier_digest(party))
             self.assertIs(result["recipient_verified"], False)
             self.assertIs(result["inquiry_saved_as_rfq"], False)

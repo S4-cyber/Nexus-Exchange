@@ -16,6 +16,10 @@ def link(**changes):
         inquiry_saved_as_rfq=False, independently_verified=False, execution_eligible=False,
         current_decision=False)
     row.update(changes)
+    row['thread_created_at'] = '2026-12-02T00:00:00.000000+00:00'
+    row['events'] = changes.get('events', [])
+    if 'thread_head_sha256' not in changes:
+        row['thread_head_sha256'] = row['thread_id']
     row['linkage_sha256'] = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=True,
         separators=(',', ':')).encode('ascii')).hexdigest()
     return row
@@ -46,12 +50,32 @@ class HistoryDisplayTests(unittest.TestCase):
 
     def test_revalidation_can_detect_thread_drift(self):
         original = validate_history_link(link(), plan_id=PLAN, supplier_key=SUPPLIER)
-        current = validate_history_link(link(thread_head_sha256='9'*64), plan_id=PLAN, supplier_key=SUPPLIER)
+        current = validate_history_link(link(thread_id='9'*64), plan_id=PLAN, supplier_key=SUPPLIER)
         self.assertNotEqual(original, current)
 
     def test_clock_only_digest_change_is_not_thread_drift(self):
         original = link()
         current = link(context_sha256='9'*64, preview_sha256='8'*64)
         self.assertTrue(same_history_selection(original, current, plan_id=PLAN, supplier_key=SUPPLIER))
-        for changed in (link(thread_head_sha256='9'*64), link(review_scope_sha256='0'*64)):
+        for changed in (link(thread_id='9'*64), link(review_scope_sha256='0'*64)):
             self.assertFalse(same_history_selection(original, changed, plan_id=PLAN, supplier_key=SUPPLIER))
+
+    def test_event_projection_revalidates_and_renders_held_metadata(self):
+        from nexus_exchange.corporate_history_display import render_history_events
+        row = link()
+        event = dict(thread_id=row['thread_id'], parent_sha256=row['thread_id'],
+                     sequence=1, kind='SIMULATED_REPLY',
+                     evidence_reference='sha256:'+'a'*64+';bytes:24',
+                     recorded_at=row['thread_created_at'])
+        event['event_sha256'] = hashlib.sha256(json.dumps(event, sort_keys=True,
+            ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
+        newer = link(events=[event], thread_head_sha256=event['event_sha256'])
+        self.assertFalse(same_history_selection(row, newer, plan_id=PLAN, supplier_key=SUPPLIER))
+        rendered = render_history_events(newer, plan_id=PLAN, supplier_key=SUPPLIER)
+        self.assertIn('SIMULATED_REPLY', rendered)
+        self.assertIn('no delivery or reply authenticated', rendered)
+        self.assertIn(event['evidence_reference'], rendered)
+        for bad in (dict(event, kind='SENT'), dict(event, body='private')):
+            with self.assertRaises(ValueError):
+                validate_history_link(link(events=[bad], thread_head_sha256=event['event_sha256']),
+                                      plan_id=PLAN, supplier_key=SUPPLIER)

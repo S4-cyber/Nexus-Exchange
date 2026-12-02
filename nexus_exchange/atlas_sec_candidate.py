@@ -515,9 +515,9 @@ class SecCandidateControls:
                 if not current() or not same_history_selection(selected, result,
                         plan_id=plan_id, supplier_key=key):
                     raise ValueError('ATLAS_CORRESPONDENCE_CHANGED')
+                from .corporate_history_display import render_history_events
                 self._finish(token, 'Local historical thread reviewed; recipient unverified. All actions held.',
-                    'HISTORICAL CORRESPONDENCE — NO SENDING AUTHORITY\n'
-                    + json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+                    render_history_events(result, plan_id=plan_id, supplier_key=key))
             else:
                 rows, choices = history_choices(self.history_discovery(plan_id, **args),
                                                 plan_id=plan_id, supplier_key=key)
