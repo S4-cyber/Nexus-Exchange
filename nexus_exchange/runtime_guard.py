@@ -517,7 +517,8 @@ class RuntimeGuard:
         self._require_idle()
         if confirmed is not True or self._faulted or self.is_set():
             raise PermissionError("explicit offline corporate context consent required")
-        from .atlas_sec_candidate import CandidatePreview, confirm_candidate_preview
+        from .atlas_sec_candidate import (CandidatePreview, confirm_candidate_preview,
+                                          prepare_candidate_preview)
         from .atlas_workspace import review_selected_correlation
         from .cf_compiled_scope import link_cf_compiled_scope
         from .council_corporate_context import build_council_corporate_context
@@ -534,6 +535,14 @@ class RuntimeGuard:
         for path in (lead_path, archive_path, profile_path):
             if path.is_symlink() or not path.is_file():
                 raise ValueError("existing local corporate context stores required")
+
+        # Reject noncanonical selections before opening either evidence store.
+        # The subsequent confirmation still independently rereads both files.
+        canonical = prepare_candidate_preview(preview.receipt, preview.report,
+            preview.declared_cik, preview.qualification, preview.declaration_sha256)
+        if (preview != canonical or type(supplier_key) is not str
+                or supplier_key not in canonical.supplier_keys):
+            raise ValueError("ATLAS_CANDIDATE_PREVIEW_INVALID")
 
         self._council_active = True
         try:

@@ -529,3 +529,5 @@ Council corporate context performs a final saved-plan inspection after both loca
 
 ### Read-only Council inspection
 The corporate context runtime uses `ScenarioCouncil.inspect_read_only` for every fresh saved-plan inspection. Existing owner profile and Scout scenario evidence stores are opened without schema initialization via SQLite URI read-only mode and query-only mode. Missing stores or missing schemas withhold the context rather than repairing or creating evidence. This does not make separate stores atomic, authenticate source facts, or create commercial authority.
+
+The trusted runtime now rejects noncanonical candidate selections before opening evidence stores, in addition to the existing independent selected-file revalidation. The new integration fixture exercises actual saved Contracts Finder scope and retained receipts with synthetic transport only; acceptance awaits CI. No live acquisition or authority is introduced.
