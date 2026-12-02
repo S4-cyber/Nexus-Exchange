@@ -507,6 +507,90 @@ class RuntimeGuard:
         finally:
             self._council_active=False
 
+    def council_corporate_context(self, plan_id, *, preview, supplier_key,
+                                  compiled_path, declaration_path, confirmed=None):
+        """Owner-thread local evidence handoff; no acquisition or Council attempt.
+
+        The desktop must also exclude unjournaled worker futures. Inputs are
+        transient owner selections, not agent-provided authority or storage paths.
+        """
+        self._require_idle()
+        if confirmed is not True or self._faulted or self.is_set():
+            raise PermissionError("explicit offline corporate context consent required")
+        from .atlas_sec_candidate import CandidatePreview, confirm_candidate_preview
+        from .atlas_workspace import review_selected_correlation
+        from .cf_compiled_scope import link_cf_compiled_scope
+        from .council_corporate_context import build_council_corporate_context
+        from .deliverable_files import read_selected_csv
+        from .digital_deliverable import JSON_SOURCE
+        from .lead_store import LeadStore
+        from .opportunity_archive import OpportunityArchive
+
+        if type(preview) is not CandidatePreview:
+            raise ValueError("exact corporate candidate preview required")
+        lead_path = self._directory / "scout-leads.sqlite3"
+        archive_path = self._directory / "archive.sqlite3"
+        profile_path = self._directory / "owner-profile.sqlite3"
+        for path in (lead_path, archive_path, profile_path):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("existing local corporate context stores required")
+
+        self._council_active = True
+        try:
+            latest = None
+
+            def permit():
+                self._require_owner()
+                if self._faulted or self.is_set():
+                    raise PermissionError("corporate context halted or faulted")
+
+            def halted():
+                permit()
+                return False
+
+            council = ScenarioCouncil(self._directory, halt_check=halted, clock=self._clock)
+
+            def inspect():
+                nonlocal latest
+                permit()
+                latest = council.inspect(plan_id)
+                return latest
+
+            def review_link():
+                permit()
+                if latest is None:
+                    raise ValueError("fresh Council inspection required")
+                context = latest["context"]
+                receipt = preview.receipt
+                raw = read_selected_csv(compiled_path, halted=False, halt_check=halted,
+                                        source_format=JSON_SOURCE)
+                with LeadStore.open_read_only(lead_path) as leads:
+                    with OpportunityArchive.open_read_only(archive_path) as archive:
+                        return link_cf_compiled_scope(raw=raw,
+                            manifest_sha256=receipt.manifest_sha256,
+                            scout_key=context["lead_key"],
+                            scout_sha256=context["observation_sha256"],
+                            compiled_key=receipt.opportunity_key,
+                            compiled_sha256=receipt.observation_sha256,
+                            lead_store=leads, archive=archive, now=self._clock(),
+                            confirmed=True, halt_check=halted)
+
+            def review_attachment():
+                permit()
+                return confirm_candidate_preview(preview, supplier_key,
+                    read_qualification=lambda **kw: review_selected_correlation(
+                        compiled_path, declaration_path, compiled_archive_path=archive_path, **kw),
+                    compiled_archive_path=archive_path, approved=True,
+                    halt_check=halted, clock=self._clock)
+
+            result = build_council_corporate_context(plan_id, confirmed=True,
+                inspect=inspect, review_attachment=review_attachment,
+                review_link=review_link, permit=permit, clock=self._clock)
+            permit()
+            return result
+        finally:
+            self._council_active = False
+
     def operator_action(self,action,plan_id,**inputs):
         """Fixed local draft operations, owner thread only; no recipient dispatch."""
         self._require_idle()

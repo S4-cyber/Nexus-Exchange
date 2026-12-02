@@ -26,6 +26,42 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_corporate_context_declined_or_halted_before_inspection(self):
+        with self.guard() as guard:
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+                for confirmed in (True, False, 1, None):
+                    with self.assertRaises(PermissionError):
+                        guard.council_corporate_context("unused", preview=None,
+                            supplier_key=None, compiled_path=None, declaration_path=None,
+                            confirmed=confirmed)
+                guard.resume()
+                for confirmed in (False, 1, None):
+                    with self.assertRaises(PermissionError):
+                        guard.council_corporate_context("unused", preview=None,
+                            supplier_key=None, compiled_path=None, declaration_path=None,
+                            confirmed=confirmed)
+                with self.assertRaises(ValueError):
+                    guard.council_corporate_context("unused", preview=None,
+                        supplier_key=None, compiled_path=None, declaration_path=None,
+                        confirmed=True)
+                inspect.assert_not_called()
+                self.assertFalse(guard._council_active)
+
+    def test_corporate_context_requires_existing_stores(self):
+        from nexus_exchange.atlas_sec_candidate import CandidatePreview
+        preview = CandidatePreview(None, None, "", None, "", ())
+        with self.guard() as guard:
+            guard.resume()
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+                with self.assertRaisesRegex(ValueError, "existing local corporate context stores"):
+                    guard.council_corporate_context("unused", preview=preview,
+                        supplier_key=None, compiled_path=None, declaration_path=None,
+                        confirmed=True)
+                inspect.assert_not_called()
+            self.assertFalse((self.directory / "archive.sqlite3").exists())
+            self.assertFalse((self.directory / "scout-leads.sqlite3").exists())
+            self.assertFalse(guard._council_active)
+
     def test_new_session_halted_and_resume_is_local_only(self):
         with self.guard() as guard:
             self.assertTrue(guard.is_set())

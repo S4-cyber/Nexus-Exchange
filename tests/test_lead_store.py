@@ -1,6 +1,7 @@
 import copy
 import json
 import tempfile
+import sqlite3
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -32,6 +33,34 @@ class LeadStoreTests(unittest.TestCase):
         directory=tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path=Path(directory.name)/"leads.sqlite3"
+
+    def test_read_only_browse_and_no_mutation(self):
+        with LeadStore(self.path) as store:
+            store.record(reports()[0], now=NOW, halted=False)
+        before = self.path.read_bytes()
+        with LeadStore.open_read_only(self.path) as store:
+            self.assertEqual(store.browse(now=NOW, halted=False)["returned"], 1)
+            self.assertEqual(store.db.execute("PRAGMA query_only").fetchone(), (1,))
+            self.assertEqual(store.db.execute("PRAGMA trusted_schema").fetchone(), (0,))
+            with self.assertRaises(sqlite3.OperationalError):
+                store.db.execute("DELETE FROM main.scout_observations_v1")
+            store.db.execute("PRAGMA query_only=OFF")
+            with self.assertRaises(sqlite3.OperationalError):
+                store.db.execute("DELETE FROM main.scout_observations_v1")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_read_only_missing_relative_and_uninitialized(self):
+        for path in (self.path, Path("relative.sqlite3"), self.path.parent):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                LeadStore.open_read_only(path)
+        self.assertFalse(self.path.exists())
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE sentinel(value INTEGER)")
+        before = self.path.read_bytes()
+        with LeadStore.open_read_only(self.path) as store:
+            with self.assertRaises(sqlite3.OperationalError):
+                store.browse(now=NOW, halted=False)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_four_sources_reopen_filter_and_no_authority(self):
         with LeadStore(self.path) as store:

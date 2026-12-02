@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from pathlib import Path
 from types import MappingProxyType
 from .governor import Action, decide
 from .scout import _text, _timestamp, normalize
@@ -190,6 +191,23 @@ class LeadStore:
             initialize(self.db)
         except BaseException:
             self.db.close()
+            raise
+
+    @classmethod
+    def open_read_only(cls, path):
+        """Open an existing local Scout archive without schema initialization."""
+        path = Path(path)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("SCOUT_ARCHIVE_UNAVAILABLE")
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                   timeout=5, isolation_level=None)
+        try:
+            store.db.execute("PRAGMA trusted_schema=OFF")
+            store.db.execute("PRAGMA query_only=ON")
+            return store
+        except BaseException:
+            store.db.close()
             raise
 
     def __enter__(self):
