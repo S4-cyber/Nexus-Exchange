@@ -1,6 +1,7 @@
 """Local candidate handoff from historical SEC research; no new acquisition."""
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
 import re
 import sqlite3
 from tkinter import messagebox, ttk
@@ -132,7 +133,8 @@ def candidate_text(attachment):
 class SecCandidateControls:
     """Transient inline selection after one completed provider report."""
     def __init__(self, parent, *, window, status, write_details, blocked, scope_current,
-                 select_file, read_qualification, compiled_archive_path, confirm=None):
+                 select_file, read_qualification, compiled_archive_path, confirm=None,
+                 council_review=None):
         self.window, self.status, self.write_details = window, status, write_details
         self.blocked, self.scope_current = blocked, scope_current
         self.select_file, self.read_qualification = select_file, read_qualification
@@ -145,6 +147,15 @@ class SecCandidateControls:
         self.selector.pack(side='left', padx=5, fill='x', expand=True)
         self.attach_button = ttk.Button(self.frame, text='Attach selected metadata', command=self.attach)
         self.attach_button.pack(side='left')
+        self.council_review = council_review
+        self.plan_entry = self.council_button = None
+        if council_review is not None:
+            # Keep the saved-plan input within the same transient controls.
+            self.plan_entry = ttk.Entry(self.frame, width=18)
+            self.plan_entry.pack(side='left', padx=5)
+            self.council_button = ttk.Button(self.frame, text='Review saved Council plan',
+                                             command=self.attach_council)
+            self.council_button.pack(side='left')
         self.clear()
 
     def clear(self):
@@ -155,6 +166,11 @@ class SecCandidateControls:
         self.selector.set('')
         self.selector.configure(values=())
         self.attach_button.state(('disabled',))
+        if self.plan_entry is not None:
+            self.plan_entry.state(('!disabled',))
+            self.plan_entry.delete(0, 'end')
+            self.plan_entry.state(('disabled',))
+            self.council_button.state(('disabled',))
 
     def set_report(self, receipt, report, cik):
         self.clear()
@@ -181,6 +197,11 @@ class SecCandidateControls:
         self.selector.set('')
         self.selector.configure(values=())
         self.attach_button.state(('disabled',))
+        if self.plan_entry is not None:
+            self.plan_entry.state(('!disabled',))
+            self.plan_entry.delete(0, 'end')
+            self.plan_entry.state(('disabled',))
+            self.council_button.state(('disabled',))
         def current():
             return self.current(token, context)
         try:
@@ -200,6 +221,9 @@ class SecCandidateControls:
             self.selector.configure(values=preview.supplier_keys)
             self.selector.current(0)
             self.attach_button.state(('!disabled',))
+            if self.plan_entry is not None:
+                self.plan_entry.state(('!disabled',))
+                self.council_button.state(('!disabled',))
             self.status.configure(text='Select one historical supplier key. All candidates remain held.')
             self.write_details('\n'.join(('HISTORICAL CANDIDATE PREVIEW — NO AUTHORITY',
                 'Declaration SHA-256: ' + digest, 'Buyer key: ' + qualification.buyer_key,
@@ -242,6 +266,47 @@ class SecCandidateControls:
                          candidate_text(result))
         except _ERRORS:
             self._finish(token, 'Corporate candidate attachment cancelled, rejected or scope changed. Recall again.')
+        finally:
+            if token is self.generation:
+                self.running = False
+
+    def attach_council(self):
+        """Consume an explicit saved-plan selection through the trusted owner runtime."""
+        if self.running or self.preview is None or self.council_review is None:
+            return
+        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        key, plan_id = self.selector.get(), self.plan_entry.get()
+        if not _digest(plan_id):
+            self.status.configure(text='Enter the exact 64-character saved Council plan ID.')
+            return
+        self.running = True
+
+        def current():
+            return (self.current(token, context) and self.preview is preview
+                    and self.paths is paths and self.selector.get() == key
+                    and key in preview.supplier_keys and self.plan_entry.get() == plan_id)
+
+        try:
+            if not current():
+                raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
+            approved = self.confirm('Review saved Council plan',
+                'Re-read both local files and the exact saved Council plan? Historical context only; '
+                'no network, storage, scoring change or commercial permission.\n\n'
+                'Plan ID: ' + plan_id + '\nSupplier key: ' + key
+                + '\nDeclaration SHA-256: ' + preview.declaration_sha256
+                + '\nResponse SHA-256: ' + preview.report.response_sha256,
+                parent=self.window.winfo_toplevel(), default=messagebox.NO)
+            if approved is not True or not current():
+                raise ValueError('ATLAS_CANDIDATE_CANCELLED')
+            result = self.council_review(plan_id, preview=preview, supplier_key=key,
+                compiled_path=paths[0], declaration_path=paths[1], confirmed=True)
+            if not current():
+                raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
+            self._finish(token, 'Saved Council plan reviewed locally. All commercial actions held.',
+                'HISTORICAL CORPORATE CONTEXT — NOT A CURRENT DECISION\n'
+                + json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+        except _ERRORS:
+            self._finish(token, 'Council corporate context cancelled, rejected or scope changed. Recall again.')
         finally:
             if token is self.generation:
                 self.running = False

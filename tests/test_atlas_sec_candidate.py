@@ -109,10 +109,11 @@ class CandidateControlsTests(unittest.TestCase):
         self.read = Mock(return_value=(QUALIFICATION, DIGEST))
         self.picker = Mock(side_effect=['compiled.json', 'declaration.json'])
         self.confirm = Mock(return_value=True)
+        self.council = Mock(return_value=dict(plan_id='9'*64, external_authority=False))
         self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
             write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
             select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
-            confirm=self.confirm)
+            confirm=self.confirm, council_review=self.council)
         self.controls.set_report(RECEIPT, REPORT, '124')
         boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
         self.join = boundary.start()
@@ -144,3 +145,39 @@ class CandidateControlsTests(unittest.TestCase):
         self.join.assert_not_called()
         self.assertEqual(self.read.call_count, 1)
         self.assertIsNone(self.controls.context)
+
+    def test_saved_plan_native_review_consumes_selection(self):
+        self.controls.load()
+        self.controls.plan_entry.insert(0, '9'*64)
+        self.controls.council_button.invoke()
+        self.council.assert_called_once_with('9'*64, preview=preview(), supplier_key=SUPPLIER,
+            compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
+        self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
+        self.join.assert_not_called()
+        self.assertIn('NOT A CURRENT DECISION', self.text.call_args.args[0])
+        self.assertIn('9'*64, self.text.call_args.args[0])
+        self.assertIsNone(self.controls.paths)
+        self.assertEqual(self.controls.plan_entry.get(), '')
+        self.controls.council_button.invoke()
+        self.assertEqual(self.council.call_count, 1)
+
+    def test_saved_plan_change_or_decline_during_confirmation_denies_review(self):
+        self.controls.load()
+        self.controls.plan_entry.insert(0, '9'*64)
+        def change(*args, **kwargs):
+            self.controls.plan_entry.delete(0, 'end')
+            self.controls.plan_entry.insert(0, '8'*64)
+            return True
+        self.confirm.side_effect = change
+        self.controls.attach_council()
+        self.council.assert_not_called()
+        self.assertIsNone(self.controls.paths)
+        self.assertIsNone(self.controls.context)
+
+    def test_invalid_plan_does_not_prompt_or_dispatch(self):
+        self.controls.load()
+        self.controls.plan_entry.insert(0, 'not-a-plan')
+        self.controls.attach_council()
+        self.confirm.assert_not_called()
+        self.council.assert_not_called()
+        self.assertIsNotNone(self.controls.preview)
