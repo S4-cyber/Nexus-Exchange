@@ -197,5 +197,40 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
             self.assertEqual(row.created_at, NOW.isoformat(timespec='microseconds'))
             self.assertEqual(row.compensation, '200.00')
             self.assertEqual(row.delivery_days, 7)
+            self.assertEqual(row.assumed_cost_total, '0.00')
+            self.assertEqual(row.unknown_financial_inputs, 0)
+            self.assertEqual(row.reference_coverage, (0, 17))
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
+
+    def test_discovery_counts_recorded_references_without_reopening_file(self):
+        selected = self.directory / 'synthetic-evidence.txt'
+        selected.write_bytes(b'synthetic assumption reference')
+        with ScenarioEvidenceStore(self.lead_path) as store:
+            store.attach(self.plan_id, 'compensation', selected,
+                         profile=profile(sources=['uk_contracts'], cpv=['30']),
+                         now=NOW, halted=False)
+        selected.unlink()
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            with patch('nexus_exchange.scenario_evidence.fingerprint',
+                       side_effect=AssertionError('no evidence file read permitted')) as read:
+                rows = guard.council_corporate_plan_summaries(preview=self.preview,
+                    compiled_path=self.compiled, confirmed=True)
+                read.assert_not_called()
+            self.assertEqual(rows[0].reference_coverage, (1, 17))
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
+
+    def test_older_archive_without_reference_schema_reports_unavailable(self):
+        with ScenarioEvidenceStore(self.lead_path) as store:
+            store.db.execute('DROP TABLE scout_assumption_evidence_v1')
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            rows = guard.council_corporate_plan_summaries(preview=self.preview,
+                compiled_path=self.compiled, confirmed=True)
+            self.assertIsNone(rows[0].reference_coverage)
             self.assertEqual(self.bytes(), before)
             self.assertFalse(guard._council_active)

@@ -11,7 +11,7 @@ from .atlas_candidate_attachment import bind_candidate_attachment
 from .atlas_sec_provider import SecProviderReview
 from .ocds_parties import OrganizationQualification, OrganizationReview, CorrelatedSupplier
 from .organization_memory import ClaimReceipt
-from .corporate_plan_summary import plan_choices
+from .corporate_plan_summary import comparison_text, plan_choices
 
 _ERRORS = (OSError, ValueError, TypeError, RecursionError, sqlite3.Error)
 
@@ -165,6 +165,13 @@ class SecCandidateControls:
                                              command=self.attach_council)
             self.council_button.pack(side='left')
         self.clear()
+        self.selector.bind('<<ComboboxSelected>>', self._supplier_changed)
+
+    def _supplier_changed(self, _event=None):
+        if self.plan_supplier_key is not None and self.selector.get() != self.plan_supplier_key:
+            self._clear_plans()
+            self.write_details('Supplier changed. Discover saved plans again.')
+            self.status.configure(text='Saved plan comparison cleared; supplier changed.')
 
     def clear(self):
         self.generation = object()
@@ -298,6 +305,7 @@ class SecCandidateControls:
         try:
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
+            self.write_details('Saved plan comparison cleared. Awaiting local discovery.')
             approved = self.confirm('Find saved Council plans',
                 'Read the local saved plans for this exact procurement and current owner profile? '
                 'No network, new records, scoring change or commercial permission.\n\n'
@@ -308,10 +316,12 @@ class SecCandidateControls:
                 raise ValueError('ATLAS_CANDIDATE_CANCELLED')
             summaries = self.council_plans(preview=preview, compiled_path=paths[0], confirmed=True)
             ids, labels = plan_choices(summaries)
+            comparison = comparison_text(summaries)
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_PLAN_LIST_INVALID')
             self.plan_ids, self.plan_labels = ids, labels
             self.plan_supplier_key = key
+            self.write_details('Historical supplier key: ' + key + '\n' + comparison)
             if ids:
                 self.plan_entry.configure(values=labels, state='readonly')
                 self.council_button.state(('!disabled',))
@@ -321,6 +331,7 @@ class SecCandidateControls:
         except _ERRORS:
             if self.window.winfo_exists() and token is self.generation:
                 self._clear_plans()
+                self.write_details('No current saved plan comparison.')
                 self.status.configure(text='Saved plan discovery cancelled, rejected or scope changed.')
         finally:
             if token is self.generation:

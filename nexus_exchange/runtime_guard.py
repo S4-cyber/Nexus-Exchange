@@ -535,7 +535,7 @@ class RuntimeGuard:
         from .ocds_snapshots import select_snapshots
         from .opportunity_archive import OpportunityArchive
         from .owner_profile import ProfileStore
-        from .scenario_store import ScenarioStore
+        from .scenario_evidence import ASSUMPTION_FIELDS, ScenarioEvidenceStore
         from .scout import _opportunity_key
 
         if type(preview) is not CandidatePreview or preview != prepare_candidate_preview(
@@ -589,13 +589,26 @@ class RuntimeGuard:
                             lead_store=leads, archive=archive, now=now,
                             confirmed=True, halt_check=halted)
                 permit()
-                with ScenarioStore.open_read_only(path) as scenarios:
-                    # Bind listing to the same current observation and profile.
-                    scenarios._current(context, owner, now, False)
-                    rows = scenarios.list(context, limit=100, halted=False)
-                    if any(_timestamp(row["created_at"]) > now for row in rows):
-                        raise ValueError("corporate plan discovery predates saved plan")
-                    summaries = tuple(summarize_saved_plan(row) for row in rows)
+                with ScenarioEvidenceStore.open_read_only(path) as scenarios:
+                    # One read snapshot for scope, saved inputs and recorded reference counts.
+                    with scenarios._transaction(halted=False, halt_check=halted):
+                        scenarios._current(context, owner, now, False)
+                        rows = scenarios.list(context, limit=100, halted=False)
+                        if any(_timestamp(row["created_at"]) > now for row in rows):
+                            raise ValueError("corporate plan discovery predates saved plan")
+                        has_refs = scenarios.db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' "
+                            "AND name='scout_assumption_evidence_v1'").fetchone() is not None
+                        result = []
+                        for row in rows:
+                            permit()
+                            coverage = None
+                            if has_refs:
+                                grouped = scenarios._references(row, now)
+                                coverage = (sum(bool(items) for items in grouped.values()),
+                                            len(ASSUMPTION_FIELDS))
+                            result.append(summarize_saved_plan(row, reference_coverage=coverage))
+                        summaries = tuple(result)
                 permit()
                 return context, summaries
 

@@ -251,3 +251,21 @@ class CandidateControlsTests(unittest.TestCase):
         self.controls.attach_council()
         self.council.assert_called_once_with('8'*64, preview=preview(), supplier_key=SUPPLIER,
             compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
+
+    def test_comparison_is_inline_and_cleared_on_supplier_change(self):
+        self.controls.load()
+        self.plans.return_value = (replace(self.summaries[0], assumed_cost_total='12.50',
+                                           unknown_financial_inputs=1, reference_coverage=(2, 17)),)
+        self.controls.discover_plans()
+        detail = self.text.call_args.args[0]
+        self.assertIn('USD 12.50 assumed costs', detail)
+        self.assertIn('2/17 assumptions have recorded references (unverified)', detail)
+        self.assertIn(SUPPLIER, detail)
+        self.assertEqual(self.controls.plan_entry.get(), '')
+        self.council.assert_not_called()
+        self.controls.selector.set(OTHER)
+        self.controls._supplier_changed()
+        self.assertEqual(self.controls.plan_ids, ())
+        self.assertTrue(self.controls.council_button.instate(('disabled',)))
+        self.assertNotIn('12.50', self.text.call_args.args[0])
+        self.council.assert_not_called()

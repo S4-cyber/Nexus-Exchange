@@ -5,11 +5,15 @@ from nexus_exchange.corporate_plan_summary import SavedPlanSummary, summarize_sa
 class CorporatePlanSummaryTests(unittest.TestCase):
     def setUp(self):
         self.record = dict(plan_id='a'*64, created_at='2026-01-02T03:04:05.000000+00:00',
-                           scenario=dict(currency='USD', compensation='100.00', delivery_days=3))
+                           scenario=dict(currency='USD', compensation='100.00', delivery_days=3,
+                               probability_delivery_bps=8000, probability_payment_given_delivery_bps=7500,
+                               payment_days_after_delivery=30, labor_hours=10,
+                               costs=dict.fromkeys(('platform_fees', 'software', 'materials',
+                                   'subcontracting', 'taxes', 'deposits', 'other'), '0.00')))
 
     def test_projection_discloses_assumptions_and_omits_other_fields(self):
         value = summarize_saved_plan(dict(self.record, private_note='not displayed'))
-        self.assertEqual(value, SavedPlanSummary('a'*64, self.record['created_at'], '100.00', 3))
+        self.assertEqual(value, SavedPlanSummary('a'*64, self.record['created_at'], '100.00', 3, '0.00', 0))
         ids, labels = plan_choices((value,))
         self.assertEqual(ids, ('a'*64,))
         self.assertEqual(labels, ('1. 2026-01-02 | USD 100.00 assumed | 3d delivery',))
