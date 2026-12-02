@@ -28,7 +28,7 @@ class RuntimeGuardTests(unittest.TestCase):
 
     def test_corporate_context_declined_or_halted_before_inspection(self):
         with self.guard() as guard:
-            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:
                 for confirmed in (True, False, 1, None):
                     with self.assertRaises(PermissionError):
                         guard.council_corporate_context("unused", preview=None,
@@ -52,7 +52,7 @@ class RuntimeGuardTests(unittest.TestCase):
         preview = CandidatePreview(None, None, "", None, "", ())
         with self.guard() as guard:
             guard.resume()
-            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:
                 with self.assertRaisesRegex(ValueError, "existing local corporate context stores"):
                     guard.council_corporate_context("unused", preview=preview,
                         supplier_key=None, compiled_path=None, declaration_path=None,

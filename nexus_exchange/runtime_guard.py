@@ -553,7 +553,7 @@ class RuntimeGuard:
             def inspect():
                 nonlocal latest
                 permit()
-                latest = council.inspect(plan_id)
+                latest = council.inspect_read_only(plan_id)
                 return latest
 
             def review_link():

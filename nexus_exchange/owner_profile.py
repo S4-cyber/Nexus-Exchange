@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from pathlib import Path
 from .governor import Action, decide
 
 PROFILE_SOURCES=("sam","ted","uk_tender","canada","usaspending","uk_contracts")
@@ -79,6 +80,23 @@ class ProfileStore:
                 slot INTEGER PRIMARY KEY CHECK(slot=1),payload TEXT NOT NULL,digest TEXT NOT NULL)""")
         except BaseException:
             self.db.close()
+            raise
+
+    @classmethod
+    def open_read_only(cls, path):
+        """Open an existing profile without initializing or modifying its schema."""
+        path = Path(path)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("PROFILE_ARCHIVE_UNAVAILABLE")
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                   timeout=5, isolation_level=None)
+        try:
+            store.db.execute("PRAGMA trusted_schema=OFF")
+            store.db.execute("PRAGMA query_only=ON")
+            return store
+        except BaseException:
+            store.db.close()
             raise
 
     def __enter__(self):
