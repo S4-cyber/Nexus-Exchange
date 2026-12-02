@@ -110,10 +110,11 @@ class CandidateControlsTests(unittest.TestCase):
         self.picker = Mock(side_effect=['compiled.json', 'declaration.json'])
         self.confirm = Mock(return_value=True)
         self.council = Mock(return_value=dict(plan_id='9'*64, external_authority=False))
+        self.plans = Mock(return_value=('9'*64, '8'*64))
         self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
             write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
             select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
-            confirm=self.confirm, council_review=self.council)
+            confirm=self.confirm, council_review=self.council, council_plans=self.plans)
         self.controls.set_report(RECEIPT, REPORT, '124')
         boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
         self.join = boundary.start()
@@ -148,7 +149,8 @@ class CandidateControlsTests(unittest.TestCase):
 
     def test_saved_plan_native_review_consumes_selection(self):
         self.controls.load()
-        self.controls.plan_entry.insert(0, '9'*64)
+        self.controls.discover_plans()
+        self.controls.plan_entry.set('9'*64)
         self.controls.council_button.invoke()
         self.council.assert_called_once_with('9'*64, preview=preview(), supplier_key=SUPPLIER,
             compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
@@ -163,10 +165,10 @@ class CandidateControlsTests(unittest.TestCase):
 
     def test_saved_plan_change_or_decline_during_confirmation_denies_review(self):
         self.controls.load()
-        self.controls.plan_entry.insert(0, '9'*64)
+        self.controls.discover_plans()
+        self.controls.plan_entry.set('9'*64)
         def change(*args, **kwargs):
-            self.controls.plan_entry.delete(0, 'end')
-            self.controls.plan_entry.insert(0, '8'*64)
+            self.controls.plan_entry.set('8'*64)
             return True
         self.confirm.side_effect = change
         self.controls.attach_council()
@@ -176,8 +178,58 @@ class CandidateControlsTests(unittest.TestCase):
 
     def test_invalid_plan_does_not_prompt_or_dispatch(self):
         self.controls.load()
-        self.controls.plan_entry.insert(0, 'not-a-plan')
+        self.controls.plan_entry.set('9'*64)
         self.controls.attach_council()
         self.confirm.assert_not_called()
         self.council.assert_not_called()
         self.assertIsNotNone(self.controls.preview)
+
+    def test_scoped_native_discovery_requires_explicit_selection(self):
+        self.controls.load()
+        self.assertTrue(self.controls.council_button.instate(('disabled',)))
+        self.controls.plan_find_button.invoke()
+        self.plans.assert_called_once_with(preview=preview(), compiled_path='compiled.json',
+                                           confirmed=True)
+        self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
+        self.assertEqual(tuple(self.controls.plan_entry['values']), ('9'*64, '8'*64))
+        self.assertTrue(self.controls.plan_entry.instate(('readonly',)))
+        self.assertEqual(self.controls.plan_entry.get(), '')
+        self.controls.council_button.invoke()
+        self.council.assert_not_called()
+        self.controls.plan_entry.set('7'*64)
+        self.controls.attach_council()
+        self.council.assert_not_called()
+
+    def test_discovery_refresh_removes_previous_selection_on_decline(self):
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.set('9'*64)
+        self.confirm.return_value = False
+        self.controls.discover_plans()
+        self.assertEqual(self.plans.call_count, 1)
+        self.assertEqual(self.controls.plan_entry.get(), '')
+        self.assertEqual(self.controls.plan_ids, ())
+        self.assertTrue(self.controls.council_button.instate(('disabled',)))
+        self.council.assert_not_called()
+
+    def test_discovery_empty_and_malformed_results_never_enable_review(self):
+        self.controls.load()
+        for result in ((), ('9'*64, '9'*64), ('bad',), ['9'*64], ('9'*64,)*101):
+            self.plans.return_value = result
+            self.controls.discover_plans()
+            self.assertEqual(self.controls.plan_ids, ())
+            self.assertTrue(self.controls.council_button.instate(('disabled',)))
+            self.assertEqual(self.controls.plan_entry.get(), '')
+        self.council.assert_not_called()
+
+    def test_discovery_scope_change_during_callback_does_not_publish(self):
+        self.controls.load()
+        def changed(**kwargs):
+            self.controls.clear()
+            return ('9'*64,)
+        self.plans.side_effect = changed
+        self.controls.discover_plans()
+        self.assertIsNone(self.controls.context)
+        self.assertEqual(self.controls.plan_ids, ())
+        self.assertTrue(self.controls.council_button.instate(('disabled',)))
+        self.council.assert_not_called()

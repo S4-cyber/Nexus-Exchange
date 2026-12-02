@@ -134,26 +134,33 @@ class SecCandidateControls:
     """Transient inline selection after one completed provider report."""
     def __init__(self, parent, *, window, status, write_details, blocked, scope_current,
                  select_file, read_qualification, compiled_archive_path, confirm=None,
-                 council_review=None):
+                 council_review=None, council_plans=None):
         self.window, self.status, self.write_details = window, status, write_details
         self.blocked, self.scope_current = blocked, scope_current
         self.select_file, self.read_qualification = select_file, read_qualification
         self.archive = compiled_archive_path
         self.confirm = messagebox.askyesno if confirm is None else confirm
         self.frame = ttk.Frame(parent)
-        self.load_button = ttk.Button(self.frame, text='Load corporate candidate files', command=self.load)
+        candidate_row = ttk.Frame(self.frame)
+        candidate_row.pack(fill='x')
+        self.load_button = ttk.Button(candidate_row, text='Load corporate candidate files', command=self.load)
         self.load_button.pack(side='left')
-        self.selector = ttk.Combobox(self.frame, state='readonly', width=35)
+        self.selector = ttk.Combobox(candidate_row, state='readonly', width=35)
         self.selector.pack(side='left', padx=5, fill='x', expand=True)
-        self.attach_button = ttk.Button(self.frame, text='Attach selected metadata', command=self.attach)
+        self.attach_button = ttk.Button(candidate_row, text='Attach selected metadata', command=self.attach)
         self.attach_button.pack(side='left')
         self.council_review = council_review
-        self.plan_entry = self.council_button = None
-        if council_review is not None:
-            # Keep the saved-plan input within the same transient controls.
-            self.plan_entry = ttk.Entry(self.frame, width=18)
-            self.plan_entry.pack(side='left', padx=5)
-            self.council_button = ttk.Button(self.frame, text='Review saved Council plan',
+        self.council_plans = council_plans
+        self.plan_entry = self.council_button = self.plan_find_button = None
+        if council_review is not None and council_plans is not None:
+            plan_row = ttk.Frame(self.frame)
+            plan_row.pack(fill='x', pady=(4, 0))
+            self.plan_find_button = ttk.Button(plan_row, text='Find saved Council plans',
+                                               command=self.discover_plans)
+            self.plan_find_button.pack(side='left')
+            self.plan_entry = ttk.Combobox(plan_row, state='readonly', width=35)
+            self.plan_entry.pack(side='left', padx=5, fill='x', expand=True)
+            self.council_button = ttk.Button(plan_row, text='Review selected plan',
                                              command=self.attach_council)
             self.council_button.pack(side='left')
         self.clear()
@@ -166,10 +173,15 @@ class SecCandidateControls:
         self.selector.set('')
         self.selector.configure(values=())
         self.attach_button.state(('disabled',))
+        self._clear_plans()
+        if self.plan_find_button is not None:
+            self.plan_find_button.state(('disabled',))
+
+    def _clear_plans(self):
+        self.plan_ids = ()
         if self.plan_entry is not None:
-            self.plan_entry.state(('!disabled',))
-            self.plan_entry.delete(0, 'end')
-            self.plan_entry.state(('disabled',))
+            self.plan_entry.set('')
+            self.plan_entry.configure(values=(), state='disabled')
             self.council_button.state(('disabled',))
 
     def set_report(self, receipt, report, cik):
@@ -197,11 +209,9 @@ class SecCandidateControls:
         self.selector.set('')
         self.selector.configure(values=())
         self.attach_button.state(('disabled',))
-        if self.plan_entry is not None:
-            self.plan_entry.state(('!disabled',))
-            self.plan_entry.delete(0, 'end')
-            self.plan_entry.state(('disabled',))
-            self.council_button.state(('disabled',))
+        self._clear_plans()
+        if self.plan_find_button is not None:
+            self.plan_find_button.state(('disabled',))
         def current():
             return self.current(token, context)
         try:
@@ -221,9 +231,8 @@ class SecCandidateControls:
             self.selector.configure(values=preview.supplier_keys)
             self.selector.current(0)
             self.attach_button.state(('!disabled',))
-            if self.plan_entry is not None:
-                self.plan_entry.state(('!disabled',))
-                self.council_button.state(('!disabled',))
+            if self.plan_find_button is not None:
+                self.plan_find_button.state(('!disabled',))
             self.status.configure(text='Select one historical supplier key. All candidates remain held.')
             self.write_details('\n'.join(('HISTORICAL CANDIDATE PREVIEW — NO AUTHORITY',
                 'Declaration SHA-256: ' + digest, 'Buyer key: ' + qualification.buyer_key,
@@ -270,21 +279,68 @@ class SecCandidateControls:
             if token is self.generation:
                 self.running = False
 
+    def discover_plans(self):
+        """Read the bounded local list only with explicit, generation-bound consent."""
+        if self.running or self.preview is None or self.plan_find_button is None:
+            return
+        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        key = self.selector.get()
+        self._clear_plans()
+        self.running = True
+
+        def current():
+            return (self.current(token, context) and self.preview is preview
+                    and self.paths is paths and self.selector.get() == key
+                    and key in preview.supplier_keys)
+
+        try:
+            if not current():
+                raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
+            approved = self.confirm('Find saved Council plans',
+                'Read the local saved plans for this exact procurement and current owner profile? '
+                'No network, new records, scoring change or commercial permission.\n\n'
+                'Opportunity key: ' + preview.receipt.opportunity_key
+                + '\nManifest SHA-256: ' + preview.receipt.manifest_sha256,
+                parent=self.window.winfo_toplevel(), default=messagebox.NO)
+            if approved is not True or not current():
+                raise ValueError('ATLAS_CANDIDATE_CANCELLED')
+            ids = self.council_plans(preview=preview, compiled_path=paths[0], confirmed=True)
+            if (not current() or type(ids) is not tuple or len(ids) > 100
+                    or any(not _digest(plan_id) for plan_id in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError('ATLAS_CANDIDATE_PLAN_LIST_INVALID')
+            self.plan_ids = ids
+            if ids:
+                self.plan_entry.configure(values=ids, state='readonly')
+                self.council_button.state(('!disabled',))
+                self.status.configure(text='Select a saved Council plan. All commercial actions held.')
+            else:
+                self.status.configure(text='No saved Council plans for this exact current scope.')
+        except _ERRORS:
+            if self.window.winfo_exists() and token is self.generation:
+                self._clear_plans()
+                self.status.configure(text='Saved plan discovery cancelled, rejected or scope changed.')
+        finally:
+            if token is self.generation:
+                self.running = False
+
     def attach_council(self):
         """Consume an explicit saved-plan selection through the trusted owner runtime."""
-        if self.running or self.preview is None or self.council_review is None:
+        if self.running or self.preview is None or self.plan_entry is None:
             return
         token, context, preview, paths = self.generation, self.context, self.preview, self.paths
         key, plan_id = self.selector.get(), self.plan_entry.get()
-        if not _digest(plan_id):
-            self.status.configure(text='Enter the exact 64-character saved Council plan ID.')
+        ids = self.plan_ids
+        if not _digest(plan_id) or plan_id not in ids:
+            self.status.configure(text='Select a plan from the current scoped discovery list.')
             return
         self.running = True
 
         def current():
             return (self.current(token, context) and self.preview is preview
                     and self.paths is paths and self.selector.get() == key
-                    and key in preview.supplier_keys and self.plan_entry.get() == plan_id)
+                    and key in preview.supplier_keys and self.plan_ids is ids
+                    and plan_id in ids and self.plan_entry.get() == plan_id)
 
         try:
             if not current():

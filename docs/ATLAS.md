@@ -537,3 +537,7 @@ Standalone Atlas now offers an inline exact saved Council plan ID and local-only
 
 ### Scoped saved-plan discovery backend (candidate)
 The owner runtime can enumerate at most 100 saved plan IDs from the exact current Contracts Finder observation and declared profile revision, using existing read-only stores and the selected manifest digest. Two bounded recalls must agree. A discovered ID is not an eligibility decision, consent token or permission; the existing exact review must still rerun. Native selection is not wired in this increment. No network calls or new storage.
+
+
+### Native scoped Council plan selector (candidate)
+Atlas now places the saved-plan controls on a separate inline row. Find saved Council plans requests default-No consent, recalls only the bounded exact local scope and displays a read-only list with no automatic selection. Refresh clears the previous list; empty, malformed, cancelled or changed scope results cannot enable review. Explicitly select a returned plan and confirm the existing independent revalidation. No network, writes, scoring or authority; no manual ID bypass. Native verification pending.
