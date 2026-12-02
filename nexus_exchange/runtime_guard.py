@@ -738,10 +738,26 @@ class RuntimeGuard:
                                          compiled_path, declaration_path, draft_id,
                                          recipient_id, confirmed=None):
         """Read-only exact local linkage, never a sent or authenticated message."""
+        return self._council_corporate_history(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, draft_id=draft_id,
+            recipient_id=recipient_id, confirmed=confirmed, discover=False)
+
+    def council_corporate_correspondence_candidates(self, plan_id, *, preview,
+            supplier_key, compiled_path, declaration_path, confirmed=None):
+        """Discover bounded held local links; never select or authorize a recipient."""
+        return self._council_corporate_history(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, draft_id=None,
+            recipient_id=None, confirmed=confirmed, discover=True)
+
+    def _council_corporate_history(self, plan_id, *, preview, supplier_key,
+            compiled_path, declaration_path, draft_id, recipient_id, confirmed, discover):
         from hashlib import sha256
         from .atlas import normalize_party
         from .atlas_workspace import parse_correlation_declarations
         from .corporate_correspondence_link import link_history
+        from .corporate_history_discovery import discover_history
         from .corporate_inquiry import prepare_corporate_inquiry
         from .deliverable_files import read_selected_csv
         from .digital_deliverable import JSON_SOURCE
@@ -769,14 +785,22 @@ class RuntimeGuard:
             try:
                 adapter = OperatorScenario(self._directory, halt_check=halted,
                                            clock=self._clock)
+                if discover:
+                    return discover_history(adapter, inquiry=inquiry,
+                        observation_sha256=context["corporate"]["scout_sha256"],
+                        supplier_profile_sha256=supplier_digest(party),
+                        supplier_name=party.name)
                 return adapter.correspondence_snapshot(plan_id, draft_id, recipient_id)
             finally:
                 self._operator_active = False
 
         permit()
-        for identity in (plan_id, supplier_key, draft_id, recipient_id):
+        for identity in (plan_id, supplier_key):
             _hash(identity)
-        before = recall()
+        if not discover:
+            _hash(draft_id)
+            _hash(recipient_id)
+        before = None if discover else recall()
         context = self.council_corporate_context(plan_id, preview=preview,
             supplier_key=supplier_key, compiled_path=compiled_path,
             declaration_path=declaration_path, confirmed=True)
@@ -801,9 +825,14 @@ class RuntimeGuard:
             return selected[0]
 
         party = declaration()
+        if discover:
+            before = recall()
         current = recall()
         if before != current or declaration() != party:
             raise ValueError("correspondence scope changed; review again")
+        if discover:
+            permit()
+            return current
         result = link_history(inquiry=inquiry,
             observation_sha256=context["corporate"]["scout_sha256"],
             supplier_profile_sha256=supplier_digest(party), supplier_name=party.name,

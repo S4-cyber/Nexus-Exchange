@@ -321,6 +321,22 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
             self.assertIs(result["inquiry_saved_as_rfq"], False)
             self.assertIs(result["send_enabled"], False)
             self.assertNotIn("quotes@example.test", json.dumps(result))
+            discovery_args = {k: v for k, v in args.items()
+                              if k not in ("draft_id", "recipient_id")}
+            with patch("nexus_exchange.sec_company._request",
+                       side_effect=AssertionError("no provider acquisition")):
+                candidates = guard.council_corporate_correspondence_candidates(
+                    self.plan_id, **discovery_args)
+            self.assertEqual(candidates, (result,))
+            with self.assertRaises(PermissionError):
+                guard.council_corporate_correspondence_candidates(
+                    self.plan_id, **dict(discovery_args, confirmed=False))
+            with patch("nexus_exchange.corporate_history_discovery.discover_history",
+                       side_effect=[candidates, ()]):
+                with self.assertRaisesRegex(ValueError, "correspondence scope changed"):
+                    guard.council_corporate_correspondence_candidates(
+                        self.plan_id, **discovery_args)
+            self.assertFalse(guard._operator_active)
             with self.assertRaises(PermissionError):
                 guard.council_corporate_correspondence(self.plan_id,
                                                        **dict(args, confirmed=False))
