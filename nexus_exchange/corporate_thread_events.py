@@ -21,13 +21,23 @@ def _pin(value):
 
 
 def _stamp(value):
-    if type(value) is not str or len(value) != 32:
+    if type(value) is not str or len(value) != 32 or not value.endswith('+00:00'):
         raise ValueError('invalid event timestamp')
     parsed = datetime.fromisoformat(value)
     if (parsed.utcoffset() is None or
             parsed.astimezone(timezone.utc).isoformat(timespec='microseconds') != value):
         raise ValueError('noncanonical event timestamp')
     return value
+
+
+def validate_thread_root(thread_id, draft_id, recipient_id, created_at):
+    """Bind the event chain root to its exact retained draft, recipient and creation time."""
+    identity = dict(format='nexus-correspondence-thread-v1', draft_id=_pin(draft_id),
+                    recipient_id=_pin(recipient_id), created_at=_stamp(created_at))
+    expected = sha256(json.dumps(identity, sort_keys=True, separators=(',', ':'),
+        ensure_ascii=True).encode('ascii')).hexdigest()
+    if _pin(thread_id) != expected:
+        raise ValueError('thread root does not match retained scope')
 
 
 def project_events(thread_id, head_sha256, created_at, events):

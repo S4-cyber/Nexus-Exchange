@@ -17,6 +17,10 @@ def fixture():
         supplier=supplier, supplier_profile_sha256='1'*64), recipient={'organization_name':'Synthetic supplier'})
     thread = dict(thread_id='3'*64, head_sha256='3'*64, draft_id='e'*64, recipient_id='2'*64,
                   created_at='2026-12-02T00:00:00.000000+00:00', events=[])
+    root = hashlib.sha256(json.dumps(dict(format='nexus-correspondence-thread-v1',
+        draft_id=thread['draft_id'], recipient_id=thread['recipient_id'], created_at=thread['created_at']),
+        sort_keys=True, ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
+    thread.update(thread_id=root, head_sha256=root)
     return dict(inquiry=inquiry, observation_sha256='f'*64, supplier_profile_sha256='1'*64,
                 supplier_name='Synthetic supplier', draft_id='e'*64, recipient_id='2'*64,
                 review_scope_sha256='5'*64,
@@ -28,7 +32,7 @@ class CorrespondenceLinkTests(unittest.TestCase):
         args = fixture()
         result = link_history(**args)
         self.assertEqual(result, link_history(**copy.deepcopy(args)))
-        self.assertEqual(result['thread_head_sha256'], '3'*64)
+        self.assertEqual(result['thread_head_sha256'], args['snapshot']['thread']['thread_id'])
         self.assertEqual(result['review_scope_sha256'], '5'*64)
         self.assertTrue(result['historical_only'])
         for flag in ('external_authority', 'send_enabled', 'recipient_verified',
@@ -61,6 +65,12 @@ class CorrespondenceLinkTests(unittest.TestCase):
             link_history(**args)
         args = fixture()
         args['snapshot']['recipient']['scope']['supplier_profile_sha256'] = '9'*64
+        with self.assertRaises(ValueError):
+            link_history(**args)
+
+    def test_reject_rehashed_wrong_thread_root(self):
+        args = fixture()
+        args['snapshot']['thread'].update(thread_id='9'*64, head_sha256='9'*64)
         with self.assertRaises(ValueError):
             link_history(**args)
 

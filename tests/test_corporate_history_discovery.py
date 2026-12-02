@@ -17,6 +17,10 @@ def fixture():
         supplier=supplier, supplier_profile_sha256='1'*64), recipient={'organization_name':'Synthetic supplier', 'email':'quotes@example.test'})
     thread = dict(thread_id='3'*64, head_sha256='3'*64, draft_id='e'*64, recipient_id='2'*64,
                   created_at='2026-12-02T00:00:00.000000+00:00', events=[])
+    root = hashlib.sha256(json.dumps(dict(format='nexus-correspondence-thread-v1',
+        draft_id=thread['draft_id'], recipient_id=thread['recipient_id'], created_at=thread['created_at']),
+        sort_keys=True, ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
+    thread.update(thread_id=root, head_sha256=root)
     return dict(inquiry=inquiry, observation_sha256='f'*64, supplier_profile_sha256='1'*64,
                 supplier_name='Synthetic supplier', review_scope_sha256='5'*64), draft, recipient, thread
 

@@ -364,7 +364,7 @@ class CandidateControlsTests(unittest.TestCase):
     def test_native_history_drift_clears_selection_without_publication(self):
         from test_corporate_history_display import link
         self.history_discovery.return_value = (link(plan_id='9'*64, supplier_key=SUPPLIER),)
-        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER, thread_id='0'*64)
+        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER, thread_created_at='2026-12-02T00:00:01.000000+00:00')
         self.controls.load()
         self.controls.discover_plans()
         self.controls.plan_entry.current(0)

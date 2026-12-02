@@ -3,7 +3,7 @@ from hashlib import sha256
 import json
 import re
 
-from .corporate_thread_events import project_events
+from .corporate_thread_events import project_events, validate_thread_root
 
 _PINS = ('plan_id', 'profile_revision', 'observation_sha256', 'supplier_key',
          'supplier_profile_sha256', 'review_scope_sha256', 'context_sha256', 'preview_sha256', 'draft_id',
@@ -23,6 +23,7 @@ def validate_history_link(row, *, plan_id, supplier_key):
             or any(row[k] is not False for k in _FALSE)
             or row['plan_id'] != plan_id or row['supplier_key'] != supplier_key):
         raise ValueError('invalid held correspondence projection')
+    validate_thread_root(row['thread_id'], row['draft_id'], row['recipient_id'], row['thread_created_at'])
     events = project_events(row['thread_id'], row['thread_head_sha256'],
                             row['thread_created_at'], row['events'])
     payload = {k: v for k, v in row.items() if k != 'linkage_sha256'}

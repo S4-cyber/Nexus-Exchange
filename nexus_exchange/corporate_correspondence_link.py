@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 import re
 
-from .corporate_thread_events import project_events
+from .corporate_thread_events import project_events, validate_thread_root
 
 
 def _pin(value):
@@ -43,6 +43,7 @@ def link_history(*, inquiry, observation_sha256, supplier_profile_sha256,
                 or recipient['recipient']['organization_name'] != supplier_name
                 or thread['draft_id'] != draft_id or thread['recipient_id'] != recipient_id):
             raise ValueError('correspondence outside exact selected scope')
+        validate_thread_root(thread['thread_id'], draft_id, recipient_id, thread['created_at'])
         result = dict(format='nexus-corporate-correspondence-link-v1', plan_id=plan_id,
             profile_revision=revision, observation_sha256=observation_sha256,
             supplier_key=key, supplier_profile_sha256=supplier_profile_sha256,
