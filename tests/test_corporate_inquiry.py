@@ -3,7 +3,8 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 
-from nexus_exchange.corporate_inquiry import prepare_corporate_inquiry
+from nexus_exchange.corporate_inquiry import (prepare_corporate_inquiry,
+                                               render_corporate_inquiry_preview)
 
 
 def pin(value):
@@ -109,3 +110,23 @@ class CorporateInquiryTests(unittest.TestCase):
             seal(packet, 'packet_sha256')
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.prepare(seal(context, 'context_sha256'))
+
+    def test_native_projection_requires_canonical_held_text(self):
+        result = self.prepare(fixture())
+        def render(value):
+            return render_corporate_inquiry_preview(value, plan_id=pin('plan'),
+                                                     supplier_key=pin('supplier'))
+        self.assertEqual(render(result), result['body'])
+        for key, value in (('body', 'Send now'), ('recipient', 'unverified'),
+                           ('supplier_key', pin('other')), ('send_enabled', 0),
+                           ('draft_only', 1), ('extra', 'untrusted')):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                render(seal(dict(result, **{key: value}), 'preview_sha256'))
+        changed = deepcopy(result)
+        changed['review'].reverse()
+        with self.assertRaises(ValueError):
+            render(seal(changed, 'preview_sha256'))
+        changed = deepcopy(result)
+        changed['context_sha256'] = pin('changed')
+        with self.assertRaises(ValueError):
+            render(changed)

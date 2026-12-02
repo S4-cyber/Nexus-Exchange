@@ -1851,7 +1851,8 @@ def main(*, data_directory=None, gui_smoke=False):
             compiled_archive_path=(directory / "archive.sqlite3").absolute(),
             dispatch_sec=sec_dispatch.start,
             council_review=stop.council_corporate_context,
-            council_plans=stop.council_corporate_plan_summaries)).pack(side="left", padx=5)
+            council_plans=stop.council_corporate_plan_summaries,
+            council_inquiry=stop.council_corporate_inquiry)).pack(side="left", padx=5)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)

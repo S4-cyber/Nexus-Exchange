@@ -115,3 +115,45 @@ def prepare_corporate_inquiry(context, *, plan_id, supplier_key):
         external_authority=False, send_enabled=False, recipient_verified=False,
         execution_eligible=False, independently_verified=False, current_decision=False)
     return dict(payload, preview_sha256=_digest(payload))
+
+
+def render_corporate_inquiry_preview(value, *, plan_id, supplier_key):
+    """Render only canonical, held inquiry text for the selected local scope."""
+    flags = ('external_authority', 'send_enabled', 'recipient_verified',
+             'execution_eligible', 'independently_verified', 'current_decision')
+    keys = {'format', 'plan_id', 'supplier_key', 'profile_revision', 'context_sha256',
+            'recipient', 'body', 'review', 'historical_only', 'draft_only',
+            'preview_sha256', *flags}
+    _pin(plan_id)
+    _pin(supplier_key)
+    if (type(value) is not dict or set(value) != keys
+            or value['format'] != 'nexus-corporate-inquiry-preview-v1'
+            or value['plan_id'] != plan_id or value['supplier_key'] != supplier_key
+            or value['recipient'] is not None or value['historical_only'] is not True
+            or value['draft_only'] is not True or any(value[f] is not False for f in flags)):
+        raise ValueError('invalid held inquiry preview')
+    _pin(value['profile_revision'])
+    _pin(value['context_sha256'])
+    states = ('UNKNOWN_ASSUMPTION', 'MISSING_REFERENCE', 'REFERENCES_UNVERIFIED')
+    topics = tuple(row[0] for row in _TOPICS)
+    rows = value['review']
+    if type(rows) is not list or len(rows) != len(topics):
+        raise ValueError('invalid inquiry review')
+    order = []
+    for row in rows:
+        if (type(row) is not dict or set(row) != {'topic', 'state'}
+                or type(row['topic']) is not str or row['topic'] not in topics
+                or type(row['state']) is not str or row['state'] not in states):
+            raise ValueError('invalid inquiry review')
+        order.append((states.index(row['state']), topics.index(row['topic'])))
+    if len({index for _, index in order}) != len(topics) or order != sorted(order):
+        raise ValueError('invalid inquiry review order')
+    body = '\n'.join(['DRAFT ONLY - internal inquiry preview; recipient not verified.',
+        'Please clarify whether there is a current opportunity and what requirements apply.',
+        'Please confirm the appropriate organization and authorized contact for any future inquiry.',
+        *(_TOPICS[index][2] for _, index in order),
+        'This is an inquiry only, not an order, acceptance, or commitment.'])
+    if type(value['body']) is not str or value['body'] != body:
+        raise ValueError('noncanonical inquiry text')
+    _sealed(value, 'preview_sha256', flags)
+    return body

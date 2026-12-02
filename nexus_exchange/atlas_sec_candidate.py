@@ -12,6 +12,7 @@ from .atlas_sec_provider import SecProviderReview
 from .ocds_parties import OrganizationQualification, OrganizationReview, CorrelatedSupplier
 from .organization_memory import ClaimReceipt
 from .corporate_plan_summary import comparison_text, plan_choices
+from .corporate_inquiry import render_corporate_inquiry_preview
 
 _ERRORS = (OSError, ValueError, TypeError, RecursionError, sqlite3.Error)
 
@@ -135,7 +136,7 @@ class SecCandidateControls:
     """Transient inline selection after one completed provider report."""
     def __init__(self, parent, *, window, status, write_details, blocked, scope_current,
                  select_file, read_qualification, compiled_archive_path, confirm=None,
-                 council_review=None, council_plans=None):
+                 council_review=None, council_plans=None, council_inquiry=None):
         self.window, self.status, self.write_details = window, status, write_details
         self.blocked, self.scope_current = blocked, scope_current
         self.select_file, self.read_qualification = select_file, read_qualification
@@ -152,6 +153,8 @@ class SecCandidateControls:
         self.attach_button.pack(side='left')
         self.council_review = council_review
         self.council_plans = council_plans
+        self.council_inquiry = council_inquiry
+        self.inquiry_button = None
         self.plan_entry = self.council_button = self.plan_find_button = None
         if council_review is not None and council_plans is not None:
             plan_row = ttk.Frame(self.frame)
@@ -164,6 +167,12 @@ class SecCandidateControls:
             self.council_button = ttk.Button(plan_row, text='Review selected plan',
                                              command=self.attach_council)
             self.council_button.pack(side='left')
+            if council_inquiry is not None:
+                inquiry_row = ttk.Frame(self.frame)
+                inquiry_row.pack(fill='x', pady=(4, 0))
+                self.inquiry_button = ttk.Button(inquiry_row, text='Preview draft inquiry',
+                                                 command=self.draft_inquiry)
+                self.inquiry_button.pack(side='left')
         self.clear()
         self.selector.bind('<<ComboboxSelected>>', self._supplier_changed)
 
@@ -192,6 +201,8 @@ class SecCandidateControls:
             self.plan_entry.set('')
             self.plan_entry.configure(values=(), state='disabled')
             self.council_button.state(('disabled',))
+        if self.inquiry_button is not None:
+            self.inquiry_button.state(('disabled',))
 
     def set_report(self, receipt, report, cik):
         self.clear()
@@ -325,6 +336,8 @@ class SecCandidateControls:
             if ids:
                 self.plan_entry.configure(values=labels, state='readonly')
                 self.council_button.state(('!disabled',))
+                if self.inquiry_button is not None:
+                    self.inquiry_button.state(('!disabled',))
                 self.status.configure(text='Select a saved plan; displayed terms are historical assumptions. All actions held.')
             else:
                 self.status.configure(text='No saved Council plans for this exact current scope.')
@@ -347,6 +360,14 @@ class SecCandidateControls:
 
     def attach_council(self):
         """Consume an explicit saved-plan selection through the trusted owner runtime."""
+        self._review_selected_plan(inquiry=False)
+
+    def draft_inquiry(self):
+        """Preview a recipient-free inquiry through the same scoped selection."""
+        if self.inquiry_button is not None:
+            self._review_selected_plan(inquiry=True)
+
+    def _review_selected_plan(self, *, inquiry):
         if self.running or self.preview is None or self.plan_entry is None:
             return
         token, context, preview, paths = self.generation, self.context, self.preview, self.paths
@@ -367,24 +388,37 @@ class SecCandidateControls:
         try:
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
-            approved = self.confirm('Review saved Council plan',
-                'Re-read both local files and the exact saved Council plan? Historical context only; '
-                'no network, storage, scoring change or commercial permission.\n\n'
-                'Plan ID: ' + plan_id + '\nSupplier key: ' + key
+            title = 'Preview draft inquiry' if inquiry else 'Review saved Council plan'
+            prompt = ('Re-read both local files and the exact saved Council plan to preview a '
+                      'recipient-free, nonbinding local inquiry? No sending, storage or authority.\n\n'
+                      if inquiry else
+                      'Re-read both local files and the exact saved Council plan? Historical context only; '
+                      'no network, storage, scoring change or commercial permission.\n\n')
+            approved = self.confirm(title, prompt
+                + 'Plan ID: ' + plan_id + '\nSupplier key: ' + key
                 + '\nDeclaration SHA-256: ' + preview.declaration_sha256
                 + '\nResponse SHA-256: ' + preview.report.response_sha256,
                 parent=self.window.winfo_toplevel(), default=messagebox.NO)
             if approved is not True or not current():
                 raise ValueError('ATLAS_CANDIDATE_CANCELLED')
-            result = self.council_review(plan_id, preview=preview, supplier_key=key,
+            callback = self.council_inquiry if inquiry else self.council_review
+            result = callback(plan_id, preview=preview, supplier_key=key,
                 compiled_path=paths[0], declaration_path=paths[1], confirmed=True)
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
-            self._finish(token, 'Saved Council plan reviewed locally. All commercial actions held.',
-                'HISTORICAL CORPORATE CONTEXT — NOT A CURRENT DECISION\n'
-                + json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+            if inquiry:
+                body = render_corporate_inquiry_preview(result, plan_id=plan_id, supplier_key=key)
+                if not current():
+                    raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
+                self._finish(token, 'Local inquiry preview only. Recipient unverified; all actions held.', body)
+            else:
+                self._finish(token, 'Saved Council plan reviewed locally. All commercial actions held.',
+                    'HISTORICAL CORPORATE CONTEXT — NOT A CURRENT DECISION\n'
+                    + json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
         except _ERRORS:
-            self._finish(token, 'Council corporate context cancelled, rejected or scope changed. Recall again.')
+            message = ('Inquiry preview cancelled, rejected or scope changed. Recall again.' if inquiry else
+                       'Council corporate context cancelled, rejected or scope changed. Recall again.')
+            self._finish(token, message)
         finally:
             if token is self.generation:
                 self.running = False

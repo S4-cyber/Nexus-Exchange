@@ -115,10 +115,12 @@ class CandidateControlsTests(unittest.TestCase):
                                                 '200.00', 7)
                                for plan_id in ('9'*64, '8'*64))
         self.plans = Mock(return_value=self.summaries)
+        self.inquiry = Mock(return_value=sentinel.inquiry)
         self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
             write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
             select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
-            confirm=self.confirm, council_review=self.council, council_plans=self.plans)
+            confirm=self.confirm, council_review=self.council, council_plans=self.plans,
+            council_inquiry=self.inquiry)
         self.controls.set_report(RECEIPT, REPORT, '124')
         boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
         self.join = boundary.start()
@@ -269,3 +271,63 @@ class CandidateControlsTests(unittest.TestCase):
         self.assertTrue(self.controls.council_button.instate(('disabled',)))
         self.assertNotIn('12.50', self.text.call_args.args[0])
         self.council.assert_not_called()
+
+    def test_native_inquiry_dispatch_consumes_exact_selection(self):
+        self.controls.load()
+        self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
+        self.controls.discover_plans()
+        self.controls.draft_inquiry()
+        self.inquiry.assert_not_called()
+        self.controls.plan_entry.current(1)
+        with patch('nexus_exchange.atlas_sec_candidate.render_corporate_inquiry_preview',
+                   return_value='DRAFT ONLY') as render:
+            self.controls.inquiry_button.invoke()
+        self.inquiry.assert_called_once_with('8'*64, preview=preview(), supplier_key=SUPPLIER,
+            compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
+        render.assert_called_once_with(sentinel.inquiry, plan_id='8'*64, supplier_key=SUPPLIER)
+        self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
+        self.assertEqual(self.text.call_args.args[0], 'DRAFT ONLY')
+        self.assertIsNone(self.controls.paths)
+        self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
+        self.council.assert_not_called()
+
+    def test_inquiry_scope_change_during_confirmation_prevents_dispatch(self):
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.current(0)
+        def changed(*args, **kwargs):
+            self.controls.plan_entry.current(1)
+            return True
+        self.confirm.side_effect = changed
+        self.controls.draft_inquiry()
+        self.inquiry.assert_not_called()
+        self.assertIsNone(self.controls.paths)
+        self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
+
+    def test_inquiry_malformed_response_or_permission_denial_never_displays(self):
+        for denied in (False, True):
+            self.controls.set_report(RECEIPT, REPORT, '124')
+            self.picker.side_effect = ['compiled.json', 'declaration.json']
+            self.controls.load()
+            self.controls.discover_plans()
+            self.controls.plan_entry.current(0)
+            self.inquiry.side_effect = PermissionError('denied') if denied else None
+            self.inquiry.return_value = {'body': 'untrusted instructions', 'send_enabled': True}
+            self.controls.draft_inquiry()
+            self.assertEqual(self.text.call_args.args[0], '')
+            self.assertIsNone(self.controls.paths)
+            self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
+
+    def test_inquiry_scope_invalidation_during_runtime_prevents_publication(self):
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.current(0)
+        def changed(*args, **kwargs):
+            self.controls.clear()
+            return sentinel.inquiry
+        self.inquiry.side_effect = changed
+        with patch('nexus_exchange.atlas_sec_candidate.render_corporate_inquiry_preview') as render:
+            self.controls.draft_inquiry()
+        render.assert_not_called()
+        self.assertIsNone(self.controls.context)
+        self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
