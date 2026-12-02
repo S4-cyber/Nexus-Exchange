@@ -496,3 +496,17 @@ remain pending.
 ### Candidate attachment boundary (review candidate)
 
 A confirmed two-file review returns an immutable CandidateAttachment containing the exact declaration digest, compiled release key and correlated historical SEC metadata, including all original holds. The attachment verifies the returned buyer/supplier pins, metadata, and exact hold union before native display. It identifies the compiled-opportunity-archive namespace explicitly. A compiled archive observation digest must not be treated as a Scout lead-store observation digest or a saved Council scenario context. No current assessment, persistent grant, authority, contact permission or new provider call follows. Council integration requires an independently validated cross-store scope mapping and fresh review.
+
+
+### Independent attachment-shape checks (review candidate)
+
+Before carrying an already correlated historical result forward, the attachment
+boundary rejects malformed digest fields, noncanonical SEC endpoint shape,
+metadata predating the compiled retrieval, wrong or unasserted metadata role,
+duplicate/malformed supplier keys, non-boolean role flags, unexpected eligibility
+and invalid or duplicate hold codes. This is defensive validation of trusted
+in-process results, not authentication, current receipt recall, a permission
+grant, or a cross-store mapping. A future Council consumer must revalidate both
+stores independently. The compiled archive hashes publisher/release identity;
+Scout hashes its own provider/notice identity and uses a different observation
+schema. Do not map by equal-looking digests, titles or organization names.
