@@ -42,6 +42,7 @@ class SecEvidenceControls:
         self.confirm_provider = messagebox.askyesno if confirm_provider is None else confirm_provider
         self.ask_requester = simpledialog.askstring if ask_requester is None else ask_requester
         self.cancel_provider = None
+        self.candidate_controls = None
         self.frame = ttk.Frame(parent)
         ttk.Label(self.frame, text='Recalled SEC claim').pack(side='left')
         self.selector = ttk.Combobox(self.frame, state='readonly', width=30)
@@ -66,6 +67,8 @@ class SecEvidenceControls:
     def clear(self):
         self.generation = object()
         self.cancel_pending()
+        if self.candidate_controls is not None:
+            self.candidate_controls.clear()
         self.receipt = None
         self.claims = ()
         self.displayed = None
@@ -239,6 +242,8 @@ class SecEvidenceControls:
             self.status.configure(text=message)
             self.write_details('' if result is None else sec_provider_text(result))
             self.has_report = result is not None
+            if result is not None and self.candidate_controls is not None:
+                self.candidate_controls.set_report(receipt, result, cik)
 
         def deliver(outcome):
             if outcome.state == 'COMPLETE' and current() and outcome.result is not None:

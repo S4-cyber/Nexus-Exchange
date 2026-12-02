@@ -1,0 +1,139 @@
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import unittest
+from unittest.mock import Mock, patch, sentinel
+import tkinter as tk
+from tkinter import ttk
+
+from nexus_exchange.atlas_sec_candidate import (prepare_candidate_preview, confirm_candidate_preview,
+                                                SecCandidateControls)
+from nexus_exchange.atlas_sec_correlation import CorrelatedSecMetadata
+from nexus_exchange.atlas_sec_provider import SecProviderReview
+from nexus_exchange.ocds_parties import OrganizationReview, OrganizationQualification, CorrelatedSupplier
+from nexus_exchange.organization_memory import ClaimReceipt
+
+NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
+BUYER, SUPPLIER, OTHER, DIGEST = 'a'*64, 'b'*64, 'c'*64, 'd'*64
+RECEIPT = ClaimReceipt('1'*64, '2'*64, '3'*64, NOW, ())
+EVIDENCE = OrganizationReview(RECEIPT.opportunity_key, '4'*64, RECEIPT.manifest_sha256,
+    'https://example.org/compiled', NOW, NOW, (), ('SOURCE_ASSERTED_ORGANIZATIONS_ONLY',),
+    archive_observation_sha256=RECEIPT.observation_sha256)
+QUALIFICATION = OrganizationQualification(EVIDENCE, BUYER, True,
+    (CorrelatedSupplier(SUPPLIER, True, ('SUPPLIER_CAPACITY_INSUFFICIENT',)),
+     CorrelatedSupplier(OTHER, False, ('SUPPLIER_ROLE_NOT_ASSERTED_IN_MANIFEST',))))
+REPORT = SecProviderReview(RECEIPT.opportunity_key, RECEIPT.manifest_sha256,
+    RECEIPT.observation_sha256, SUPPLIER, 'supplier', 'https://data.sec.gov/submissions/CIK0000000124.json',
+    '5'*64, NOW, ('SOURCE_ASSERTIONS_ONLY',))
+RESULT = CorrelatedSecMetadata(BUYER, SUPPLIER, REPORT, ('SUPPLIER_CAPACITY_INSUFFICIENT',))
+
+
+def preview(report=REPORT):
+    return prepare_candidate_preview(RECEIPT, report, '124', QUALIFICATION, DIGEST)
+
+
+class CandidateTests(unittest.TestCase):
+    def setUp(self):
+        self.reader = Mock(return_value=(QUALIFICATION, DIGEST))
+        boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
+        self.join = boundary.start()
+        self.addCleanup(boundary.stop)
+
+    def confirm(self, **kw):
+        args = dict(read_qualification=self.reader, compiled_archive_path=sentinel.archive,
+                    approved=True, halt_check=lambda: False, clock=lambda: NOW)
+        args.update(kw)
+        return confirm_candidate_preview(preview(), SUPPLIER, **args)
+
+    def test_only_relevant_candidate_rows(self):
+        self.assertEqual(preview().supplier_keys, (SUPPLIER,))
+        self.assertEqual(preview(replace(REPORT, role='buyer', organization_key=BUYER)).supplier_keys,
+                         (SUPPLIER, OTHER))
+        for report in (replace(REPORT, organization_key='0'*64),
+                       replace(REPORT, observation_sha256='0'*64)):
+            with self.assertRaises(ValueError):
+                preview(report)
+
+    def test_fresh_declaration_bound_to_same_selected_candidate(self):
+        self.assertEqual(self.confirm(), RESULT)
+        self.assertEqual(self.reader.call_count, 1)
+        self.assertEqual(self.join.call_args.kwargs['qualification'], QUALIFICATION)
+        self.assertEqual(self.join.call_args.kwargs['selected_receipt'], RECEIPT)
+        self.assertEqual(self.join.call_args.kwargs['supplier_key'], SUPPLIER)
+        self.assertFalse(RESULT.external_authority)
+
+    def test_byte_or_qualification_drift_rejected_before_join(self):
+        for changed in ((QUALIFICATION, '0'*64),
+                        (replace(QUALIFICATION, suppliers=QUALIFICATION.suppliers[:1]), DIGEST)):
+            self.reader.return_value = changed
+            with self.assertRaises(ValueError):
+                self.confirm()
+        self.join.assert_not_called()
+
+    def test_denial_precedes_read_and_late_halt_precedes_join(self):
+        for approved in (False, None, 1):
+            with self.assertRaises(PermissionError):
+                self.confirm(approved=approved)
+        self.reader.assert_not_called()
+        halted = False
+        def reader(**kw):
+            nonlocal halted
+            halted = True
+            return QUALIFICATION, DIGEST
+        with self.assertRaises(PermissionError):
+            self.confirm(read_qualification=reader, halt_check=lambda: halted)
+        self.join.assert_not_called()
+
+    def test_clock_regression_during_selected_read_rejected(self):
+        times = iter((NOW, NOW-timedelta(seconds=1)))
+        def reader(**kw):
+            kw['clock']()
+            return QUALIFICATION, DIGEST
+        with self.assertRaises(ValueError):
+            self.confirm(read_qualification=reader, clock=lambda: next(times))
+        self.join.assert_not_called()
+
+
+class CandidateControlsTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError:
+            self.skipTest('native display unavailable')
+        self.addCleanup(self.root.destroy)
+        self.text = Mock()
+        self.read = Mock(return_value=(QUALIFICATION, DIGEST))
+        self.picker = Mock(side_effect=['compiled.json', 'declaration.json'])
+        self.confirm = Mock(return_value=True)
+        self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
+            write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
+            select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
+            confirm=self.confirm)
+        self.controls.set_report(RECEIPT, REPORT, '124')
+        boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
+        self.join = boundary.start()
+        self.addCleanup(boundary.stop)
+
+    def test_native_local_attachment_rechecks_then_consumes_context(self):
+        self.controls.load_button.invoke()
+        self.assertEqual(self.controls.selector.get(), SUPPLIER)
+        self.controls.attach_button.invoke()
+        self.assertEqual(self.read.call_count, 2)
+        self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
+        self.join.assert_called_once()
+        self.assertIn(DIGEST, self.text.call_args.args[0])
+        self.assertIn('ALL COMMERCIAL ACTIONS HELD', self.text.call_args.args[0])
+        self.assertIsNone(self.controls.context)
+        self.assertIsNone(self.controls.paths)
+        self.controls.attach_button.invoke()
+        self.join.assert_called_once()
+
+    def test_decline_or_invalidation_during_confirmation_never_joins(self):
+        self.controls.load()
+        def confirm(*args, **kwargs):
+            self.controls.clear()
+            return True
+        self.confirm.side_effect = confirm
+        self.controls.attach()
+        self.join.assert_not_called()
+        self.assertEqual(self.read.call_count, 1)
+        self.assertIsNone(self.controls.context)

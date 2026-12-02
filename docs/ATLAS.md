@@ -473,3 +473,21 @@ covered by the provider report. Non-boolean role flags and missing
 non-asserted-role holds reject the join. Legitimately unasserted roles stay
 held and visible; this does not establish legal identity, fresh capacity or
 contact permission.
+
+## Native historical corporate candidate attachment (review candidate)
+
+After a successful explicit SEC metadata read, standalone Atlas exposes
+**Load corporate candidate files**. Select a compiled manifest and its
+matching declaration file. The inline selector lists only the supplier
+covered by a supplier report, or candidates of the exact buyer covered by
+a buyer report. **Attach selected metadata** asks for default-No local-only
+confirmation. Both local files are freshly reviewed; the declaration digest
+and entire historical qualification must still match the preview. The
+existing correlation boundary recalls the exact receipt before and after
+the join. Changed files, stale receipt, changed selection, backward clock,
+halt or navigation withhold the result. No new network call, persistence or
+commercial authority occurs. Paths, preview and report context are transient
+and consumed after attachment or cancellation. The display preserves all
+candidate and provider holds. It is not a Council score or independently
+verified commercial identity. Council integration and independent acceptance
+remain pending.

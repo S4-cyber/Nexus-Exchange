@@ -19,6 +19,7 @@ from .atlas_memory_revoke import revoke_selected_receipt
 from .atlas_memory_retain import preview_selected_receipts, retain_selected_receipt
 from .atlas_retention_controls import RetentionControls
 from .atlas_sec_controls import SecEvidenceControls
+from .atlas_sec_candidate import SecCandidateControls
 from .atlas_sec_selected import review_selected_sec_evidence
 from .deliverable_files import read_selected_csv
 from .digital_deliverable import JSON_SOURCE
@@ -556,5 +557,17 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                     compiled_archive_path=compiled_archive_path, **kwargs)),
                 confirm_provider=confirm_sec_provider, ask_requester=ask_sec_requester)
             sec_controls.frame.pack(before=listing, fill="x", padx=12, pady=3)
+            if dispatch_sec is not None:
+                candidates = SecCandidateControls(content, window=window, status=status,
+                    write_details=write_details, blocked=retention_blocked,
+                    scope_current=lambda receipt: selected_receipt() ==
+                        (receipt.opportunity_key, receipt.manifest_sha256),
+                    select_file=filedialog.askopenfilename if select_file is None else select_file,
+                    read_qualification=lambda compiled, declarations, **kwargs:
+                        review_selected_correlation(compiled, declarations,
+                            compiled_archive_path=compiled_archive_path, **kwargs),
+                    compiled_archive_path=compiled_archive_path)
+                sec_controls.candidate_controls = candidates
+                candidates.frame.pack(before=listing, fill="x", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)
     return window
