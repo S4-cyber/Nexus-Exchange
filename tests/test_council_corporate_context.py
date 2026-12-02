@@ -82,3 +82,37 @@ class CorporateContextTests(unittest.TestCase):
             object.__setattr__(altered, 'external_authority', value)
             with self.assertRaises(ValueError):
                 self.build(review_link=lambda: altered)
+
+    def test_final_inspection_rejects_late_saved_plan_change(self):
+        changed = snapshot(held=True)
+        changed['context']['source'] = 'uk_contracts'
+        changed['scenario_sha256'] = '9'*64
+        rehash(changed)
+        inspect = Mock(side_effect=[self.snap, self.snap, changed])
+        with self.assertRaises(ValueError):
+            self.build(inspect=inspect)
+        self.assertEqual(inspect.call_count, 3)
+        self.assertEqual(self.args['review_attachment'].call_count, 2)
+
+    def later_snapshot(self):
+        later = snapshot(held=True)
+        later['context']['source'] = 'uk_contracts'
+        later['evaluated_at'] = (NOW+timedelta(microseconds=500)).isoformat(timespec='microseconds')
+        later['modeled_collection_wait_us'] = 500
+        later['schedule_sha256'] = '8'*64
+        return rehash(later)
+
+    def test_final_inspection_rejects_backward_clock(self):
+        inspect = Mock(side_effect=[self.snap, self.later_snapshot(), self.snap])
+        with self.assertRaises(ValueError):
+            self.build(inspect=inspect, clock=lambda: NOW+timedelta(seconds=1))
+        self.assertEqual(inspect.call_count, 3)
+
+    def test_final_inspection_packet_uses_latest_scope(self):
+        later = self.later_snapshot()
+        inspect = Mock(side_effect=[self.snap, self.snap, later])
+        result = self.build(inspect=inspect, clock=lambda: NOW+timedelta(seconds=1))
+        self.assertEqual(result['council'], build_packet(later, 'evidence', halted=False))
+        self.assertEqual(inspect.call_count, 3)
+        self.assertEqual(self.args['review_link'].call_count, 2)
+        self.assertFalse(result['external_authority'])

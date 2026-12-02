@@ -92,9 +92,14 @@ def build_council_corporate_context(plan_id, *, confirmed, inspect, review_attac
     if _json(first) != _json(recall(current)):
         raise ValueError('corporate context changed during review')
     permit()
-    if _compare_scope(before, current, created=_stamp(before['evaluated_at']), now=clock()) != scope:
+    # The second archive recall may overlap a saved-plan update. Inspect again
+    # after both recalls and publish only the final independently read scope.
+    final = validate_snapshot(deepcopy(inspect()))
+    now = clock()
+    if (_compare_scope(current, final, created=_stamp(current['evaluated_at']), now=now) != scope
+            or _compare_scope(before, final, created=_stamp(before['evaluated_at']), now=now) != scope):
         raise ValueError('corporate context time changed')
-    packet = build_packet(current, 'evidence', halted=False)
+    packet = build_packet(final, 'evidence', halted=False)
     payload = dict(format='nexus-council-corporate-context-v1', plan_id=plan_id,
                    current_scope_sha256=scope, council=packet, corporate=first,
                    history_used_for_scoring=False, current_decision=False,
