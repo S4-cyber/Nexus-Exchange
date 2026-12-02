@@ -713,6 +713,27 @@ class RuntimeGuard:
         finally:
             self._council_active = False
 
+    def council_corporate_inquiry(self, plan_id, *, preview, supplier_key,
+                                  compiled_path, declaration_path, confirmed=None):
+        """Prepare an internal inquiry from freshly reread evidence, not an RFQ or send."""
+        from .corporate_inquiry import prepare_corporate_inquiry
+        from .governor import Action, decide
+
+        def permit():
+            self._require_idle()
+            if (confirmed is not True or self._faulted
+                    or not decide(Action.DRAFT, halted=self.is_set()).allowed):
+                raise PermissionError("explicit offline inquiry consent required")
+
+        permit()
+        context = self.council_corporate_context(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, confirmed=True)
+        permit()
+        result = prepare_corporate_inquiry(context, plan_id=plan_id, supplier_key=supplier_key)
+        permit()
+        return result
+
     def operator_action(self,action,plan_id,**inputs):
         """Fixed local draft operations, owner thread only; no recipient dispatch."""
         self._require_idle()

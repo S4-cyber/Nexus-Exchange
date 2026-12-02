@@ -234,3 +234,43 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
             self.assertIsNone(rows[0].reference_coverage)
             self.assertEqual(self.bytes(), before)
             self.assertFalse(guard._council_active)
+
+    def test_corporate_inquiry_is_recipient_free_and_read_only(self):
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            with patch('nexus_exchange.sec_company._request',
+                       side_effect=AssertionError('no provider request permitted')) as request:
+                result = guard.council_corporate_inquiry(self.plan_id, preview=self.preview,
+                    supplier_key=self.supplier, compiled_path=self.compiled,
+                    declaration_path=self.declarations, confirmed=True)
+                request.assert_not_called()
+            self.assertEqual(result['plan_id'], self.plan_id)
+            self.assertEqual(result['supplier_key'], self.supplier)
+            self.assertIsNone(result['recipient'])
+            self.assertIs(result['send_enabled'], False)
+            self.assertIs(result['external_authority'], False)
+            self.assertEqual({row['topic'] for row in result['review']},
+                             {'pricing', 'delivery', 'payment', 'capacity'})
+            self.assertTrue(all(row['state'] == 'MISSING_REFERENCE' for row in result['review']))
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
+            self.assertFalse((self.directory / 'council.sqlite3').exists())
+
+    def test_corporate_inquiry_requires_consent_and_fresh_declaration(self):
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            args = dict(preview=self.preview, supplier_key=self.supplier,
+                        compiled_path=self.compiled, declaration_path=self.declarations)
+            with self.assertRaises(PermissionError):
+                guard.council_corporate_inquiry(self.plan_id, confirmed=True, **args)
+            guard.resume()
+            before = self.bytes()
+            with patch.object(guard, 'council_corporate_context') as context:
+                with self.assertRaises(PermissionError):
+                    guard.council_corporate_inquiry(self.plan_id, **args)
+                context.assert_not_called()
+            self.declarations.write_bytes(self.declarations.read_bytes() + b' ')
+            with self.assertRaisesRegex(ValueError, 'ATLAS_CANDIDATE_DECLARATION_CHANGED'):
+                guard.council_corporate_inquiry(self.plan_id, confirmed=True, **args)
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)
