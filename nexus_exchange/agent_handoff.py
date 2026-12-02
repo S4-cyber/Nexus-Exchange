@@ -74,7 +74,7 @@ class NextStep(str, Enum):
 
 def review_handoff(handoff: AgentHandoff, *, verdict: str,
                    evidence: object) -> NextStep:
-    """No claimed evidence => no workflow advance; third failure => escalation.
+    """Incomplete evidence prevents advance; unresolved final attempt escalates.
 
     This function validates evidence *references*, not their truth. An
     independent verifier must validate referenced evidence before release.
@@ -91,7 +91,7 @@ def review_handoff(handoff: AgentHandoff, *, verdict: str,
         raise ValueError("duplicate evidence references")
     if verdict == "PASS":
         if not proofs or len(proofs) < len(handoff.acceptance_criteria):
-            return NextStep.NEEDS_EVIDENCE
+            return NextStep.ESCALATE if handoff.attempt == MAX_ATTEMPTS else NextStep.NEEDS_EVIDENCE
         return NextStep.ADVANCE
     return NextStep.ESCALATE if handoff.attempt == MAX_ATTEMPTS else NextStep.RETRY
 

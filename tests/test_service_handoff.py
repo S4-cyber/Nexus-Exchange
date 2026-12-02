@@ -25,7 +25,7 @@ def fixture(capability='csv_preserve_and_standardize_v2', raw=RAW):
                 key_column='id', expected_rows=1)
     declared = dict(input_format='UTF8_JSON_RECORDS' if capability == 'json_string_records_to_csv_v1' else 'UTF8_CSV',
                     input_bytes=len(raw), max_cell_chars=10, specification=spec,
-                    preserve_all_fields=capability not in ('csv_column_quality_profile_v1','csv_key_reconciliation_v1'),
+                    preserve_all_fields=capability not in ('csv_column_quality_profile_v1','csv_key_reconciliation_v1','csv_exact_duplicate_summary_v1'),
                     requires_deduplication=False, requires_inference=False, requires_formulas=False)
     if reconcile:
         declared['right_input_bytes'] = len(RIGHT)
@@ -44,6 +44,34 @@ def fixture(capability='csv_preserve_and_standardize_v2', raw=RAW):
 
 
 class ServiceHandoffTests(unittest.TestCase):
+    def test_resealed_invalid_specifications_rejected_for_every_route(self):
+        routes = ('csv_preserve_and_standardize_v2', 'json_string_records_to_csv_v1',
+                  'csv_column_quality_profile_v1', 'csv_key_reconciliation_v1',
+                  'csv_exact_duplicate_summary_v1')
+        for capability in routes:
+            valid = fixture(capability)
+            checked_review_route(valid, review_scope(valid), CONTEXT)
+            changes = [('input_sha256', 'not-a-digest'), ('columns', ['id', 'id']),
+                       ('key_column', 'absent'), ('expected_rows', True),
+                       ('expected_rows', 2001), ('extra', None)]
+            if capability == 'csv_key_reconciliation_v1':
+                changes += [('right_input_sha256', 'bad'), ('right_expected_rows', 2000)]
+            for key, value in changes:
+                review = fixture(capability)
+                assessment = review['requirements_assessment']
+                assessment['declared_input']['specification'][key] = value
+                seal(assessment, 'assessment_sha256')
+                seal(review, 'review_sha256')
+                with self.subTest(capability=capability, key=key, value=value), self.assertRaises(ValueError):
+                    checked_review_route(review, review_scope(review), CONTEXT)
+            review = fixture(capability)
+            assessment = review['requirements_assessment']
+            del assessment['declared_input']['specification']['input_sha256']
+            seal(assessment, 'assessment_sha256')
+            seal(review, 'review_sha256')
+            with self.subTest(capability=capability, missing='input_sha256'), self.assertRaises(ValueError):
+                checked_review_route(review, review_scope(review), CONTEXT)
+
     def test_exact_scope_is_stable_across_reevaluation_time(self):
         review = fixture()
         changed = copy.deepcopy(review)
@@ -54,12 +82,13 @@ class ServiceHandoffTests(unittest.TestCase):
         changed['context']['lead_key'] = 'another'
         self.assertNotEqual(review_scope(review), review_scope(changed))
 
-    def test_four_service_routes_and_copy(self):
+    def test_five_service_routes_and_copy(self):
         for capability, source, operation in (
                 ('csv_preserve_and_standardize_v2','UTF8_CSV','PRESERVE'),
                 ('json_string_records_to_csv_v1','UTF8_JSON_RECORDS','PRESERVE'),
                 ('csv_column_quality_profile_v1','UTF8_CSV','COLUMN_PROFILE'),
-                ('csv_key_reconciliation_v1','UTF8_CSV','RECONCILE')):
+                ('csv_key_reconciliation_v1','UTF8_CSV','RECONCILE'),
+                ('csv_exact_duplicate_summary_v1','UTF8_CSV','DUPLICATE_SUMMARY')):
             with self.subTest(capability=capability):
                 review = fixture(capability)
                 inputs = checked_sample_inputs(review, review_scope(review), CONTEXT, RAW,
@@ -68,6 +97,17 @@ class ServiceHandoffTests(unittest.TestCase):
                 self.assertEqual(inputs['specification'],review['requirements_assessment']['declared_input']['specification'])
                 inputs['specification']['columns'].append('other')
                 self.assertEqual(len(review['requirements_assessment']['declared_input']['specification']['columns']),2)
+
+    def test_duplicate_summary_rejects_key_only_and_second_input(self):
+        review=fixture('csv_exact_duplicate_summary_v1')
+        with self.assertRaises(ValueError):
+            checked_sample_inputs(review,review_scope(review),CONTEXT,RAW,right_raw=RIGHT)
+        assessment=review['requirements_assessment']
+        assessment['declared_input']['specification']['columns']=['id']
+        seal(assessment,'assessment_sha256')
+        seal(review,'review_sha256')
+        with self.assertRaisesRegex(ValueError,'DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN'):
+            checked_review_route(review,review_scope(review),CONTEXT)
 
     def test_same_size_changed_bytes_and_wrong_sizes_rejected(self):
         review=fixture()

@@ -6,14 +6,21 @@ commercial permissions, or persistent eligibility decisions.
 import json
 import sqlite3
 import re
+from hashlib import sha256
+from pathlib import Path
 from datetime import datetime
-from .scout import normalize, Opportunity, _timestamp
+from .scout import normalize, Opportunity, _timestamp, _text, _opportunity_key
+from .ocds_identity import release_identity
 from .ocds_adapter import TenderObservation
 from .pipeline import Review
 from .council_screen import screen
+from .decimal_amount import amount_text
 
 MAX_ROWS = 10_000
 MAX_BATCH = 100
+# Canonical JSON is ASCII escaped; even maximum-length Unicode fields fit.
+# Bound the payload transferred to Python before decoding corrupt local rows.
+MAX_PAYLOAD_BYTES = 40_000
 
 def _encode(item):
     if type(item) is not TenderObservation or type(item.opportunity) is not Opportunity:
@@ -30,7 +37,7 @@ def _encode(item):
     raw = dict(source=o.source, external_id=o.external_id, title=o.title,
         source_url=o.source_url, retrieved_at=o.retrieved_at.isoformat(),
         deadline=o.deadline.isoformat() if o.deadline is not None else None,
-        currency=o.currency, amount=format(o.amount,"f") if o.amount is not None else None)
+        currency=o.currency, amount=amount_text(o.amount) if o.amount is not None else None)
     canonical = normalize(raw)
     if canonical != o:
         raise ValueError("noncanonical opportunity")
@@ -41,7 +48,7 @@ def _encode(item):
     raw["retrieved_at"] = canonical.retrieved_at.isoformat(timespec="microseconds")
     raw["deadline"] = canonical.deadline.isoformat() if canonical.deadline is not None else None
     if canonical.amount is not None:
-        raw["amount"] = format(canonical.amount,"f")
+        raw["amount"] = amount_text(canonical.amount)
         if "." in raw["amount"]:
             raw["amount"] = raw["amount"].rstrip("0").rstrip(".")
     payload = json.dumps(dict(raw=raw,published_at=published.isoformat()),
@@ -49,16 +56,41 @@ def _encode(item):
     return canonical.key, raw["retrieved_at"], payload
 
 class OpportunityArchive:
+    # Use the durable namespace explicitly: connection-local TEMP objects
+    # must never hide history, defeat capacity checks or receive observations.
     def __init__(self,path):
         self.db = sqlite3.connect(path,timeout=5,isolation_level=None)
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS observations_v1 (
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.observations_v1 (
                 opportunity_key TEXT NOT NULL, retrieved_at TEXT NOT NULL,
                 payload TEXT NOT NULL, PRIMARY KEY(opportunity_key,retrieved_at))""")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.process_lineage_v1 (
+                opportunity_key TEXT PRIMARY KEY NOT NULL, publisher TEXT NOT NULL,
+                ocid TEXT NOT NULL, release_id TEXT NOT NULL)""")
+            self.db.execute("""CREATE INDEX IF NOT EXISTS main.process_lineage_scope_v1
+                ON process_lineage_v1(publisher,ocid)""")
         except BaseException:
             self.db.close()
+            raise
+
+    @classmethod
+    def open_read_only(cls, path):
+        """Open an existing local archive without schema creation or migration."""
+        path = Path(path)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("COMPILED_ARCHIVE_UNAVAILABLE")
+        archive = cls.__new__(cls)
+        archive.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                     timeout=5, isolation_level=None)
+        try:
+            archive.db.execute("PRAGMA trusted_schema=OFF")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            return archive
+        except BaseException:
+            archive.db.close()
             raise
 
     def __enter__(self):
@@ -70,22 +102,100 @@ class OpportunityArchive:
     def record(self, observations):
         if type(observations) not in (list,tuple) or len(observations)>MAX_BATCH:
             raise ValueError("bounded observation batch required")
-        rows = [_encode(item) for item in observations]
+        return self._record([_encode(item) for item in observations], ())
+
+    def record_reviews(self, reviews):
+        """Store a bounded review batch with optional source-asserted lineage.
+
+        Screening decisions are not persisted. Validate all rows and lineage
+        before the single transaction, including batches spanning processes.
+        """
+        if type(reviews) not in (list,tuple) or len(reviews)>MAX_BATCH:
+            raise ValueError("bounded review batch required")
+        rows, lineage = [], []
+        for review in reviews:
+            if type(review) is not Review:
+                raise ValueError("normalized review required")
+            item = review.observation
+            row = _encode(item)
+            rows.append(row)
+            if review.lineage is None:
+                continue
+            if type(review.lineage) is not tuple or len(review.lineage)!=2:
+                raise ValueError("invalid release lineage")
+            ocid, release_id = review.lineage
+            publisher = item.opportunity.source
+            self._validate_process(publisher,ocid)
+            digest = release_identity(publisher,{"ocid":ocid,"id":release_id})
+            if item.release_key!=digest:
+                raise ValueError("release lineage mismatch")
+            lineage.append((row[0],publisher,ocid,release_id))
+        return self._record(rows,lineage)
+
+    def record_for_process(self,publisher,ocid,observations_by_release):
+        """Atomically register exact source-asserted lineage and observations.
+
+        An explicit importer must supply the original release IDs. Legacy
+        observations are not guessed or backfilled without matching evidence.
+        This records active snapshots only, not completeness or current status.
+        """
+        self._validate_process(publisher,ocid)
+        if type(observations_by_release) is not dict or not 1<=len(observations_by_release)<=MAX_BATCH:
+            raise ValueError("bounded nonempty release mapping required")
+        rows, lineage = [], []
+        for release_id,item in observations_by_release.items():
+            row = _encode(item)
+            digest = release_identity(publisher,{"ocid":ocid,"id":release_id})
+            if item.opportunity.source!=publisher or item.release_key!=digest:
+                raise ValueError("release lineage mismatch")
+            rows.append(row)
+            lineage.append((row[0],publisher,ocid,release_id))
+        return self._record(rows,lineage)
+
+    @staticmethod
+    def _validate_process(publisher,ocid):
+        if _text(publisher,100)!=publisher or _text(ocid,256)!=ocid:
+            raise ValueError("noncanonical process scope")
+
+    def _record(self,rows,lineage):
         inserted = 0
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            count = self.db.execute("SELECT COUNT(*) FROM observations_v1").fetchone()[0]
+            count = self.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone()[0]
             for key,stamp,payload in rows:
-                prior = self.db.execute("SELECT payload FROM observations_v1 WHERE opportunity_key=? AND retrieved_at=?",
-                    (key,stamp)).fetchone()
+                # Compare exact stored bytes in SQLite, never transfer a corrupt
+                # or oversized prior payload to Python during idempotency checks.
+                prior = self.db.execute("""SELECT CASE WHEN typeof(payload)='text'
+                    AND length(CAST(payload AS BLOB))<=?
+                    THEN CAST(payload AS BLOB)=CAST(? AS BLOB) ELSE 0 END
+                    FROM main.observations_v1 WHERE opportunity_key=? AND retrieved_at=?""",
+                    (MAX_PAYLOAD_BYTES,payload,key,stamp)).fetchone()
                 if prior is not None:
-                    if prior[0]!=payload:
+                    if prior[0]!=1:
                         raise ValueError("conflicting observation")
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ValueError("archive capacity review required")
-                self.db.execute("INSERT INTO observations_v1 VALUES (?,?,?)",(key,stamp,payload))
+                self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
                 inserted += 1
+            for key,publisher,ocid,release_id in lineage:
+                prior = self.db.execute("""SELECT publisher=? AND ocid=? AND release_id=?
+                    FROM main.process_lineage_v1 WHERE opportunity_key=?""",
+                    (publisher,ocid,release_id,key)).fetchone()
+                if prior is not None:
+                    if prior[0]!=1:
+                        raise ValueError("conflicting process lineage")
+                    continue
+                # Do not create a process that the bounded history reader
+                # cannot retrieve. Existing identities remain idempotent.
+                scope_count = self.db.execute("""SELECT COUNT(*) FROM (
+                    SELECT 1 FROM main.process_lineage_v1
+                    WHERE publisher=? AND ocid=? LIMIT ?)""",
+                    (publisher,ocid,MAX_BATCH)).fetchone()[0]
+                if scope_count>=MAX_BATCH:
+                    raise ValueError("process lineage capacity review required")
+                self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
+                    (key,publisher,ocid,release_id))
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
@@ -95,15 +205,104 @@ class OpportunityArchive:
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""
+        return self._history(now=now,limit=limit,opportunity_keys=None)
+
+    def history_for(self,opportunity_key,*,now,limit=20):
+        """Re-screen observations for one exact release-derived opportunity key.
+
+        This is not a cross-release contracting-process index or authority to act.
+        The scope is applied before the limit; an unknown key returns no rows.
+        """
+        if type(opportunity_key) is not str or not re.fullmatch("[0-9a-f]{64}", opportunity_key):
+            raise ValueError("invalid opportunity key")
+        return self._history(now=now,limit=limit,opportunity_keys=(opportunity_key,))
+
+    def match_latest_observation(self, observation, *, now):
+        """Compare exact canonical normalized payload for one release-derived key.
+
+        This read neither stores the supplied observation nor authenticates
+        its original document. Latest means only the selected release key.
+        """
+        expected = _encode(observation)
+        rows = self.history_for(expected[0], now=now, limit=1)
+        if len(rows) != 1 or _encode(rows[0].observation) != expected:
+            raise ValueError("COMPILED_ARCHIVE_OBSERVATION_MISSING_OR_CHANGED")
+        return sha256(expected[2].encode("utf-8")).hexdigest()
+
+    def history_for_process(self,publisher,ocid,release_ids,*,now,limit=20):
+        """Re-screen history for explicitly supplied releases of one process.
+
+        This resolves only the supplied exact IDs, including legacy observations
+        without recorded process identifiers, not an inferred or exhaustive
+        lineage. Missing releases/cancellations may exist: results are historical
+        observations, never current tender status or execution authority.
+        """
+        if type(release_ids) not in (list,tuple) or not 1<=len(release_ids)<=MAX_BATCH:
+            raise ValueError("bounded nonempty release list required")
+        if _text(publisher,100)!=publisher:
+            raise ValueError("noncanonical publisher")
+        keys=tuple(_opportunity_key(publisher,release_identity(publisher,
+            {"ocid":ocid,"id":release_id})) for release_id in release_ids)
+        if len(set(keys))!=len(keys):
+            raise ValueError("duplicate release identity")
+        return self._history(now=now,limit=limit,opportunity_keys=keys)
+
+    def known_process_history(self,publisher,ocid,*,now,limit=20):
+        """Re-screen registered releases only; absence is not evidence of closure.
+
+        Fail closed rather than silently truncating a process with too many
+        known release identities. No inference about cancellation or authority.
+        """
+        self._validate_process(publisher,ocid)
+        rows = self.db.execute("""SELECT
+            CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+                THEN opportunity_key ELSE NULL END,
+            CASE WHEN typeof(release_id)='text' AND length(CAST(release_id AS BLOB))<=1024
+                THEN release_id ELSE NULL END
+            FROM main.process_lineage_v1 WHERE publisher=? AND ocid=?
+            ORDER BY opportunity_key LIMIT ?""",(publisher,ocid,MAX_BATCH+1)).fetchall()
+        if len(rows)>MAX_BATCH:
+            raise ValueError("process lineage capacity review required")
+        keys = []
+        for key,release_id in rows:
+            try:
+                expected = _opportunity_key(publisher,release_identity(publisher,
+                    {"ocid":ocid,"id":release_id}))
+            except ValueError as exc:
+                raise ValueError("invalid stored lineage") from exc
+            if key!=expected:
+                raise ValueError("invalid stored lineage")
+            keys.append(key)
+        return self._history(now=now,limit=limit,opportunity_keys=tuple(keys))
+
+    def _history(self,*,now,limit,opportunity_keys):
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid history limit")
         if type(now) is not datetime or now.utcoffset() is None:
             raise ValueError("aware evaluation time required")
+        if opportunity_keys == ():
+            return ()
         result=[]
-        rows=self.db.execute("""SELECT opportunity_key,retrieved_at,payload FROM observations_v1
-            ORDER BY retrieved_at DESC,opportunity_key LIMIT ?""",(limit,))
+        query="""SELECT opportunity_key,retrieved_at,
+            CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
+                THEN payload ELSE NULL END
+            FROM main.observations_v1"""
+        params=(MAX_PAYLOAD_BYTES,)
+        if opportunity_keys is not None:
+            query += " WHERE opportunity_key IN (" + ",".join("?" for _ in opportunity_keys) + ")"
+            params += opportunity_keys
+        query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
+        rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
-            data=json.loads(payload)
+            if payload is None:
+                raise ValueError("invalid stored observation")
+            try:
+                data=json.loads(payload)
+            except (ValueError, RecursionError) as exc:
+                raise ValueError("invalid stored observation") from exc
+            if (type(data) is not dict or set(data)!={"raw","published_at"}
+                    or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
+                raise ValueError("invalid stored observation")
             o=normalize(data["raw"])
             item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
             if _encode(item)!=(key,stamp,payload):

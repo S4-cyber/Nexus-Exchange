@@ -144,10 +144,50 @@ def _stored_stamp(value):
     return value
 
 
-def _decode(key, payload, digest):
-    if type(payload) is not str or len(payload) > MAX_PAYLOAD or _digest(payload) != digest:
+# Project bounded bytes instead of letting SQLite decode malformed TEXT or
+# materialize arbitrarily large damaged columns into Python.
+_READ_COLUMNS = ", ".join(
+    f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} "
+    f"THEN CAST({column} AS BLOB) END"
+    for column,limit in (("draft_id",64),("payload",MAX_PAYLOAD),("digest",64)))
+
+# JSON1 must never parse an oversized or malformed payload. Invalid payloads
+# sort first so even a limited scoped history fails closed instead of silently
+# hiding those records. The existing v1 schema and canonical digests stay intact.
+_LIST_SQL = """WITH bounded AS (
+    SELECT draft_id,digest,CASE WHEN typeof(payload)='text'
+        AND length(CAST(payload AS BLOB))<=? THEN payload END AS payload
+    FROM main.operator_drafts_v1
+), checked AS (
+    SELECT *, CASE WHEN payload IS NULL THEN 0 ELSE json_valid(payload) END AS valid
+    FROM bounded
+)
+SELECT """ + _READ_COLUMNS + """ FROM checked
+WHERE CASE WHEN valid=0 THEN 1 ELSE json_extract(payload,'$.draft.request.plan_id')=? END
+ORDER BY valid ASC, CASE WHEN valid=1 THEN json_extract(payload,'$.created_at') END DESC,draft_id
+LIMIT ?"""
+
+
+def _decode_projected(row):
+    if any(type(value) is not bytes for value in row):
         raise ValueError('draft storage integrity mismatch')
-    record = json.loads(payload)
+    try:
+        fields = tuple(value.decode('ascii') for value in row)
+    except UnicodeDecodeError:
+        raise ValueError('draft storage integrity mismatch') from None
+    return _decode(*fields)
+
+
+def _decode(key, payload, digest):
+    if (type(key) is not str or re.fullmatch('[0-9a-f]{64}', key) is None
+            or type(digest) is not str or re.fullmatch('[0-9a-f]{64}', digest) is None
+            or type(payload) is not str or len(payload) > MAX_PAYLOAD
+            or not payload.isascii() or _digest(payload) != digest):
+        raise ValueError('draft storage integrity mismatch')
+    try:
+        record = json.loads(payload)
+    except (ValueError, RecursionError):
+        raise ValueError('draft storage validation failed') from None
     _shape(record, _RECORD)
     if type(record['version']) is not int or record['version'] != 1:
         raise ValueError('invalid draft storage version')
@@ -208,9 +248,29 @@ class DraftStore:
                 self.db.execute('ROLLBACK')
             raise
 
+    def _guard_write(self):
+        if self.db.execute("SELECT type FROM main.sqlite_master WHERE name=? COLLATE NOCASE",
+                           ('operator_drafts_v1',)).fetchone() != ('table',):
+            raise ValueError('draft storage schema missing')
+        if self.db.execute("SELECT 1 FROM sqlite_temp_master WHERE name=? COLLATE NOCASE "
+                           "AND type IN ('table','view') LIMIT 1", ('operator_drafts_v1',)).fetchone() is not None:
+            raise ValueError('unexpected draft storage shadow')
+        for catalog in ('main.sqlite_master', 'sqlite_temp_master'):
+            if self.db.execute("SELECT 1 FROM "+catalog+" WHERE type='trigger' "
+                               "AND tbl_name=? COLLATE NOCASE LIMIT 1", ('operator_drafts_v1',)).fetchone() is not None:
+                raise ValueError('unexpected draft storage trigger')
+
     def _read(self, key):
-        row = self.db.execute('SELECT payload,digest FROM operator_drafts_v1 WHERE draft_id=?', (_hash(key),)).fetchone()
-        return None if row is None else _decode(key, *row)
+        rows = self.db.execute('SELECT '+_READ_COLUMNS+
+            ' FROM main.operator_drafts_v1 WHERE draft_id=? LIMIT 2', (_hash(key),)).fetchall()
+        if len(rows) > 1:
+            raise ValueError('duplicate draft storage identity')
+        if not rows:
+            return None
+        record = _decode_projected(rows[0])
+        if record['draft']['draft_id'] != key:
+            raise ValueError('stored draft identity mismatch')
+        return record
 
     def _encoded(self, record):
         payload = _json(record)
@@ -229,11 +289,10 @@ class DraftStore:
         _hash(plan_id)
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('invalid draft history limit')
-        rows = self.db.execute("""SELECT draft_id,payload,digest FROM operator_drafts_v1
-            WHERE json_extract(payload,'$.draft.request.plan_id')=?
-            ORDER BY json_extract(payload,'$.created_at') DESC,draft_id LIMIT ?""",
-            (plan_id,limit+1)).fetchall()
-        records = [_view(_decode(*row)) for row in rows]
+        rows = self.db.execute(_LIST_SQL, (MAX_PAYLOAD,plan_id,limit+1)).fetchall()
+        records = [_view(_decode_projected(row)) for row in rows]
+        if len({row['draft']['draft_id'] for row in records}) != len(records):
+            raise ValueError('duplicate draft storage identity')
         if any(row['draft']['request']['plan_id'] != plan_id for row in records):
             raise ValueError('draft history scope mismatch')
         return dict(plan_id=plan_id, rows=records[:limit], truncated=len(records)>limit,
@@ -245,15 +304,18 @@ class DraftStore:
         key = draft['draft_id']
         stamp = _stamp(now)
         with self._transaction():
+            self._guard_write()
             record = self._read(key)
             if record is not None:
                 if stamp < (record['acknowledged_at'] or record['created_at']):
                     raise ValueError('draft clock moved backward')
                 return _view(record)
-            if self.db.execute('SELECT COUNT(*) FROM operator_drafts_v1').fetchone()[0] >= MAX_DRAFTS:
+            if self.db.execute('SELECT COUNT(*) FROM main.operator_drafts_v1').fetchone()[0] >= MAX_DRAFTS:
                 raise ValueError('draft capacity review required')
             record = dict(version=1, draft=draft, created_at=stamp, acknowledged_at=None)
-            self.db.execute('INSERT INTO operator_drafts_v1 VALUES (?,?,?)', (key, *self._encoded(record)))
+            inserted = self.db.execute('INSERT INTO main.operator_drafts_v1 VALUES (?,?,?)', (key, *self._encoded(record)))
+            if inserted.rowcount != 1 or self._read(key) != record:
+                raise ValueError('draft storage publication mismatch')
             return _view(record)
 
     def acknowledge(self, key, *, confirmed=None, now, halted=None):
@@ -262,6 +324,7 @@ class DraftStore:
             raise PermissionError('explicit local draft acknowledgment required')
         stamp = _stamp(now)
         with self._transaction():
+            self._guard_write()
             record = self._read(key)
             if record is None:
                 raise ValueError('saved draft unavailable')
@@ -269,6 +332,8 @@ class DraftStore:
                 raise ValueError('draft clock moved backward')
             if record['acknowledged_at'] is None:
                 record['acknowledged_at'] = stamp
-                self.db.execute('UPDATE operator_drafts_v1 SET payload=?,digest=? WHERE draft_id=?',
-                                (*self._encoded(record), key))
+                changed = self.db.execute('UPDATE main.operator_drafts_v1 SET payload=?,digest=? WHERE draft_id=?',
+                                          (*self._encoded(record), key))
+                if changed.rowcount != 1 or self._read(key) != record:
+                    raise ValueError('draft storage publication mismatch')
             return _view(record)

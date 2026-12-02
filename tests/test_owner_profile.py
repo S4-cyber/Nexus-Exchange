@@ -1,6 +1,7 @@
 import copy
 import json
 import tempfile
+import sqlite3
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -34,6 +35,23 @@ class ProfileTests(unittest.TestCase):
                     store.load(halted=False)
                 store.clear(halted=False)
                 self.assertIsNone(store.load(halted=False))
+
+    def test_read_only_profile_connection_cannot_write_or_create(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"owner #%.sqlite3"
+            with self.assertRaisesRegex(ValueError, "PROFILE_ARCHIVE_UNAVAILABLE"):
+                ProfileStore.open_read_only(path)
+            self.assertFalse(path.exists())
+            with ProfileStore(path) as store:
+                store.save(profile(),halted=False)
+            before = path.read_bytes()
+            with ProfileStore.open_read_only(path) as store:
+                self.assertEqual(store.load(halted=False),normalize_profile(profile()))
+                self.assertEqual(store.db.execute("PRAGMA query_only").fetchone()[0],1)
+                store.db.execute("PRAGMA query_only=OFF")
+                with self.assertRaises(sqlite3.OperationalError):
+                    store.db.execute("DELETE FROM owner_profile_v1")
+            self.assertEqual(path.read_bytes(),before)
 
     def test_two_editors_preserve_newer_preferences(self):
         with tempfile.TemporaryDirectory() as directory:

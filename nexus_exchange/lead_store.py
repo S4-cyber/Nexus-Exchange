@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from pathlib import Path
 from types import MappingProxyType
 from .governor import Action, decide
 from .scout import _text, _timestamp, normalize
@@ -15,6 +16,7 @@ from .cf_search import notice_url as cf_url
 from .canada_search import notice_url as canada_url
 from .usaspending_search import award_url, metadata as award_metadata, CONTRACTOR_TASKS
 from .owner_profile import reported_codes, rank_history, profile_revision
+from .uk_release_conflicts import ProcessIdentityReview, adverse_identity, status_conflict
 
 SOURCES=MappingProxyType({
     "nexus-sam-research-v1":("sam",sam_url),
@@ -71,6 +73,10 @@ def _report_inputs(report):
     return rows, hashes, truncated
 
 
+class ArchiveCapacityError(ValueError):
+    """A bounded observation or search-receipt archive has reached its limit."""
+
+
 class ResultChangedError(ValueError):
     """The displayed result no longer matches the current archived observation."""
 
@@ -97,6 +103,8 @@ def _project(fmt,lead,hashes,truncated):
     deadline=lead.get("deadline")
     op=normalize(dict(source=source,external_id=identity,title=lead.get("title"),
         source_url=url,retrieved_at=stamp.isoformat(),deadline=deadline,currency=None,amount=None))
+    # The archive, live activity and native report must all be able to represent this title.
+    op.title.encode("utf-8")
     reasons=lead.get("blockers")
     if type(reasons) is not list or not 1<=len(reasons)<=64 or any(
             type(r) is not str or not re.fullmatch("[A-Z][A-Z0-9_]{0,95}",r) for r in reasons):
@@ -132,13 +140,36 @@ def _project(fmt,lead,hashes,truncated):
         raise ValueError("lead payload exceeds limit")
     return payload,encoded
 
+def bounded_payload_columns(limit):
+    """Project only bounded TEXT bytes; invalid storage becomes NULL."""
+    if type(limit) is not int or not 1 <= limit <= 32768:
+        raise ValueError("invalid stored payload limit")
+    return (f"CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<={limit} "
+            "THEN CAST(payload AS BLOB) END, "
+            "CASE WHEN typeof(payload_sha256)='text' AND length(CAST(payload_sha256 AS BLOB))=64 "
+            "THEN CAST(payload_sha256 AS BLOB) END")
+
+
+def stored_pair(encoded,digest,*,error):
+    """Decode bounded canonical ASCII without SQLite implicit UTF-8 decoding."""
+    if type(encoded) is not bytes or type(digest) is not bytes:
+        raise ValueError(error)
+    try:
+        return encoded.decode("ascii"),digest.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise ValueError(error) from exc
+
+
 def _restore(encoded,digest):
     if type(encoded) is not str or len(encoded)>MAX_PAYLOAD or _digest(encoded)!=digest:
         raise ValueError("stored observation integrity mismatch")
-    p=json.loads(encoded)
-    lead=dict(p,research_candidate=p["research_candidate_at_collection"],
-        execution_eligible=False,external_authority=False,cash_exposure=None)
-    restored,canonical=_project(p["format"],lead,p["page_sha256"],p["collection_truncated"])
+    try:
+        p=json.loads(encoded)
+        lead=dict(p,research_candidate=p["research_candidate_at_collection"],
+            execution_eligible=False,external_authority=False,cash_exposure=None)
+        restored,canonical=_project(p["format"],lead,p["page_sha256"],p["collection_truncated"])
+    except (KeyError,TypeError,RecursionError,OverflowError) as exc:
+        raise ValueError("stored observation schema mismatch") from exc
     if canonical!=encoded:
         raise ValueError("stored observation schema mismatch")
     return restored
@@ -150,16 +181,33 @@ class LeadStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS scout_observations_v1(
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.scout_observations_v1(
                 source TEXT NOT NULL, lead_key TEXT NOT NULL, retrieved_at TEXT NOT NULL,
                 payload TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
                 PRIMARY KEY(source,lead_key,retrieved_at))""")
-            self.db.execute("""CREATE INDEX IF NOT EXISTS scout_recent_v1
+            self.db.execute("""CREATE INDEX IF NOT EXISTS main.scout_recent_v1
                 ON scout_observations_v1(retrieved_at DESC,source,lead_key)""")
             from .discovery_history import initialize
             initialize(self.db)
         except BaseException:
             self.db.close()
+            raise
+
+    @classmethod
+    def open_read_only(cls, path):
+        """Open an existing local Scout archive without schema initialization."""
+        path = Path(path)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise ValueError("SCOUT_ARCHIVE_UNAVAILABLE")
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True,
+                                   timeout=5, isolation_level=None)
+        try:
+            store.db.execute("PRAGMA trusted_schema=OFF")
+            store.db.execute("PRAGMA query_only=ON")
+            return store
+        except BaseException:
+            store.db.close()
             raise
 
     def __enter__(self):
@@ -185,18 +233,22 @@ class LeadStore:
         inserted=0
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            count=self.db.execute("SELECT COUNT(*) FROM scout_observations_v1").fetchone()[0]
+            count=self.db.execute("SELECT COUNT(*) FROM main.scout_observations_v1").fetchone()[0]
             for source,key,stamp,payload,digest in records:
-                prior=self.db.execute("""SELECT payload,payload_sha256 FROM scout_observations_v1
-                    WHERE source=? AND lead_key=? AND retrieved_at=?""",(source,key,stamp)).fetchone()
+                # Compare inside SQLite rather than transferring possibly corrupt payloads.
+                prior=self.db.execute("""SELECT typeof(payload)='text' AND payload=? COLLATE BINARY
+                        AND typeof(payload_sha256)='text' AND payload_sha256=? COLLATE BINARY
+                        FROM main.scout_observations_v1 WHERE source=? AND lead_key=? AND retrieved_at=?""",
+                        (payload,digest,source,key,stamp)).fetchone()
                 if prior is not None:
-                    if prior!=(payload,digest):
+                    if prior!=(1,):
                         raise ValueError("conflicting observation at same retrieval time")
                     continue
                 if count+inserted>=MAX_ROWS:
-                    raise ValueError("lead archive capacity review required")
-                self.db.execute("INSERT INTO scout_observations_v1 VALUES (?,?,?,?,?)",
-                    (source,key,stamp,payload,digest))
+                    raise ArchiveCapacityError("lead archive capacity review required")
+                if self.db.execute("INSERT INTO main.scout_observations_v1 VALUES (?,?,?,?,?)",
+                    (source,key,stamp,payload,digest)).rowcount!=1:
+                    raise ValueError("observation write suppressed")
                 inserted+=1
             if discovery is not None:
                 from .discovery_history import insert_receipt
@@ -228,13 +280,21 @@ class LeadStore:
         from .discovery_history import read_history
         return read_history(self.db,now=now,limit=limit,halted=halted)
 
-    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,halted=None):
+    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,process_id=None,halted=None):
+        """Project latest saved notices; optionally scope to one UK provider/OCID.
+
+        A scoped result is never an exhaustive or compiled process history.
+        All stored observations are still validated before filtering.
+        """
         _permit(halted)
         now=_now(now)
         if source is not None and (type(source) is not str or source not in {v[0] for v in SOURCES.values()}):
             raise ValueError("invalid source filter")
         if lead_key is not None and (source is None or type(lead_key) is not str or not re.fullmatch("[0-9a-f]{64}",lead_key)):
             raise ValueError("exact lookup requires source and valid lead key")
+        if process_id is not None and (source not in ("uk_tender","uk_contracts")
+                or type(process_id) is not str or not re.fullmatch("ocds-[A-Za-z0-9-]{1,240}",process_id)):
+            raise ValueError("exact UK source and process identity required")
         if type(query) is not str or len(query)>120 or any(ord(c)<32 for c in query):
             raise ValueError("invalid search query")
         if type(limit) is not int or not 1<=limit<=100:
@@ -245,23 +305,31 @@ class LeadStore:
         latest={}
         uk_latest={}
         uk_ties={}
-        records=self.db.execute("""SELECT source,lead_key,retrieved_at,payload,payload_sha256
-            FROM scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
+        uk_adverse=set()
+        process_review=ProcessIdentityReview()
+        records=self.db.execute(f"""SELECT source,lead_key,retrieved_at,{bounded_payload_columns(MAX_PAYLOAD)}
+            FROM main.scout_observations_v1 ORDER BY retrieved_at DESC,source,lead_key LIMIT ?""",(MAX_ROWS+1,))
         try:
             for count,(src,key,stamp,encoded,digest) in enumerate(records,1):
                 if count>MAX_ROWS:
                     raise ValueError("archive exceeds configured capacity")
+                encoded,digest=stored_pair(encoded,digest,error="stored observation integrity mismatch")
                 p=_restore(encoded,digest)
                 if (p["source"],p["key"],p["retrieved_at"])!=(src,key,stamp):
                     raise ValueError("stored identity mismatch")
                 identity=(src,key)
                 latest.setdefault(identity,p)
+                process_review.observe(p)
+                adverse=adverse_identity(p)
+                if adverse is not None:
+                    uk_adverse.add(adverse)
                 # Retrieval time and the publisher's release time are different.
                 # A later retrieval reporting an older release must not erase a
                 # previously observed newer event or ambiguity. Re-observing
                 # the same source/key at the same release time is not a tie.
                 if p["ocid"] is not None:
-                    ocid=p["ocid"]
+                    # No verified equivalence between provider namespaces.
+                    ocid=(src,p["ocid"])
                     released=_timestamp(p["release_date"])
                     prior=uk_latest.get(ocid)
                     if prior is None or released>prior:
@@ -278,6 +346,8 @@ class LeadStore:
                 continue
             if lead_key is not None and p["key"]!=lead_key:
                 continue
+            if process_id is not None and p["ocid"]!=process_id:
+                continue
             if needle not in " ".join((p["title"],p["notice_id"],p["source"])).casefold():
                 continue
             reasons=list(p["blockers"])+["HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED"]
@@ -290,17 +360,25 @@ class LeadStore:
                 reasons.append("REPORTED_DEADLINE_PASSED")
             elif p["deadline"] is None and p["earliest_deadline_date"] is not None and date.fromisoformat(p["earliest_deadline_date"])<=now.date():
                 reasons.append("REPORTED_DEADLINE_DATE_PASSED_OR_TODAY")
+            if process_review.conflicts(p):
+                reasons.append("UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE")
+            if status_conflict(p,uk_adverse):
+                reasons.append("UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE")
             if p["ocid"] is not None:
-                if _timestamp(p["release_date"])<uk_latest[p["ocid"]]:
+                scope=(p["source"],p["ocid"])
+                if _timestamp(p["release_date"])<uk_latest[scope]:
                     reasons.append("LATER_UK_EVENT_IN_ARCHIVE")
-                elif len(uk_ties[p["ocid"]])>1:
+                elif len(uk_ties[scope])>1:
                     reasons.append("AMBIGUOUS_UK_EVENT_IN_ARCHIVE")
             output.append(dict(p,observation_sha256=_digest(_json(p)),blockers=list(dict.fromkeys(reasons)),research_candidate=False,
                 execution_eligible=False,external_authority=False,cash_exposure=None,
                 todo=[dict(key=k,instruction=t,status="needs independent evidence") for k,t in (CONTRACTOR_TASKS if p["source"]=="usaspending" else CHECKS)]))
         if profile is not None:
             output=rank_history(profile,output)
-        return dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
+        result=dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
             evaluated_at=now.isoformat(),source_filter=source,profile_revision=profile_revision(profile) if profile is not None else None,
             matched=len(output),returned=min(len(output),limit),
             truncated=len(output)>limit,leads=output[:limit])
+        if process_id is not None:
+            result.update(process_filter=process_id,process_history_complete=False)
+        return result

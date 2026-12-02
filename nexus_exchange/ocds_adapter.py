@@ -33,10 +33,18 @@ def map_active_tender(publisher, release, source_url, retrieved_at):
     amount = value.get("amount")
     if type(amount) not in (int, Decimal):
         raise ValueError("parse JSON decimals losslessly")
-    if not Decimal(amount).is_finite():
+    # Match normalize's 12 integer / 4 fractional digit limit before
+    # rendering fixed point: a compact exponent can expand to a huge string.
+    if type(amount) is int and not 0 <= amount < 10**12:
+        raise ValueError("amount outside supported precision")
+    amount = Decimal(amount)
+    if not amount.is_finite():
         raise ValueError("nonfinite amount")
+    if (amount.is_signed() or amount.as_tuple().exponent < -4
+            or (not amount.is_zero() and amount.adjusted() >= 12)):
+        raise ValueError("amount outside supported precision")
     opportunity = normalize(dict(source=publisher, external_id=key,
         title=tender.get("title"), source_url=source_url,
         retrieved_at=retrieved_at, deadline=period["endDate"],
-        currency=value.get("currency"), amount=format(Decimal(amount),"f")))
+        currency=value.get("currency"), amount=format(amount,"f")))
     return TenderObservation(opportunity, key, published)

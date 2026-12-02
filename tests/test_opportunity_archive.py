@@ -1,10 +1,13 @@
 import tempfile
+import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from decimal import Decimal
+from unittest.mock import patch
 
-from nexus_exchange.opportunity_archive import OpportunityArchive
+from nexus_exchange.opportunity_archive import OpportunityArchive, MAX_PAYLOAD_BYTES
 from nexus_exchange.pipeline import evaluate_snapshots
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -51,3 +54,100 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 archive.recent(now=NOW,limit=101)
             self.assertEqual(archive.recent(now=NOW), ())
+
+    def test_invalid_model_amount_rejected_before_rendering_and_batch_write(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            for amount in (Decimal("1E+1000"), Decimal("1E-1000"),
+                           Decimal("1.00000"), Decimal("-0"), Decimal("sNaN"),
+                           123, 123.0, True):
+                bad = replace(item, opportunity=replace(item.opportunity, amount=amount))
+                with self.subTest(amount=amount), patch(
+                        "nexus_exchange.decimal_amount.format", create=True,
+                        wraps=format) as render, patch(
+                        "nexus_exchange.opportunity_archive.format", create=True,
+                        wraps=format) as old_render:
+                    with self.assertRaises(ValueError):
+                        archive.record([bad])
+                    render.assert_not_called()
+                    old_render.assert_not_called()
+                with self.assertRaises(ValueError):
+                    archive.record([item, bad])
+                self.assertEqual(archive.recent(now=NOW), ())
+            self.assertEqual(archive.record([item]), 1)
+            self.assertEqual(archive.record([item]), 0)
+
+    def test_temporary_shadow_cannot_hide_persistent_history(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+            archive.db.execute("INSERT INTO temp.observations_v1 VALUES ('bad','9999','{}')")
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+
+    def test_temporary_shadow_cannot_divert_new_observation(self):
+        item = observation()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "archive.sqlite3"
+            with OpportunityArchive(path) as archive:
+                archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+                self.assertEqual(archive.record([item]), 1)
+                self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM temp.observations_v1").fetchone()[0], 0)
+                self.assertEqual(archive.record([item]), 0)
+            with OpportunityArchive(path) as archive:
+                self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+
+    def test_temporary_shadow_cannot_bypass_conflict_or_capacity(self):
+        item = observation()
+        conflict = replace(item, opportunity=replace(item.opportunity, title="Changed title"))
+        newer = replace(item, opportunity=replace(item.opportunity, retrieved_at=NOW.replace(day=3)))
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+            with self.assertRaisesRegex(ValueError, "conflicting observation"):
+                archive.record([conflict])
+            with patch("nexus_exchange.opportunity_archive.MAX_ROWS", 1):
+                self.assertEqual(archive.record([item]), 0)
+                with self.assertRaisesRegex(ValueError, "archive capacity"):
+                    archive.record([newer])
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+            self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM temp.observations_v1").fetchone()[0], 0)
+
+
+    def test_corrupt_payload_rejected_before_json_decode(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            for payload in (" " * (MAX_PAYLOAD_BYTES + 1),
+                            "😀" * (MAX_PAYLOAD_BYTES // 4 + 1),
+                            sqlite3.Binary(b"{}")):
+                with self.subTest(kind=type(payload)):
+                    archive.db.execute("UPDATE main.observations_v1 SET payload=?", (payload,))
+                    with patch("nexus_exchange.opportunity_archive.json.loads",
+                               side_effect=AssertionError("must not decode")) as decode:
+                        with self.assertRaisesRegex(ValueError, "invalid stored observation"):
+                            archive.recent(now=NOW)
+                        decode.assert_not_called()
+
+    def test_corrupt_payload_shape_and_depth_fail_closed(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            for payload in ("[]", "null", "{}", '{"raw":{}}',
+                            "[" * 1500 + "]" * 1500, "{",
+                            '{"raw":null,"published_at":"2026-01-01T00:00:00Z"}'):
+                with self.subTest(payload=payload[:20]):
+                    archive.db.execute("UPDATE main.observations_v1 SET payload=?", (payload,))
+                    with self.assertRaisesRegex(ValueError, "invalid stored observation"):
+                        archive.recent(now=NOW)
+
+    def test_long_valid_unicode_payload_remains_readable(self):
+        item = observation()
+        prefix = "https://example.org/"
+        item = replace(item, opportunity=replace(item.opportunity,
+            title="😀" * 512, source_url=prefix + "😀" * (2048 - len(prefix))))
+        with OpportunityArchive(":memory:") as archive:
+            self.assertEqual(archive.record([item]), 1)
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+            self.assertEqual(archive.record([item]), 0)

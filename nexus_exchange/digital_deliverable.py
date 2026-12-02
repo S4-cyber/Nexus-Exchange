@@ -14,12 +14,14 @@ from .checklist_store import _context, _hash
 from .council_audit import validate_snapshot
 from .governor import Action, decide
 from .lead_store import _digest, _json
+from .duplicate_summary import COLUMNS as DUPLICATE_COLUMNS, METRICS as DUPLICATE_METRICS, duplicate_metrics, verify_duplicate_metrics
 
 FORMAT="nexus-csv-deliverable-contract-v2"
 JSON_FORMAT="nexus-json-records-to-csv-contract-v1"
 PROFILE_FORMAT="nexus-csv-column-profile-contract-v1"
 RECONCILE_FORMAT="nexus-csv-key-reconciliation-contract-v1"
 RECONCILE_REPORT="nexus-csv-reconciliation-report-v1"
+DUPLICATE_FORMAT="nexus-csv-exact-duplicate-summary-contract-v1"
 PROFILE_COLUMNS=("column","row_count","empty_count","whitespace_only_count",
                  "nonblank_count","distinct_nonblank_count","min_chars","max_chars")
 CSV_SOURCE="UTF8_CSV"
@@ -88,8 +90,12 @@ def _schedule_scope(plan_id,context,scenario_sha256):
 def _source_contract_format(source_format,operation="PRESERVE"):
     if type(source_format) is not str or source_format not in (CSV_SOURCE,JSON_SOURCE):
         raise DeliverableError("UNSUPPORTED_SOURCE_FORMAT")
-    if type(operation) is not str or operation not in ("PRESERVE","COLUMN_PROFILE","RECONCILE"):
+    if type(operation) is not str or operation not in ("PRESERVE","COLUMN_PROFILE","RECONCILE","DUPLICATE_SUMMARY"):
         raise DeliverableError("UNSUPPORTED_DELIVERABLE_OPERATION")
+    if operation=="DUPLICATE_SUMMARY":
+        if source_format!=CSV_SOURCE:
+            raise DeliverableError("UNSUPPORTED_SERVICE_SOURCE")
+        return DUPLICATE_FORMAT
     if operation in ("COLUMN_PROFILE","RECONCILE"):
         if source_format!=CSV_SOURCE:
             raise DeliverableError("UNSUPPORTED_SERVICE_SOURCE")
@@ -105,6 +111,8 @@ def build_contract(snapshot,specification,*,halted=None,source_format=CSV_SOURCE
         raise DeliverableError("CURRENT_SOURCE_REVIEW_REQUIRED")
     format_id=_source_contract_format(source_format,operation)
     spec=_spec(specification,reconcile=format_id==RECONCILE_FORMAT)
+    if format_id==DUPLICATE_FORMAT and len(spec["columns"])<2:
+        raise DeliverableError("DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN")
     payload=dict(format=format_id,plan_id=snap["plan_id"],context=dict(snap["context"]),
                  scenario_sha256=snap["scenario_sha256"],
                  schedule_scope_sha256=_schedule_scope(snap["plan_id"],snap["context"],snap["scenario_sha256"]),
@@ -117,12 +125,14 @@ def _contract(raw):
     ctx=_context(raw["context"])
     if ctx["profile_revision"] is None:
         raise DeliverableError("CURRENT_DECLARED_PROFILE_REQUIRED")
-    if raw["format"] not in (FORMAT,JSON_FORMAT,PROFILE_FORMAT,RECONCILE_FORMAT) or any(raw[k] is not False for k in _FLAGS):
+    if raw["format"] not in (FORMAT,JSON_FORMAT,PROFILE_FORMAT,RECONCILE_FORMAT,DUPLICATE_FORMAT) or any(raw[k] is not False for k in _FLAGS):
         raise DeliverableError("DELIVERABLE_AUTHORITY_OR_SCOPE_MISMATCH")
     payload=dict(format=raw["format"],plan_id=_hash(raw["plan_id"]),context=ctx,
                  scenario_sha256=_hash(raw["scenario_sha256"]),
                  schedule_scope_sha256=_schedule_scope(raw["plan_id"],ctx,raw["scenario_sha256"]),
                  specification=_spec(raw["specification"],reconcile=raw["format"]==RECONCILE_FORMAT),**dict.fromkeys(_FLAGS,False))
+    if raw["format"]==DUPLICATE_FORMAT and len(payload["specification"]["columns"])<2:
+        raise DeliverableError("DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN")
     expected=dict(payload,contract_sha256=_digest(_json(payload)))
     if _json(raw)!=_json(expected):
         raise DeliverableError("DELIVERABLE_CONTRACT_INTEGRITY")
@@ -226,6 +236,8 @@ def _json_table(raw,spec,halted,halt_check):
 
 def _output_spec(contract,output_rows=None):
     spec=contract["specification"]
+    if contract["format"]==DUPLICATE_FORMAT:
+        return dict(spec,columns=list(DUPLICATE_COLUMNS),key_column="metric",expected_rows=len(DUPLICATE_METRICS))
     if contract["format"]==PROFILE_FORMAT:
         return dict(spec,columns=list(PROFILE_COLUMNS),key_column="column",
                     expected_rows=len(spec["columns"]))
@@ -328,6 +340,10 @@ def _verify_profile(spec,original,output,halted,halt_check):
 
 
 def _checks(contract):
+    if contract["format"]==DUPLICATE_FORMAT:
+        return ["EXACT_INPUT_PIN","INPUT_COLUMN_SCHEMA","EXPECTED_INPUT_ROW_COUNT",
+                "INPUT_UNIQUE_KEYS","NO_FORMULA_SHAPED_CELLS","EXACT_NON_KEY_GROUP_COUNTS",
+                "AGGREGATE_ONLY_OUTPUT","CANONICAL_ORDER_AND_SERIALIZATION"]
     if contract["format"]==RECONCILE_FORMAT:
         return ["EXACT_BOTH_INPUT_PINS","BOTH_INPUT_COLUMN_SCHEMAS","EXPECTED_BOTH_INPUT_ROW_COUNTS",
                 "BOTH_INPUT_UNIQUE_KEYS","NO_FORMULA_SHAPED_CELLS","EXACT_UNION_OF_KEYS",
@@ -374,6 +390,11 @@ def verify_csv(contract,raw,artifact,*,halted=None,halt_check=None,right_raw=Non
         _verify_reconciliation(checked["specification"],original,right,output,halted,halt_check)
     elif checked["format"]==PROFILE_FORMAT:
         _verify_profile(checked["specification"],original,output,halted,halt_check)
+    elif checked["format"]==DUPLICATE_FORMAT:
+        original_spec=checked["specification"]
+        if not verify_duplicate_metrics(original,original_spec["columns"].index(original_spec["key_column"]),
+                                        output,lambda: _permit(halted,halt_check)):
+            raise DeliverableError("DUPLICATE_SUMMARY_METRIC_MISMATCH")
     elif original!=output:
         raise DeliverableError("CSV_CONTENT_MISMATCH")
     # Compare canonical serialization as well: noncanonical output bytes fail.
@@ -418,6 +439,10 @@ def produce_csv(contract,raw,*,halted=None,halt_check=None,right_raw=None):
         rows=_reconcile_rows(checked["specification"],rows,right,halted,halt_check)
     elif checked["format"]==PROFILE_FORMAT:
         rows=_profile_rows(checked["specification"],rows,halted,halt_check)
+    elif checked["format"]==DUPLICATE_FORMAT:
+        spec=checked["specification"]
+        rows=duplicate_metrics(rows,spec["columns"].index(spec["key_column"]),
+                               lambda: _permit(halted,halt_check))
     artifact=_serialize(_output_spec(checked,len(rows)),rows,halted,halt_check)
     report=verify_csv(checked,raw,artifact,halted=halted,halt_check=halt_check,right_raw=right_raw)
     _permit(halted,halt_check)

@@ -20,6 +20,7 @@ _ROUTES = {
     'json_string_records_to_csv_v1': ('UTF8_JSON_RECORDS', 'PRESERVE'),
     'csv_column_quality_profile_v1': ('UTF8_CSV', 'COLUMN_PROFILE'),
     'csv_key_reconciliation_v1': ('UTF8_CSV', 'RECONCILE'),
+    'csv_exact_duplicate_summary_v1': ('UTF8_CSV', 'DUPLICATE_SUMMARY'),
 }
 _SCOPE_FIELDS = ('context', 'state', 'source_hold', 'source_blockers',
                  'title_assessment_sha256', 'requirements_assessment',
@@ -86,6 +87,12 @@ def checked_review_route(review, expected_scope, plan_context):
             or type(declared['max_cell_chars']) is not int
             or not 0 <= declared['max_cell_chars'] <= 256):
         raise ValueError('DECLARED_SERVICE_STRUCTURE_REQUIRED')
+    # Reuse the producer's exact schema validation for every route before
+    # any selected input is read, even for a resealed review projection.
+    from .digital_deliverable import _spec
+    spec = _spec(declared['specification'], reconcile=reconcile)
+    if operation == 'DUPLICATE_SUMMARY' and len(spec['columns']) < 2:
+        raise ValueError('DUPLICATE_SUMMARY_REQUIRES_NON_KEY_COLUMN')
     for key in ('input_bytes', 'right_input_bytes') if reconcile else ('input_bytes',):
         if type(declared[key]) is not int or not 1 <= declared[key] <= 256*1024:
             raise ValueError('DECLARED_SERVICE_STRUCTURE_REQUIRED')

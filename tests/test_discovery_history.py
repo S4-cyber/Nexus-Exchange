@@ -33,6 +33,92 @@ class SearchHistoryTests(unittest.TestCase):
         return store.record(self.report if report is None else report,now=NOW,halted=False,
                             discovery=self.ctx if context is None else context,**kwargs)
 
+    def test_catalogue_upgrade_preserves_historical_receipts_and_requires_fresh_plan(self):
+        from nexus_exchange.operator_capabilities import catalog,DUPLICATE_ID
+        current=catalog(halted=False)
+        legacy={k:v for k,v in current.items() if k!="catalog_sha256"}
+        legacy["capabilities"]=legacy["capabilities"][:-1]
+        legacy["catalog_sha256"]=_digest(_json(legacy))
+        with LeadStore(self.path) as store:
+            with patch("nexus_exchange.scout_discovery.catalog",return_value=legacy):
+                old=build_plan(self.profile,CSV_ID,now=NOW,halted=False)
+                context=dict(self.ctx,plan=old)
+                self.record(store,context=context)
+            with self.assertRaises(ValueError):
+                resolve_query(old,self.row["option_id"],self.profile,now=NOW,halted=False)
+            new=build_plan(self.profile,DUPLICATE_ID,now=NOW,halted=False)
+            row=next(r for r in new["options"] if r["source"]=="sam" and r["procurement_type"]=="k")
+            _,query=resolve_query(new,row["option_id"],self.profile,now=NOW,halted=False)
+            report=sam_search.search(query,sam.KEY,approved=True,halt_check=lambda:False,
+                clock=lambda:NOW,transport=Mock(return_value=(200,sam.page([sam.notice(99)]))))
+            self.record(store,report=report,context=dict(self.ctx,plan=new,option_id=row["option_id"],task_id="2"*32))
+            history=store.search_history(now=NOW,halted=False)
+            self.assertEqual(history["total"],2)
+            self.assertEqual({r["catalog_sha256"] for r in history["rows"]},
+                             {legacy["catalog_sha256"],current["catalog_sha256"]})
+            self.assertTrue(all(r["local_archive_consistent"] for r in history["rows"]))
+
+    def test_suppressed_receipt_rolls_back_observations(self):
+        with LeadStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER suppress_receipt
+                BEFORE INSERT ON scout_search_receipts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaisesRegex(ValueError,"Search receipt write suppressed"):
+                self.record(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],0)
+            store.db.execute("DROP TRIGGER suppress_receipt")
+            self.assertEqual(self.record(store),1)
+            self.assertTrue(store.search_history(now=NOW,halted=False)["rows"][0]["local_archive_consistent"])
+
+    def test_corrupted_receipt_reads_fail_without_leaving_transaction(self):
+        from nexus_exchange.discovery_history import review_receipt, MAX_PAYLOAD
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_search_receipts_v1").fetchone()
+            for payload,digest in (("x"*(MAX_PAYLOAD+1),original[1]),(b"{}",original[1]),
+                    (original[0],"a"*65)):
+                store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",(payload,digest))
+                with self.assertRaises(ValueError):
+                    store.search_history(now=NOW,halted=False)
+                self.assertFalse(store.db.in_transaction)
+                with self.assertRaises(ValueError):
+                    review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+                self.assertFalse(store.db.in_transaction)
+            deep="["*1500+"0"+"]"*1500
+            store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",(deep,_digest(deep)))
+            with self.assertRaises(ValueError):
+                store.search_history(now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_search_receipts_v1 SET payload=?,payload_sha256=?",original)
+            self.assertTrue(store.search_history(now=NOW,halted=False)["rows"][0]["local_archive_consistent"])
+
+    def test_receipt_review_bounds_referenced_and_later_observations(self):
+        from nexus_exchange.discovery_history import review_receipt
+        from nexus_exchange.lead_store import MAX_PAYLOAD
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_observations_v1").fetchone()
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",("x"*(MAX_PAYLOAD+1),))
+            with self.assertRaises(ValueError):
+                store.search_history(now=NOW,halted=False)
+            with self.assertRaises(ValueError):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",original)
+            later=NOW+timedelta(seconds=1)
+            newer=copy.deepcopy(self.report)
+            newer["leads"][0]["retrieved_at"]=later.isoformat()
+            store.record(newer,now=later,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=CAST(X'FF' AS TEXT) WHERE retrieved_at=?",
+                             (later.isoformat(timespec="microseconds"),))
+            with self.assertRaises(ValueError):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=later,halted=False)
+            self.assertFalse(store.db.in_transaction)
+
     def test_receipt_and_observation_reopen_without_credentials(self):
         with LeadStore(self.path) as store:
             self.assertEqual(self.record(store),1)
@@ -52,6 +138,66 @@ class SearchHistoryTests(unittest.TestCase):
             self.assertEqual(hint["match"],"EXACT_QUERY")
             self.assertFalse(hint["automatic_skip"])
             self.assertIn("may still confirm",hint_text(hint))
+
+    def test_alternate_search_receipt_and_performance_keep_phrase_scope(self):
+        from nexus_exchange.discovery_performance import analyze
+        alternate=build_plan(self.profile,CSV_ID,now=NOW,halted=False,
+                             search_phrase="csv standardization")
+        row=next(r for r in alternate["options"] if r["source"]=="sam" and r["procurement_type"]=="k")
+        _,q=resolve_query(alternate,row["option_id"],self.profile,now=NOW,halted=False)
+        report=sam_search.search(q,sam.KEY,approved=True,halt_check=lambda:False,
+            clock=lambda:NOW,transport=Mock(return_value=(200,sam.page([sam.notice()]))))
+        context=dict(self.ctx,plan=alternate,option_id=row["option_id"])
+        with LeadStore(self.path) as store:
+            self.assertEqual(self.record(store,report=report,context=context),1)
+        with LeadStore(self.path) as store:
+            history=store.search_history(now=NOW,halted=False)
+            receipt=history["rows"][0]
+            self.assertEqual(receipt["scope"]["filter_value"],"csv standardization")
+            self.assertTrue(receipt["local_archive_consistent"])
+            self.assertIs(receipt["external_authority"],False)
+            self.assertIsNone(recent_hint(self.row,history,now=NOW))
+            self.assertEqual(recent_hint(row,history,now=NOW)["match"],"EXACT_QUERY")
+            alt=analyze(self.profile,alternate,history,now=NOW,halted=False)
+            primary=analyze(self.profile,self.plan,history,now=NOW,halted=False)
+            self.assertEqual(next(r for r in alt["ranked_options"] if r["option_id"]==row["option_id"])["reason"],
+                             "RECENT_REPEAT_REVIEW")
+            self.assertEqual(next(r for r in primary["ranked_options"] if r["option_id"]==self.row["option_id"])["reason"],
+                             "EXPLORE_UNMEASURED")
+            self.assertIs(alt["automatic_search_enabled"],False)
+
+    def test_receipt_shadow_cannot_hide_or_divert_search_history(self):
+        from nexus_exchange.discovery_history import review_receipt
+        with LeadStore(self.path) as store:
+            self.record(store)
+            for table in ("scout_observations_v1","scout_search_receipts_v1"):
+                store.db.execute("CREATE TEMP TABLE "+table+" AS SELECT * FROM main."+table+" WHERE 0")
+            history=store.search_history(now=NOW,halted=False)
+            self.assertEqual(history["total"],1)
+            row=history["rows"][0]
+            self.assertTrue(row["local_archive_consistent"])
+            review=review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertTrue(review["local_archive_consistent"])
+            self.assertEqual(self.record(store,context=dict(self.ctx,task_id="2"*32)),0)
+            for table in ("scout_observations_v1","scout_search_receipts_v1"):
+                self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp."+table).fetchone()[0],0)
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],2)
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.search_history(now=NOW,halted=False)["total"],2)
+
+    def test_shadow_copy_cannot_conceal_missing_persistent_reference(self):
+        from nexus_exchange.discovery_history import review_receipt
+        with LeadStore(self.path) as store:
+            self.record(store)
+            row=store.search_history(now=NOW,halted=False)["rows"][0]
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1")
+            store.db.execute("DELETE FROM main.scout_observations_v1")
+            with self.assertRaisesRegex(ValueError,"missing from archive"):
+                store.search_history(now=NOW,halted=False)
+            with self.assertRaisesRegex(ValueError,"missing from archive"):
+                review_receipt(store.db,row["task_id"],row["receipt_sha256"],now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
 
     def test_history_snapshot_survives_concurrent_archive_change(self):
         import sqlite3

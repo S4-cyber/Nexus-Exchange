@@ -7,7 +7,6 @@ import json
 import multiprocessing
 import os
 from datetime import datetime, timezone
-from hashlib import sha256
 from time import monotonic_ns
 
 from .local_advisory import (
@@ -15,7 +14,7 @@ from .local_advisory import (
     _permit, build_request, review_response,
 )
 
-FIXTURE_MODEL_SHA256 = sha256(b"nexus-owned-advisory-fixture-v1;not-model-weights").hexdigest()
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 MAX_PARENT_MS = 15000
 DEFAULT_PARENT_MS = 12000
 _FLAGS = ("network_enabled", "model_executed", "dispatch_enabled",
@@ -43,12 +42,15 @@ def _check_halt(check):
 def _request_bytes(request):
     # Private supervisor receives trusted projections only. Public entry point
     # constructs its request from the validated Council snapshot, not this hash.
-    if (type(request) is not dict or set(request) != _REQUEST_FIELDS
+    if (type(request) is not dict or set(request) not in (_REQUEST_FIELDS, _REQUEST_FIELDS | {"history_pin"})
             or request["format"] != "nexus-local-advice-request-v1"
             or request["model_sha256"] != FIXTURE_MODEL_SHA256
             or any(request[k] is not False for k in _REQUEST_FLAGS)
             or request["request_sha256"] != _digest({k:v for k,v in request.items() if k!="request_sha256"})):
         raise ValueError("exact synthetic advisory request required")
+    if "history_pin" in request:
+        from .advisory_history_pin import validate_history_pin
+        validate_history_pin(request["history_pin"])
     raw = _json(request).encode("ascii")
     if not 1 <= len(raw) <= MAX_REQUEST_BYTES:
         raise ValueError("advisory request size")
@@ -98,22 +100,32 @@ def _cleanup(process):
         raise ProcessDenied("WORKER_CLEANUP_FAILED") from None
 
 
+def _remaining_budget(start, deadline):
+    now = monotonic_ns()
+    if now < start or now >= deadline:
+        raise ProcessDenied("WORKER_DEADLINE")
+    return deadline - now
+
+
 def _supervise(request, *, halt_check, timeout_ms, target=_worker):
     """Private trusted failure-injection seam. Public caller cannot choose a target."""
     _check_halt(halt_check)
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= MAX_PARENT_MS:
         raise ValueError("invalid advisory process budget")
+    start = monotonic_ns()
+    deadline = start + timeout_ms * 1_000_000
     raw = _request_bytes(request)
     # Canonical copy so a caller cannot mutate the parent validation context.
     request = json.loads(raw.decode("ascii"))
+    _remaining_budget(start, deadline)
     context = multiprocessing.get_context("spawn")
     buffer = context.RawArray("B", MAX_RESPONSE_BYTES)
     length = context.RawValue("i", 0)
     process = context.Process(target=target, args=(raw, buffer, length), daemon=True)
-    start = monotonic_ns()
-    deadline = start + timeout_ms * 1_000_000
     try:
         _check_halt(halt_check)
+        # Never launch a child after validation or IPC setup exhausts the budget.
+        _remaining_budget(start, deadline)
         try:
             process.start()
         except Exception:
@@ -123,15 +135,12 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
             raise ProcessDenied("WORKER_ID")
         while True:
             _check_halt(halt_check)
-            remaining = deadline - monotonic_ns()
-            if remaining <= 0:
-                raise ProcessDenied("WORKER_DEADLINE")
+            remaining = _remaining_budget(start, deadline)
             process.join(min(remaining / 1_000_000_000, 0.025))
             if not process.is_alive():
                 break
         _check_halt(halt_check)
-        if monotonic_ns() >= deadline:
-            raise ProcessDenied("WORKER_DEADLINE")
+        _remaining_budget(start, deadline)
         if process.exitcode != 0:
             raise ProcessDenied("WORKER_EXIT_FAILED")
         size = length.value
@@ -156,12 +165,19 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
         elapsed = monotonic_ns() - start
         if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
             raise ProcessDenied("WORKER_DEADLINE")
-        return dict(format="nexus-advisory-fixture-process-v1", worker_pid=pid,
-                    child_process_completed=True, worker_exit_code=0,
-                    parent_elapsed_ms=(elapsed+999999)//1000000, review=review,
-                    response=reply, **dict.fromkeys(_FLAGS, False))
     finally:
         _cleanup(process)
+    # Cleanup is part of successful completion, not a separate grace period.
+    # On a failure, the finally block still drains the child; an uncertain
+    # cleanup must retain its distinct fault classification.
+    _check_halt(halt_check)
+    elapsed = monotonic_ns() - start
+    if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
+        raise ProcessDenied("WORKER_DEADLINE")
+    return dict(format="nexus-advisory-fixture-process-v1", worker_pid=pid,
+                child_process_completed=True, worker_exit_code=0,
+                parent_elapsed_ms=(elapsed+999999)//1000000, review=review,
+                response=reply, **dict.fromkeys(_FLAGS, False))
 
 
 def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None):

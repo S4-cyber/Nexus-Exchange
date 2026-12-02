@@ -12,6 +12,7 @@ import re
 from .governor import Action, decide
 from .scout import _text, _timestamp, _url, Opportunity, normalize
 from .council_screen import screen
+from .decimal_amount import amount_text
 
 MAX_SUPPLIERS = 100
 MAX_CODES = 32
@@ -99,6 +100,17 @@ def normalize_party(raw):
         _unique([_region(x) for x in _list(raw["regions"],32)]),currency,capacity,
         _url(raw["source_url"]),_timestamp(raw["observed_at"]))
 
+def _matching_identity(party):
+    """Compare only explicit same-scheme claims; never rewrite evidence keys."""
+    identifier = party.identifier
+    if party.scheme == "NEXUS-SEC-CIK":
+        # Same syntax and padding as the SEC adapter, not a registry crosswalk.
+        if not re.fullmatch(r"[0-9]{1,10}", identifier) or int(identifier) == 0:
+            raise ValueError("invalid declared SEC CIK")
+        identifier = identifier.zfill(10)
+    return party.scheme, identifier
+
+
 def _party_reasons(party, role, opportunity, codes, region, now, max_age):
     prefix = role.upper() + "_"
     reasons = []
@@ -120,7 +132,12 @@ def _party_reasons(party, role, opportunity, codes, region, now, max_age):
 
 def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,region,now,
                       halted=None,max_age=timedelta(hours=24)):
-    """Evaluate at most 100 candidates, exact matching only, no dispatch authority."""
+    """Evaluate at most 100 candidates; prioritize review-ready declarations.
+
+    Eligible rows sort by newest declared observation, then stable identity.
+    Held rows remain visible in identity order. Recency is not independent
+    verification, supplier preference, or dispatch authority.
+    """
     decision = decide(Action.EVALUATE,halted=halted)
     if not decision.allowed:
         raise PermissionError(decision.reason)
@@ -130,7 +147,7 @@ def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,regi
         title=opportunity.title,source_url=opportunity.source_url,
         retrieved_at=opportunity.retrieved_at.isoformat(),
         deadline=opportunity.deadline.isoformat() if opportunity.deadline else None,
-        currency=opportunity.currency,amount=format(opportunity.amount,"f") if opportunity.amount is not None else None))
+        currency=opportunity.currency,amount=amount_text(opportunity.amount) if opportunity.amount is not None else None))
     if canonical != opportunity:
         raise ValueError("noncanonical opportunity")
     result = screen(opportunity,now=now,max_age=max_age)
@@ -139,15 +156,20 @@ def qualify_suppliers(opportunity,buyer_raw,supplier_raws,*,classifications,regi
     if type(supplier_raws) is not list or len(supplier_raws)>MAX_SUPPLIERS:
         raise ValueError("bounded supplier list required")
     suppliers = [normalize_party(raw) for raw in supplier_raws]
-    if len({p.key for p in suppliers}) != len(suppliers):
+    buyer_identity = _matching_identity(buyer)
+    if len({_matching_identity(p) for p in suppliers}) != len(suppliers):
         raise ValueError("duplicate supplier identity")
     common = ["OPPORTUNITY_"+reason for reason in result.reasons]
     common += _party_reasons(buyer,"buyer",opportunity,codes,region,now,max_age)
     rows = []
     for supplier in sorted(suppliers,key=lambda p:p.key):
         reasons = list(common)
-        if supplier.key == buyer.key:
+        if _matching_identity(supplier) == buyer_identity:
             reasons.append("SAME_ORGANIZATION")
         reasons += _party_reasons(supplier,"supplier",opportunity,codes,region,now,max_age)
         rows.append(Candidate(opportunity.key,buyer,supplier,not reasons,tuple(reasons)))
-    return tuple(rows)
+    # Rows start in identity order. Stable sorting preserves that tie-breaker.
+    eligible = sorted((row for row in rows if row.eligible_for_review),
+                      key=lambda row: row.supplier.observed_at, reverse=True)
+    held = [row for row in rows if not row.eligible_for_review]
+    return tuple(eligible + held)

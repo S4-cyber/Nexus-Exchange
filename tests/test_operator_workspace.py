@@ -169,3 +169,21 @@ class WorkspaceTests(unittest.TestCase):
         result['rows'][0]['supplier_scope_pinned']=True
         with self.assertRaises(ValueError):
             self.workspace.history_list()
+
+    def test_reviewed_save_dispatches_exact_preview_and_rejects_other_record(self):
+        preview=draft()
+        with DraftStore(self.directory/'operator.sqlite3') as store:
+            rec=store.save(preview,now=NOW,halted=False)
+            other=store.save(draft(region='US-NY'),now=NOW,halted=False)
+        self.action.return_value=dict(rec,supplier_scope_pinned=True)
+        for confirmed in (None,False,1):
+            with self.assertRaises(PermissionError):
+                self.workspace.save_reviewed(fields(),'US-CA',lines(),preview,confirmed=confirmed)
+        self.action.assert_not_called()
+        result=self.workspace.save_reviewed(fields(),'US-CA',lines(),preview,confirmed=True)
+        self.assertEqual(result['draft'],preview)
+        self.action.assert_called_once_with('save_reviewed',PLAN,supplier=parse_supplier(fields()),
+            region='US-CA',items=parse_items(lines()),expected_draft_id=preview['draft_id'],confirmed=True)
+        self.action.return_value=dict(other,supplier_scope_pinned=True)
+        with self.assertRaises(ValueError):
+            self.workspace.save_reviewed(fields(),'US-CA',lines(),preview,confirmed=True)

@@ -26,6 +26,42 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_corporate_context_declined_or_halted_before_inspection(self):
+        with self.guard() as guard:
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:
+                for confirmed in (True, False, 1, None):
+                    with self.assertRaises(PermissionError):
+                        guard.council_corporate_context("unused", preview=None,
+                            supplier_key=None, compiled_path=None, declaration_path=None,
+                            confirmed=confirmed)
+                guard.resume()
+                for confirmed in (False, 1, None):
+                    with self.assertRaises(PermissionError):
+                        guard.council_corporate_context("unused", preview=None,
+                            supplier_key=None, compiled_path=None, declaration_path=None,
+                            confirmed=confirmed)
+                with self.assertRaises(ValueError):
+                    guard.council_corporate_context("unused", preview=None,
+                        supplier_key=None, compiled_path=None, declaration_path=None,
+                        confirmed=True)
+                inspect.assert_not_called()
+                self.assertFalse(guard._council_active)
+
+    def test_corporate_context_requires_existing_stores(self):
+        from nexus_exchange.atlas_sec_candidate import CandidatePreview
+        preview = CandidatePreview(None, None, "", None, "", ())
+        with self.guard() as guard:
+            guard.resume()
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:
+                with self.assertRaisesRegex(ValueError, "existing local corporate context stores"):
+                    guard.council_corporate_context("unused", preview=preview,
+                        supplier_key=None, compiled_path=None, declaration_path=None,
+                        confirmed=True)
+                inspect.assert_not_called()
+            self.assertFalse((self.directory / "archive.sqlite3").exists())
+            self.assertFalse((self.directory / "scout-leads.sqlite3").exists())
+            self.assertFalse(guard._council_active)
+
     def test_new_session_halted_and_resume_is_local_only(self):
         with self.guard() as guard:
             self.assertTrue(guard.is_set())
@@ -37,6 +73,199 @@ class RuntimeGuardTests(unittest.TestCase):
             for action in (Action.OUTREACH,Action.BID,Action.SIGNATURE,Action.PAYMENT):
                 self.assertFalse(decide(action,halted=guard.is_set()).allowed)
             self.assertFalse(guard.status()["external_authority"])
+
+    def test_status_marker_failure_latches_halt_without_database_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            previous=guard._read()
+            db=guard.events.db
+            db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"trigger"):
+                guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(db.total_changes,changes)
+            self.assertEqual(guard._read(),previous)
+            db.execute("DROP TRIGGER bad_marker")
+            self.assertEqual(guard.status()["reason"],"persistence_fault")
+            self.assertEqual(guard.status()["state"],"halted")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_status_missing_runtime_row_latches_halt_without_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("DELETE FROM runtime_guard_v1")
+            changes=db.total_changes
+            try:
+                with self.assertRaisesRegex(ValueError,"runtime state missing"):
+                    guard.status()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertEqual(db.total_changes,changes)
+            finally:
+                db.execute("INSERT INTO runtime_guard_v1 VALUES (1,?,?,?,?)",
+                    (previous["state"],previous["reason"],previous["revision"],previous["changed_at"]))
+            self.assertEqual(guard.status()["reason"],"persistence_fault")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_status_malformed_runtime_row_latches_halt_without_write(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("UPDATE runtime_guard_v1 SET state='bad'")
+            changes=db.total_changes
+            try:
+                with self.assertRaisesRegex(ValueError,"invalid persisted runtime state"):
+                    guard.status()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertEqual(db.total_changes,changes)
+            finally:
+                db.execute("UPDATE runtime_guard_v1 SET state=?",(previous["state"],))
+            self.assertEqual(guard.status()["state"],"halted")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_status_unreadable_runtime_state_latches_halt(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            previous=guard._read()
+            with patch.object(guard,"_read",side_effect=OSError("synthetic read failure")):
+                with self.assertRaisesRegex(OSError,"synthetic read failure"):
+                    guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(guard._read(),previous)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_temp_shadow_never_receives_runtime_mutations(self):
+        with self.guard() as guard:
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("CREATE TEMP TABLE runtime_guard_v1 AS SELECT * FROM main.runtime_guard_v1")
+            db.execute("CREATE UNIQUE INDEX temp.shadow_slot ON runtime_guard_v1(slot)")
+            shadow=db.execute("SELECT * FROM temp.runtime_guard_v1").fetchall()
+            guard.resume()
+            self.assertEqual(db.execute("SELECT state,reason,revision FROM main.runtime_guard_v1").fetchone(),
+                ("offline_ready","explicit_resume",previous["revision"]+1))
+            guard.set()
+            self.assertEqual(db.execute("SELECT state,reason,revision FROM main.runtime_guard_v1").fetchone(),
+                ("halted","emergency",previous["revision"]+2))
+            self.assertEqual(db.execute("SELECT * FROM temp.runtime_guard_v1").fetchall(),shadow)
+
+    def test_status_durable_halt_cannot_be_hidden_by_temp_shadow(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            db.execute("CREATE TEMP TABLE runtime_guard_v1 AS SELECT * FROM main.runtime_guard_v1")
+            db.execute("UPDATE main.runtime_guard_v1 SET state='halted',reason='emergency'")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"runtime state disagrees"):
+                guard.status()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(db.total_changes,changes)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_already_resumed_runtime_revalidates_primary_state(self):
+        with self.guard() as guard:
+            guard.resume()
+            guard._advisory_preview=object()
+            db=guard.events.db
+            db.execute("UPDATE main.runtime_guard_v1 SET state='halted',reason='emergency'")
+            changes=db.total_changes
+            with self.assertRaisesRegex(ValueError,"runtime state disagrees"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertEqual(db.total_changes,changes)
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_repeated_resume_does_not_mutate_healthy_state(self):
+        with self.guard() as guard:
+            guard.resume()
+            before=guard._read()
+            changes=guard.events.db.total_changes
+            guard.resume()
+            self.assertFalse(guard.is_set())
+            self.assertEqual(guard._read(),before)
+            self.assertEqual(guard.events.db.total_changes,changes)
+
+    def test_prepare_marker_failure_halts_before_council_inspection(self):
+        with self.guard() as guard:
+            guard.resume()
+            db=guard.events.db
+            db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect") as inspect:
+                with self.assertRaisesRegex(ValueError,"trigger"):
+                    guard.prepare_advisory_process("synthetic-plan")
+                inspect.assert_not_called()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertIsNone(guard._advisory_preview)
+            self.assertFalse(db.in_transaction)
+            db.execute("DROP TRIGGER bad_marker")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_resume_unsafe_marker_durability_requires_restart(self):
+        with self.guard() as guard:
+            db=guard.events.db
+            previous=guard._read()
+            db.execute("PRAGMA synchronous=OFF")
+            try:
+                with self.assertRaisesRegex(PermissionError,"durability"):
+                    guard.resume()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertEqual(guard._read(),previous)
+                self.assertFalse(db.in_transaction)
+            finally:
+                db.execute("PRAGMA synchronous=FULL")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+        with self.guard() as guard:
+            self.assertTrue(guard.is_set())
+            guard.resume()
+            self.assertFalse(guard.is_set())
+
+    def test_resume_rejects_live_marker_schema_drift(self):
+        with self.guard() as guard:
+            guard.events.db.execute("DROP TABLE advisory_launch_v1")
+            guard.events.db.execute("CREATE VIEW advisory_launch_v1 AS SELECT 1 AS slot, NULL AS reservation_id WHERE 0")
+            with self.assertRaisesRegex(ValueError, "schema"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertFalse(guard.events.db.in_transaction)
+
+    def test_recovery_rejects_live_marker_trigger(self):
+        with self.guard() as guard:
+            guard.events.db.execute("CREATE TRIGGER bad_marker AFTER INSERT ON advisory_launch_v1 BEGIN SELECT 1; END")
+            with self.assertRaisesRegex(ValueError, "trigger"):
+                guard.recover_advisory()
+            self.assertTrue(guard.is_set())
+            self.assertFalse(guard.events.db.in_transaction)
 
     def test_halt_persists_and_reopen_requires_explicit_resume(self):
         with self.guard() as guard:
@@ -185,3 +414,81 @@ class RuntimeGuardTests(unittest.TestCase):
             self.assertEqual(store.recover_interrupted(now=NOW),0)
         finally:
             store.close()
+
+    def test_ignored_startup_does_not_report_initialized_runtime(self):
+        with self.guard():
+            pass
+        store=EventStore(self.directory/"events.sqlite3")
+        try:
+            store.db.execute("DELETE FROM runtime_guard_v1")
+            store.db.execute("""CREATE TRIGGER ignore_startup BEFORE INSERT ON runtime_guard_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+        finally:
+            store.close()
+        with self.assertRaisesRegex(ValueError,"runtime state not persisted"):
+            self.guard()
+        store=EventStore(self.directory/"events.sqlite3")
+        try:
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM runtime_guard_v1").fetchone(),(0,))
+            store.db.execute("DROP TRIGGER ignore_startup")
+        finally:
+            store.close()
+        with self.guard() as guard:
+            self.assertTrue(guard.is_set())
+
+    def test_ignored_resume_preserves_halt_and_revision(self):
+        with self.guard() as guard:
+            previous=guard._read()
+            guard.events.db.execute("""CREATE TRIGGER ignore_resume BEFORE UPDATE ON runtime_guard_v1
+                WHEN NEW.state='offline_ready' BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaisesRegex(ValueError,"runtime state not persisted"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertEqual(guard._read(),previous)
+            self.assertFalse(guard.events.db.in_transaction)
+            self.assertEqual(guard.status()["reason"],"persistence_fault")
+            with self.assertRaises(PermissionError):
+                guard.resume()
+
+    def test_rewritten_resume_rolls_back_and_preserves_halt(self):
+        with self.guard() as guard:
+            previous=guard._read()
+            guard.events.db.execute("""CREATE TRIGGER rewrite_resume AFTER UPDATE ON runtime_guard_v1
+                WHEN NEW.state='offline_ready'
+                BEGIN UPDATE runtime_guard_v1 SET revision=NEW.revision+1; END""")
+            with self.assertRaisesRegex(ValueError,"runtime state not persisted"):
+                guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertEqual(guard._read(),previous)
+            self.assertFalse(guard.events.db.in_transaction)
+
+    def test_corrupt_runtime_fields_rejected_before_text_materialization(self):
+        with self.guard() as guard:
+            db=guard.events.db
+            seen=[]
+            original_factory=db.text_factory
+            def decode(raw):
+                seen.append(len(raw))
+                return raw.decode("utf-8")
+            db.text_factory=decode
+            try:
+                for column,value in (("state","x"*10000),("reason","startup\x00"+"x"*10000),
+                                     ("changed_at",b"x"*32),("reason","é"*7)):
+                    with self.subTest(column=column):
+                        previous=guard._read()
+                        db.execute("UPDATE runtime_guard_v1 SET "+column+"=?",(value,))
+                        seen.clear()
+                        try:
+                            with self.assertRaisesRegex(ValueError,"invalid persisted runtime state"):
+                                guard._read()
+                            self.assertEqual(seen,[])
+                        finally:
+                            db.execute("UPDATE runtime_guard_v1 SET "+column+"=?",(previous[column],))
+                db.execute("UPDATE runtime_guard_v1 SET reason=CAST(? AS TEXT)",(b"\xff"*7,))
+                try:
+                    with self.assertRaisesRegex(ValueError,"invalid persisted runtime state"):
+                        guard._read()
+                finally:
+                    db.execute("UPDATE runtime_guard_v1 SET reason='startup'")
+            finally:
+                db.text_factory=original_factory

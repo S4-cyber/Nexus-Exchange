@@ -98,7 +98,8 @@ def analyze(profile,plan,history,*,now,halted=None):
     if type(plan) is not dict or type(plan.get("options")) is not list or len(plan["options"])>MAX_OPTIONS:
         raise ValueError("Exact discovery plan required.")
     planned=_timestamp(plan.get("planned_at"))
-    if planned>now or _json(build_plan(profile,plan.get("capability_id"),now=planned,halted=False))!=_json(plan):
+    if planned>now or _json(build_plan(profile,plan.get("capability_id"),now=planned,halted=False,
+                                     search_phrase=plan.get("search_phrase")))!=_json(plan):
         raise ValueError("Discovery plan or profile changed.")
     expired=now-planned>TTL
     rows=_receipts(history,now)

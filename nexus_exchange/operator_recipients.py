@@ -127,11 +127,35 @@ def render_correspondence(draft,candidate,*,halted=None):
         render_rfq(draft,halted=False),"",
         "Mailbox control, source authenticity and contact permission remain unverified."))
 
+# Bound all projected columns in SQLite, before Python materializes a damaged row.
+# Do not filter out corrupt rows: NULL sentinels must fail closed in _decode.
+_READ_COLUMNS = ", ".join(f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} THEN CAST({column} AS BLOB) END"
+             for column,limit in (("recipient_id",64),("plan_id",64),("draft_id",64),
+                                  ("recorded_at",40),("payload","?"),("digest",64)))
+
+def _projected_row(row):
+    try:
+        return tuple(value.decode("ascii") if type(value) is bytes else None for value in row)
+    except UnicodeDecodeError:
+        raise ValueError("recipient storage integrity mismatch") from None
+
+
+def _single_row(cursor):
+    rows = cursor.fetchmany(2)
+    if len(rows) > 1:
+        raise ValueError("duplicate recipient storage identity")
+    return _projected_row(rows[0]) if rows else None
+
+
 def _decode(row):
     key,plan_id,draft_id,stamp,payload,digest=row
-    if type(payload) is not str or len(payload)>MAX_PAYLOAD or _digest(payload)!=digest:
+    if (any(type(value) is not str for value in row) or len(payload)>MAX_PAYLOAD
+            or not payload.isascii() or _digest(payload)!=digest):
         raise ValueError("recipient storage integrity mismatch")
-    data=json.loads(payload)
+    try:
+        data=json.loads(payload)
+    except (ValueError, RecursionError):
+        raise ValueError("recipient storage validation failed") from None
     _shape(data,_RECORD)
     if type(data["version"]) is not int or data["version"]!=1:
         raise ValueError("unsupported recipient record version")
@@ -161,14 +185,14 @@ class RecipientStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            if existing_only and self.db.execute("SELECT type FROM sqlite_master WHERE name=?",
+            if existing_only and self.db.execute("SELECT type FROM main.sqlite_master WHERE name=?",
                     ("operator_recipients_v1",)).fetchone()!=("table",):
                 raise ValueError("recipient storage schema missing")
             if not existing_only:
-                self.db.execute("""CREATE TABLE IF NOT EXISTS operator_recipients_v1(
+                self.db.execute("""CREATE TABLE IF NOT EXISTS main.operator_recipients_v1(
                     recipient_id TEXT PRIMARY KEY,plan_id TEXT NOT NULL,draft_id TEXT NOT NULL,
                     recorded_at TEXT NOT NULL,payload TEXT NOT NULL,digest TEXT NOT NULL)""")
-                self.db.execute("""CREATE INDEX IF NOT EXISTS operator_recipient_scope_v1
+                self.db.execute("""CREATE INDEX IF NOT EXISTS main.operator_recipient_scope_v1
                     ON operator_recipients_v1(plan_id,draft_id,recorded_at DESC,recipient_id)""")
         except BaseException:
             self.db.close()
@@ -200,20 +224,30 @@ class RecipientStore:
         key=candidate["recipient_id"]
         scope=candidate["scope"]
         with self._transaction():
-            row=self.db.execute("SELECT recipient_id,plan_id,draft_id,recorded_at,payload,digest FROM operator_recipients_v1 WHERE recipient_id=?",(key,)).fetchone()
+            # Do not allow a damaged database to suppress or rewrite a declaration.
+            for catalog in ("main.sqlite_master", "temp.sqlite_master"):
+                if self.db.execute("SELECT 1 FROM "+catalog+" WHERE type='trigger' AND tbl_name=? COLLATE NOCASE LIMIT 1",
+                        ("operator_recipients_v1",)).fetchone() is not None:
+                    raise ValueError("unexpected recipient storage trigger")
+            row=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=? LIMIT 2",
+                (MAX_PAYLOAD,key)))
             if row is not None:
                 existing=_decode(row)
                 if existing["candidate"]!=candidate or stamp<existing["recorded_at"]:
                     raise ValueError("recipient replay mismatch or clock moved backward")
                 return _view(existing)
-            if self.db.execute("SELECT COUNT(*) FROM operator_recipients_v1").fetchone()[0]>=MAX_RECIPIENTS:
+            if self.db.execute("SELECT COUNT(*) FROM main.operator_recipients_v1").fetchone()[0]>=MAX_RECIPIENTS:
                 raise ValueError("recipient storage capacity review required")
             data=dict(version=1,candidate=candidate,recorded_at=stamp)
             payload=_json(data)
             digest=_digest(payload)
             row=(key,scope["plan_id"],scope["draft_id"],stamp,payload,digest)
             _decode(row)
-            self.db.execute("INSERT INTO operator_recipients_v1 VALUES (?,?,?,?,?,?)",row)
+            inserted=self.db.execute("INSERT INTO main.operator_recipients_v1 VALUES (?,?,?,?,?,?)",row)
+            stored=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+" FROM main.operator_recipients_v1 WHERE recipient_id=? LIMIT 2",
+                (MAX_PAYLOAD,key)))
+            if inserted.rowcount!=1 or stored!=row or _decode(stored)!=data:
+                raise ValueError("recipient storage publication mismatch")
             return _view(data)
 
     def list_draft(self,draft,*,limit=100,halted=None):
@@ -221,14 +255,19 @@ class RecipientStore:
         scope=_scope(draft)
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid recipient history limit")
-        rows=self.db.execute("""SELECT recipient_id,plan_id,draft_id,recorded_at,payload,digest
-            FROM operator_recipients_v1 WHERE plan_id=? AND draft_id=?
+        rows=self.db.execute("SELECT "+_READ_COLUMNS+"""
+            FROM main.operator_recipients_v1 WHERE plan_id=? AND draft_id=?
             ORDER BY recorded_at DESC,recipient_id LIMIT ?""",
-            (scope["plan_id"],scope["draft_id"],limit+1)).fetchall()
+            (MAX_PAYLOAD,scope["plan_id"],scope["draft_id"],limit+1)).fetchall()
         records=[]
+        seen=set()
         for row in rows:
-            data=_decode(row)
+            data=_decode(_projected_row(row))
             _for_draft(draft,data["candidate"])
+            key=data["candidate"]["recipient_id"]
+            if key in seen:
+                raise ValueError("duplicate recipient storage identity")
+            seen.add(key)
             records.append(_view(data))
         return dict(scope=scope,rows=records[:limit],truncated=len(records)>limit,
             historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
@@ -239,9 +278,9 @@ class RecipientStore:
         _permit(halted)
         scope=_scope(draft)
         _hash(recipient_id)
-        row=self.db.execute("""SELECT recipient_id,plan_id,draft_id,recorded_at,payload,digest
-            FROM operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=?""",
-            (recipient_id,scope["plan_id"],scope["draft_id"])).fetchone()
+        row=_single_row(self.db.execute("SELECT "+_READ_COLUMNS+"""
+            FROM main.operator_recipients_v1 WHERE recipient_id=? AND plan_id=? AND draft_id=? LIMIT 2""",
+            (MAX_PAYLOAD,recipient_id,scope["plan_id"],scope["draft_id"])))
         if row is None:
             return None
         data=_decode(row)

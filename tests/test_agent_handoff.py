@@ -41,6 +41,15 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(review_handoff(parse_handoff(case(attempt=n)), verdict="FAIL", evidence=[]), NextStep.RETRY)
         self.assertEqual(review_handoff(parse_handoff(case(attempt=3)), verdict="FAIL", evidence=[]), NextStep.ESCALATE)
 
+    def test_missing_evidence_escalates_on_final_attempt(self):
+        for n in (1, 2, 3):
+            handoff = parse_handoff(case(attempt=n))
+            expected = NextStep.ESCALATE if n == 3 else NextStep.NEEDS_EVIDENCE
+            for evidence in ([], ["one reference"]):
+                with self.subTest(attempt=n, evidence=evidence):
+                    self.assertEqual(review_handoff(handoff, verdict="PASS", evidence=evidence), expected)
+            self.assertEqual(review_handoff(handoff, verdict="PASS", evidence=["ref1", "ref2"]), NextStep.ADVANCE)
+
     def test_rejects_invalid_reviews(self):
         h = parse_handoff(case())
         for verdict, proof in [("APPROVE", []), ("PASS", "proof"), ("PASS", ["\n"]), ("PASS", ["x"]*33)]:

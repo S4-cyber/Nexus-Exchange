@@ -1,7 +1,9 @@
 import copy
 import json
 import tempfile
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import Mock,patch
@@ -33,6 +35,37 @@ class LeadStoreTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path=Path(directory.name)/"leads.sqlite3"
 
+    def test_read_only_browse_and_no_mutation(self):
+        with LeadStore(self.path) as store:
+            store.record(reports()[0], now=NOW, halted=False)
+        before = self.path.read_bytes()
+        with LeadStore.open_read_only(self.path) as store:
+            self.assertEqual(store.browse(now=NOW, halted=False)["returned"], 1)
+            self.assertEqual(store.db.execute("PRAGMA query_only").fetchone(), (1,))
+            self.assertEqual(store.db.execute("PRAGMA trusted_schema").fetchone(), (0,))
+            with self.assertRaises(sqlite3.OperationalError):
+                store.db.execute("DELETE FROM main.scout_observations_v1")
+            store.db.execute("PRAGMA query_only=OFF")
+            with self.assertRaises(sqlite3.OperationalError):
+                store.db.execute("DELETE FROM main.scout_observations_v1")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_read_only_missing_relative_and_uninitialized(self):
+        for path in (self.path, Path("relative.sqlite3"), self.path.parent):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                LeadStore.open_read_only(path)
+        self.assertFalse(self.path.exists())
+        # A sqlite3 connection context commits/rolls back but does not close.
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("CREATE TABLE sentinel(value INTEGER)")
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+        before = self.path.read_bytes()
+        with LeadStore.open_read_only(self.path) as store:
+            with self.assertRaises(sqlite3.OperationalError):
+                store.browse(now=NOW, halted=False)
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_four_sources_reopen_filter_and_no_authority(self):
         with LeadStore(self.path) as store:
             for report in reports():
@@ -48,6 +81,38 @@ class LeadStoreTests(unittest.TestCase):
             self.assertEqual(store.browse(now=NOW,query="software",halted=False)["returned"],1)
             self.assertEqual(store.browse(now=NOW,limit=2,halted=False)["returned"],2)
             self.assertNotIn(sam.KEY,json.dumps(result))
+
+    def test_temp_shadow_cannot_hide_or_divert_observations(self):
+        report=reports()[0]
+        newer=copy.deepcopy(report)
+        later=NOW+timedelta(minutes=1)
+        newer["leads"][0]["retrieved_at"]=later.isoformat()
+        newer["leads"][0]["title"]="Updated persistent title"
+        with LeadStore(self.path) as store:
+            store.record(report,now=NOW,halted=False)
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1 WHERE 0")
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],1)
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
+            self.assertEqual(store.record(newer,now=later,halted=False),1)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.scout_observations_v1").fetchone()[0],0)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM main.scout_observations_v1").fetchone()[0],2)
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.browse(now=later,halted=False)["leads"][0]["title"],
+                             "Updated persistent title")
+
+    def test_temp_shadow_cannot_bypass_conflict(self):
+        report=reports()[0]
+        conflicting=copy.deepcopy(report)
+        conflicting["leads"][0]["title"]="Conflicting title"
+        with LeadStore(self.path) as store:
+            store.record(report,now=NOW,halted=False)
+            store.db.execute("CREATE TEMP TABLE scout_observations_v1 AS "
+                             "SELECT * FROM main.scout_observations_v1 WHERE 0")
+            with self.assertRaisesRegex(ValueError,"conflicting observation"):
+                store.record(conflicting,now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.scout_observations_v1").fetchone()[0],0)
 
     def test_replay_and_latest_observation(self):
         report=reports()[0]
@@ -99,6 +164,37 @@ class LeadStoreTests(unittest.TestCase):
             with self.assertRaises(ResultChangedError):
                 resolve(report, 1)
             self.assertEqual(resolve(report, 0)["notice_id"], report["leads"][0]["notice_id"])
+
+    def test_suppressed_observation_rolls_back_prior_batch_write(self):
+        report=sam_search.search(sam.QUERY,sam.KEY,
+            transport=Mock(return_value=(200,sam.page([sam.notice(1),sam.notice(2)]))), **OPTS)
+        self.assertEqual(report["returned"],2)
+        with LeadStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER suppress_second_observation
+                BEFORE INSERT ON scout_observations_v1
+                WHEN (SELECT COUNT(*) FROM main.scout_observations_v1)>0
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaisesRegex(ValueError,"observation write suppressed"):
+                store.record(report,now=NOW,halted=False)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
+            store.db.execute("DROP TRIGGER suppress_second_observation")
+            self.assertEqual(store.record(report,now=NOW,halted=False),2)
+
+    def test_duplicate_comparison_rejects_binary_and_oversized_payloads(self):
+        report=reports()[0]
+        with LeadStore(self.path) as store:
+            self.assertEqual(store.record(report,now=NOW,halted=False),1)
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
+            raw,=store.db.execute("SELECT payload FROM main.scout_observations_v1").fetchone()
+            for corrupt in (raw.encode("ascii"),"x"*100000):
+                with self.subTest(kind=type(corrupt).__name__):
+                    store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",(corrupt,))
+                    with self.assertRaisesRegex(ValueError,"conflicting observation"):
+                        store.record(report,now=NOW,halted=False)
+                    self.assertFalse(store.db.in_transaction)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?",(raw,))
+            self.assertEqual(store.record(report,now=NOW,halted=False),0)
 
     def test_conflict_and_atomic_rollback(self):
         report=reports()[0]
@@ -194,6 +290,25 @@ class LeadStoreTests(unittest.TestCase):
                 with self.subTest(key=key),self.assertRaises(ValueError):
                     store.record(bad,now=NOW,halted=False)
             self.assertEqual(store.browse(now=NOW,halted=False)["returned"],0)
+
+    def test_browse_bounds_corrupted_payload_and_digest(self):
+        from nexus_exchange.lead_store import MAX_PAYLOAD, _digest
+        with LeadStore(self.path) as store:
+            store.record(reports()[0],now=NOW,halted=False)
+            original=store.db.execute("SELECT payload,payload_sha256 FROM main.scout_observations_v1").fetchone()
+            deep="["*1500+"0"+"]"*1500
+            for payload,digest in (("x"*(MAX_PAYLOAD+1),original[1]),
+                    (b"{}",original[1]),(original[0],"a"*65),
+                    ("{}",_digest("{}")),(deep,_digest(deep))):
+                with self.subTest(kind=type(payload),length=len(payload)):
+                    store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",(payload,digest))
+                    with self.assertRaises(ValueError):
+                        store.browse(now=NOW,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=CAST(X'FF' AS TEXT),payload_sha256=?",(original[1],))
+            with self.assertRaises(ValueError):
+                store.browse(now=NOW,halted=False)
+            store.db.execute("UPDATE main.scout_observations_v1 SET payload=?,payload_sha256=?",original)
+            self.assertEqual(store.browse(now=NOW,halted=False)["returned"],1)
 
     def test_tamper_detection(self):
         with LeadStore(self.path) as store:

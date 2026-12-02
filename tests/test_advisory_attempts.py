@@ -114,7 +114,7 @@ class AdvisoryAttemptTests(unittest.TestCase):
         with AdvisoryAttemptStore(self.path) as store:
             r = self.reserve(store)
             store.db.execute("CREATE TRIGGER fail_update BEFORE UPDATE ON advisory_attempts_v1 BEGIN SELECT RAISE(ABORT,'fixture'); END")
-            with self.assertRaises(sqlite3.IntegrityError):
+            with self.assertRaisesRegex(ValueError, "unexpected advisory ledger trigger"):
                 self.fail(store, r["ticket"])
             self.assertFalse(store.db.in_transaction)
             self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
@@ -154,6 +154,174 @@ class AdvisoryAttemptTests(unittest.TestCase):
                     self.reserve(store)
         with AdvisoryAttemptStore(self.path, existing_only=True) as store:
             self.assertEqual(store.status(PLAN, halted=False)["attempts_used"], 1)
+
+
+    def test_ledger_read_bounds_storage_before_text_decode(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            self.reserve(store)
+            original = store.db.execute("SELECT payload,digest FROM advisory_attempts_v1").fetchone()
+            seen = []
+            def decode(raw):
+                seen.append(len(raw))
+                return raw.decode("utf-8")
+            store.db.text_factory = decode
+            self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+            self.assertEqual(seen, [])
+            for column, value in (
+                ("payload", "x" * 8193), ("payload", "x\x00" + "x" * 8192),
+                ("payload", "é" * 4097), ("payload", b"{}"),
+                ("digest", "a" * 65), ("digest", b"a" * 64),
+                ("digest", b"\xff" * 64),
+            ):
+                with self.subTest(column=column, kind=type(value).__name__, size=len(value)):
+                    store.db.execute("UPDATE advisory_attempts_v1 SET payload=?,digest=?", original)
+                    if value == b"\xff" * 64:
+                        store.db.execute("UPDATE advisory_attempts_v1 SET digest=CAST(? AS TEXT)", (value,))
+                    else:
+                        store.db.execute("UPDATE advisory_attempts_v1 SET " + column + "=?", (value,))
+                    seen.clear()
+                    with self.assertRaises(ValueError):
+                        store.preview_budget(PLAN, halted=False)
+                    self.assertEqual(seen, [])
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM advisory_attempts_v1").fetchone(), (1,))
+            store.db.execute("UPDATE advisory_attempts_v1 SET payload=?,digest=?", original)
+            self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+
+    def test_runtime_enumeration_bounds_corrupt_keys_and_rolls_back(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            self.reserve(store)
+            original = store.db.execute("SELECT payload,digest FROM advisory_attempts_v1").fetchone()
+            seen = []
+            def decode(raw):
+                seen.append(len(raw))
+                return raw.decode("utf-8")
+            store.db.text_factory = decode
+            self.assertEqual(store._runtime_pending(now=NOW), 1)
+            for value in ("x" * 8193, "a" * 64 + "\x00" + "x" * 8192, b"a" * 64, b"\xff" * 64):
+                with self.subTest(kind=type(value).__name__, size=len(value)):
+                    store.db.execute("DELETE FROM advisory_attempts_v1 WHERE plan_id!=?", (PLAN,))
+                    if value == b"\xff" * 64:
+                        store.db.execute("INSERT INTO advisory_attempts_v1 VALUES (CAST(? AS TEXT),?,?)",
+                                         (value, *original))
+                    else:
+                        store.db.execute("INSERT INTO advisory_attempts_v1 VALUES (?,?,?)", (value, *original))
+                    seen.clear()
+                    with self.assertRaises(ValueError):
+                        store._runtime_recover_all(now=NOW)
+                    self.assertEqual(seen, [])
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM advisory_attempts_v1").fetchone(), (2,))
+                    self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+
+
+    def test_ignored_insert_does_not_issue_phantom_reservation(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            store.db.execute("CREATE TRIGGER ignore_insert BEFORE INSERT ON advisory_attempts_v1 "
+                             "BEGIN SELECT RAISE(IGNORE); END")
+            with self.assertRaises(ValueError):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.preview_budget(PLAN, halted=False)["state"], "NOT_STARTED")
+            store.db.execute("DROP TRIGGER ignore_insert")
+            self.assertEqual(self.reserve(store)["ticket"]["attempt"], 1)
+
+    def test_ignored_or_altered_update_preserves_original_reservation(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            ticket = self.reserve(store)["ticket"]
+            for statement in (
+                "CREATE TRIGGER faulty_update BEFORE UPDATE ON advisory_attempts_v1 "
+                "BEGIN SELECT RAISE(IGNORE); END",
+                "CREATE TRIGGER faulty_update AFTER UPDATE ON advisory_attempts_v1 "
+                "BEGIN UPDATE advisory_attempts_v1 SET payload='{}'; END",
+            ):
+                with self.subTest(statement=statement):
+                    store.db.execute(statement)
+                    with self.assertRaises(ValueError):
+                        self.fail(store, ticket)
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+                    store.db.execute("DROP TRIGGER faulty_update")
+            self.assertEqual(self.fail(store, ticket)["state"], "FAILED")
+
+    def test_duplicate_plan_rows_are_not_silently_selected(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            self.reserve(store)
+            row = store.db.execute("SELECT plan_id,payload,digest FROM advisory_attempts_v1").fetchone()
+            store.db.execute("DROP TABLE advisory_attempts_v1")
+            store.db.execute("CREATE TABLE advisory_attempts_v1(plan_id TEXT,payload TEXT,digest TEXT)")
+            store.db.executemany("INSERT INTO advisory_attempts_v1 VALUES (?,?,?)", (row, row))
+            with self.assertRaises(ValueError):
+                store.preview_budget(PLAN, halted=False)
+            self.assertFalse(store.db.in_transaction)
+            with self.assertRaises(ValueError):
+                store._runtime_recover_all(now=NOW)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM advisory_attempts_v1").fetchone(), (2,))
+
+
+    def test_unexpected_trigger_cannot_change_unrelated_plan_or_table(self):
+        from nexus_exchange.advisory_attempts import validate_ledger_snapshot
+        with AdvisoryAttemptStore(self.path) as store:
+            ticket = self.reserve(store)["ticket"]
+            store.db.execute("CREATE TABLE other(value TEXT)")
+            for prefix, schema in (("", "main"), ("TEMP ", "temp")):
+                with self.subTest(schema=schema):
+                    store.db.execute(f"CREATE {prefix}TRIGGER side_effect AFTER UPDATE ON main.advisory_attempts_v1 "
+                                     "BEGIN INSERT INTO other VALUES ('unwanted'); END")
+                    with self.assertRaisesRegex(ValueError, "unexpected advisory ledger trigger"):
+                        self.fail(store, ticket)
+                    with self.assertRaisesRegex(ValueError, "unexpected advisory ledger trigger"):
+                        validate_ledger_snapshot(store.db)
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("SELECT COUNT(*) FROM other").fetchone(), (0,))
+                    self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+                    store.db.execute(f"DROP TRIGGER {schema}.side_effect")
+            self.assertEqual(self.fail(store, ticket)["state"], "FAILED")
+
+    def test_temp_shadow_cannot_reset_attempt_budget(self):
+        from nexus_exchange.advisory_attempts import validate_ledger_snapshot
+        with AdvisoryAttemptStore(self.path) as store:
+            self.reserve(store)
+            store.db.execute("CREATE TEMP TABLE ADVISORY_ATTEMPTS_V1(plan_id TEXT, payload TEXT, digest TEXT)")
+            for operation in (lambda: self.reserve(store),
+                              lambda: store.preview_budget(PLAN, halted=False),
+                              lambda: validate_ledger_snapshot(store.db),
+                              lambda: store._runtime_recover_all(now=NOW)):
+                with self.assertRaisesRegex(ValueError, "unexpected advisory ledger shadow"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM temp.advisory_attempts_v1").fetchone(), (0,))
+            store.db.execute("DROP TABLE temp.advisory_attempts_v1")
+            self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+
+    def test_late_trigger_creation_rolls_back_before_reservation(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            def late(*args, **kwargs):
+                store.db.execute("CREATE TEMP TRIGGER late AFTER INSERT ON main.advisory_attempts_v1 "
+                                 "BEGIN SELECT 1; END")
+                return fixture_request(*args, **kwargs)
+            with patch("nexus_exchange.advisory_attempts.build_request", side_effect=late):
+                with self.assertRaisesRegex(ValueError, "unexpected advisory ledger trigger"):
+                    self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.preview_budget(PLAN, halted=False)["state"], "NOT_STARTED")
+            self.assertIsNone(store.db.execute("SELECT 1 FROM temp.sqlite_master WHERE name='late'").fetchone())
+            self.assertEqual(self.reserve(store)["ticket"]["attempt"], 1)
+
+    def test_actual_write_error_after_mutation_rolls_back(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            ticket = self.reserve(store)["ticket"]
+            original_write = store._write
+            def fail_after_write(*args, **kwargs):
+                original_write(*args, **kwargs)
+                raise sqlite3.IntegrityError("owned rollback fixture")
+            with patch.object(store, "_write", side_effect=fail_after_write):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    self.fail(store, ticket)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+            self.assertEqual(self.fail(store, ticket)["state"], "FAILED")
 
 
 if __name__ == "__main__":

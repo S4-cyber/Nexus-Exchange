@@ -171,3 +171,160 @@ https://github.com/S4-cyber/Nexus-Exchange/actions/runs/45740121846
 and https://github.com/S4-cyber/Nexus-Exchange/actions/runs/45740121869.
 New code and tests are one batch; local checkout DNS failed, new CI pending.
 No model inference, live action or release acceptance.
+
+
+## Final supervisor cleanup boundary (GRI-7)
+
+Successful fixture completion now requires the final process cleanup to
+return, a fresh literal-false halt check, and a monotonic elapsed duration
+within the existing parent deadline. Success metrics include cleanup time.
+On failure, cleanup still runs even when the deadline has elapsed; a cleanup
+fault retains its distinct classification and cannot be replaced by a later
+halt or timeout. This is not a guarantee that OS process cleanup itself has a
+hard real-time bound, nor evidence of process-tree containment or a real
+inference sandbox. No new model, permissions, dependencies or retry budget.
+
+Four isolated tests using a real owned spawned child and substituted advisory
+dependencies passed after three reproduced failures. Full local checkout DNS
+unavailable; hosted full regression is required for the new increment.
+
+
+## Single supervisor budget including pre-launch preparation (GRI-7)
+
+Canonical request validation and copy, spawn context and bounded IPC setup now
+consume the same supervisor budget as worker execution and cleanup. Check
+remaining time after request preparation before allocating IPC, and after
+setup and the fresh halt check before starting the process. If setup exceeds
+the deadline, close the unstarted process object and deny with
+WORKER_DEADLINE. A clock value preceding the recorded start likewise denies.
+The original final cleanup checks and failure precedence remain intact.
+This is cooperative deadline enforcement, not an OS-level hard deadline on
+potentially blocking system operations, and does not cover owner-side
+preparation before the supervisor is entered. No changes to authority,
+retry ceiling, recovery or actual inference.
+
+Prior exact head 6b84dfcedc16fba2fb2867f70120df84fd0a468a passed both Python jobs (1,217 tests, one skip each)
+and Windows packaging, runs 46174254729 and 46174254691.
+Four new private red tests followed by fourteen green selected tests
+(Python 3.13.5; exact relevant source blobs, real spawned fixture; not full
+repository regression). Full hosted verification of this increment pending.
+
+
+## Durable launch marker schema boundary (GRI-7)
+
+The launch interlock now explicitly addresses the main SQLite table, so a
+connection-local TEMP shadow table cannot masquerade as cleared quarantine.
+Initialization checks the existing schema; arm/clear validate table layout
+and reject triggers in main and temp catalogs within the same immediate
+transaction before any marker mutation. Numeric-only schema metadata preserves
+bounded corrupt-token decoding. The read-only pending predicate observes
+main-table token presence; it is not a schema clearance or process-death proof.
+This is a local defense for cooperating runtime ownership, not protection
+against a hostile administrator, arbitrary database tampering, or OS-level
+process-tree containment. The fixed synthetic worker and existing authority
+and recovery gates are unchanged. Four private red/green fixture methods
+passed after seven original failures; full hosted verification pending.
+
+
+## Launch marker durability settings (GRI-7)
+
+Disk-backed marker changes now require SQLite FULL or EXTRA synchronous
+settings and DELETE, TRUNCATE, PERSIST or WAL journaling. Initialization
+retains its existing FULL configuration and rejects volatile journaling
+before creating the marker. Arm/clear recheck the settings inside the
+existing immediate transaction and fail without mutating the reservation
+when settings are unsafe. Numeric metadata avoids decoding stored file
+paths. The pathless MEMORY fixture exception is not durable storage.
+Read-only snapshot inspection remains independent of write settings.
+This is a configuration guard, not a hardware power-loss test, OS
+process-tree containment or protection from a hostile database owner.
+No change to recovery clearance, three-attempt ceiling or commercial
+authority. Five private SQLite fixture methods passed after seven
+reproduced assertion/subtest failures; full hosted verification pending.
+
+
+## Relational isolation of the durable launch marker (GRI-7 / GRI-9)
+
+SQLite resolves identifiers case-insensitively; an offline snapshot containing
+a case-variant marker must not be interpreted as a legacy database without a
+marker. In addition to existing schema and trigger checks, reject main-schema
+foreign-key declarations into or out of the launch marker regardless of the
+connection's foreign-key enforcement setting. This avoids implicit cascading
+changes to unrelated data on reservation clearance. Unrelated foreign keys
+remain permitted; return only numeric schema metadata. Five focused owned
+SQLite tests passed after reproducing the defect. Hosted full regression is
+pending. This is not a hostile-database sandbox, process-tree containment,
+or permission to clear unresolved recovery state.
+
+## Atomic initialization and abrupt-exit fixture (GRI-7 / GRI-9)
+
+Marker creation, durability checks and schema/row validation now share an
+immediate transaction. Rejected initialization rolls back any new schema
+objects rather than leaving a partial marker; existing invalid rows are
+preserved for recovery. The same transaction helper is used for arm/clear,
+with their existing permission checks unchanged. The synchronous setting is
+still established before the transaction.
+
+An owned subprocess fixture commits a reservation and exits abruptly
+without closing its connection. A new connection observes the original
+reservation and rejects replacement in both DELETE and WAL modes. Four
+focused local methods passed after reproducing the two initialization
+defects; hosted full regression pending. This demonstrates persistence on
+process exit, not child containment, hardware power-loss resistance or
+authority to clear unresolved recovery state.
+
+## Live marker admission reads (GRI-7 / GRI-9)
+
+RuntimeGuard now uses a strict initialized-marker read for startup, recovery,
+consent preparation, dispatch, status and resume. It validates durability,
+schema, and the bounded token in a single read transaction; missing or
+unexpected schema is never treated as an empty interlock. The legacy optional
+snapshot and low-level diagnostic row reader retain their existing contracts.
+The live read does not modify records, join a caller transaction or grant
+cleanup authority. This is not protection against arbitrary database writers
+or OS process containment. Five local SQLite test methods passed; two
+RuntimeGuard integration methods and full hosted regression remain pending.
+
+## Fault-latched live recovery reads (GRI-7 / GRI-9)
+
+All six RuntimeGuard live marker read sites now share a fault boundary: an
+unreadable or invalid marker immediately sets cooperative cancellation,
+latches the runtime fault and invalidates prepared advisory consent before
+propagating the original error. This includes read-only status and preview
+calls, and PermissionError from unsafe durability during resume. Do not write
+through the suspect database from this boundary; the persisted runtime state
+may still say offline_ready, but in-memory authorization is halted and a new
+session always starts halted. Repair alone cannot resume the faulted session.
+A valid pending marker retains the existing reservation semantics. Three new
+RuntimeGuard integration tests cover status, preview and resume; hosted checks
+pending. Local isolated control-flow probe (substitute marker reader, actual
+SQLite missing-table failure and injected permission denial): two failures
+before the change, three passing methods after. Not full RuntimeGuard or OS
+containment evidence.
+
+## Runtime status state fault boundary (GRI-7 / GRI-9)
+
+The status read of the primary runtime row now fails closed as well as the
+advisory marker read. Missing, malformed or unreadable state signals the stop
+event, latches the fault and clears prepared advisory consent before
+propagating the error. The status failure does not write to the database;
+repairing the row does not authorize resume of the faulted session. This
+does not change shutdown persistence or provide OS containment. Isolated
+control-flow probe using copied status/read methods, actual SQLite and a
+substitute marker reader: three reproduced failures, four methods passed
+after correction. Three full RuntimeGuard integration tests added; hosted
+verification pending.
+
+## Durable primary state namespace and active-state agreement (GRI-7 / GRI-9)
+
+Primary runtime schema creation, status reads and UPSERTs explicitly target
+main.runtime_guard_v1 rather than any TEMP shadow. An active session that
+observes a durable halted state now latches the existing persistence fault,
+signals cooperative halt and clears prepared consent without writing during
+status inspection. An already-resumed session validates status before its
+no-op resume returns; a healthy repeated resume does not increment revision.
+A stopped session may legitimately have an earlier persisted ready state if
+persistence failed; the stop event remains authoritative for denial. This
+is not continuous external database monitoring, database authentication or
+OS-level process containment. Four isolated SQLite probe tests passed after
+three original failures; four full integration methods await hosted CI.

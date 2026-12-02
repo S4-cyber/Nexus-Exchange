@@ -59,3 +59,75 @@ and independent review remain necessary. No new runtime dependency.
 - E15/E16/E17/E18/E19/E31/E37/E38/E40, H03/H06/H07: new explicit `complete_current` ledger path reconstructs the exact original request and validates a second trusted Council snapshot after reservation. It compares all stable scope fields, with absolute modeled collection instant rather than relative countdown, and permits the clock-dependent snapshot/schedule digests to change only when the evaluation instant changes. Source hold, evidence IDs, criteria, scenario and plan identity changes fail closed. Drift leaves the reservation open. Legacy exact-original completion is retained for historical fixture compatibility, not fresh dispatch.
 - Local TDD: expected absent-module and absent-method red; 16 isolated comparison and SQLite tests pass using actual advisory ledger/clock logic and mocked review boundaries. Three Council-schema integration tests are queued for hosted verification. Exact source/test blob hashes match local. Full checkout unavailable; no full local regression claim. Parent #108 at 5dcf6450aaa7d3c93dfe4e46839e5d2daeb5848b passed the Python 3.10/3.13 hosted checks; Windows preview 45680762786 still running at inspection. Preserve its build and the separate synthetic-worker branch.
 - Trust boundary: fresh snapshots must actually be produced by the idle owner-thread ScenarioCouncil after the child has drained. Digest comparison cannot authenticate that caller, and the new method does not yet wire dispatch/re-inspection or provide OS sandboxing. No model, network, commercial action, spend or Operative changes. Formal main acceptance 0/42. Next: consolidate synthetic child supervision with the new owner-side exact scope completion; test re-inspection against real saved scenarios and process death, then separately review model/runtime dependencies.
+
+## Main-table and mutation-trigger boundary (2026-12-01)
+
+The advisory ledger requires its exact main table and rejects any TEMP
+table/view with the same case-insensitive name. Reads and writes explicitly
+qualify the main schema; plan lookups and updates use binary equality.
+Mutating transactions reject unexpected main or TEMP ledger triggers
+after acquiring the transaction, immediately before a row write, and
+before commit. Offline snapshot validation also rejects those triggers.
+Diagnostic reads may inspect the main table while an unexpected trigger
+exists, but no attempt may be reserved, completed, failed or recovered
+through that schema. The guard reads only bounded presence indicators,
+not untrusted DDL text, and preserves transaction ownership and rollback.
+No automatic repair, deletion, retry reset, dispatch or permission change.
+This is a defense for a trusted cooperating connection; a hostile local
+administrator, replaced database or arbitrary in-process code is outside
+the security boundary. Independent release review remains outstanding.
+
+## Batch rollback fixture and trigger refusal regression (2026-12-01)
+
+A deliberate unexpected ledger trigger is now refused at transaction entry,
+rather than being allowed to fail on a later update. The batch recovery test
+therefore uses a separate test-only unique constraint to raise a real
+SQLite integrity error after two actual ledger writes. It verifies exact
+row and digest rollback, unchanged pending reservations and a subsequent
+explicit recovery without consuming more attempts. A separate test exercises
+both main and TEMP ledger triggers and asserts that neither the ledger
+write method nor the trigger side effect executes. The guard remains intact;
+no runtime error suppression, automatic repair, automatic retry, or new
+commercial permissions. Hosted full regression must pass before acceptance.
+
+## Relational isolation of advisory ledger (2026-12-01)
+
+The shared write/snapshot schema guard now rejects main-schema foreign-key
+declarations into or out of the ledger, including self-references and
+case-variant targets. This applies even if enforcement is currently disabled:
+a later connection can enable it, and cascading operations can affect other
+tables without a user trigger. Unrelated relations and TEMP relations that
+cannot reference main tables are not blocked. Diagnostic reads retain their
+existing behavior; writes and offline snapshot acceptance reject such schemas.
+The guard does not decode DDL or change transaction ownership. No automatic
+repair, retry reset, recovery clearance or new authority. Four new and five
+existing focused SQLite guard tests passed locally; full hosted and independent
+verification remain required.
+
+## Conflict-policy isolation (2026-12-01)
+
+Explicit INSERT OR ABORT and UPDATE OR ABORT override schema-level conflict
+policies. An unexpected unique constraint configured with REPLACE must not
+silently delete another plan while successfully writing the selected plan.
+A constraint violation now propagates to the existing owner transaction for
+rollback. The existing bounded record readback, trigger and foreign-key
+refusal remain unchanged. No automatic repair, schema migration, retry
+reset, recovery clearance or authority is added. The synthetic fixtures do
+not establish support for modified schemas. Local SQL tests reproduced the
+replacement defect and passed after the change; three actual store-level
+regressions await hosted verification.
+
+## Advisory ledger durability admission (2026-12-01)
+
+The disk-backed attempt ledger requires FULL or EXTRA synchronous settings
+and a persistent DELETE, TRUNCATE, PERSIST or WAL journal before initialization
+and within every owner write transaction, including immediately before row
+mutation and commit. Unsafe settings deny reservation, failure recording,
+completion and interrupted recovery rather than silently accepting a less
+durable retry budget. Read-only diagnostic transactions and offline snapshot
+validation retain their previous contract; the check does not change journal
+mode, reset attempts, authorize recovery or repair data. The pathless MEMORY
+exception is for nondurable SQLite fixtures only. This is configuration
+admission, not a guarantee of power-loss durability, process-tree cleanup
+or malicious database-writer containment. Five focused SQLite tests passed
+locally; three store-level tests and full hosted verification are pending.

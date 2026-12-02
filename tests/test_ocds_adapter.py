@@ -28,3 +28,32 @@ class AdapterTests(unittest.TestCase):
     def test_integer_amount(self):
         self.r["tender"]["value"]["amount"]=100
         self.assertEqual(self.run_map().opportunity.amount,Decimal("100"))
+
+    def test_out_of_bounds_amount_rejected_before_fixed_point_expansion(self):
+        from unittest.mock import patch
+        for amount in (Decimal("1E+1000"), Decimal("1E-1000"),
+                       Decimal("0E-1000"), Decimal("-0"), Decimal("-1"),
+                       Decimal("1000000000000"), Decimal("1.00000"),
+                       10**1000):
+            with self.subTest(amount=amount), patch(
+                "nexus_exchange.ocds_adapter.format", create=True, wraps=format
+            ) as render:
+                self.r["tender"]["value"]["amount"] = amount
+                with self.assertRaises(ValueError):
+                    self.run_map()
+                render.assert_not_called()
+
+    def test_valid_amount_boundaries_preserve_exact_values(self):
+        for amount in (0, 999999999999, Decimal("999999999999.9999"),
+                       Decimal("0.0001"), Decimal("1E+11"), Decimal("0E+1000")):
+            with self.subTest(amount=amount):
+                self.r["tender"]["value"]["amount"] = amount
+                self.assertEqual(self.run_map().opportunity.amount, Decimal(amount))
+
+    def test_nonfinite_amounts_rejected(self):
+        for amount in (Decimal("Infinity"), Decimal("-Infinity"),
+                       Decimal("NaN"), Decimal("sNaN")):
+            with self.subTest(amount=amount):
+                self.r["tender"]["value"]["amount"] = amount
+                with self.assertRaises(ValueError):
+                    self.run_map()

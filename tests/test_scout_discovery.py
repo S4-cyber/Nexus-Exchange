@@ -8,7 +8,7 @@ from unittest.mock import patch
 from nexus_exchange import sam_search, ted_search, fts_search, cf_search, canada_search
 from nexus_exchange.lead_store import _digest,_json
 from nexus_exchange.owner_profile import ProfileStore
-from nexus_exchange.operator_capabilities import CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID
+from nexus_exchange.operator_capabilities import CSV_ID,JSON_ID,PROFILE_ID,RECONCILE_ID,DUPLICATE_ID
 from nexus_exchange.scout_discovery import build_plan,resolve_query,execute_discovery,load_profile,NoSavedProfile,READY,MAX_OPTIONS,TTL
 
 NOW=datetime(2026,11,25,12,34,56,123456,tzinfo=timezone.utc)
@@ -24,9 +24,10 @@ class DiscoveryTests(unittest.TestCase):
     def plan(self,capability=CSV_ID,p=None):
         return build_plan(profile() if p is None else p,capability,now=NOW,halted=False)
 
-    def test_four_service_plans_deterministic_and_bounded(self):
+    def test_five_service_plans_deterministic_and_bounded(self):
         for capability,phrase in ((CSV_ID,"csv sorting"),(JSON_ID,"json to csv"),
-                                 (PROFILE_ID,"csv quality report"),(RECONCILE_ID,"csv reconciliation")):
+                                 (PROFILE_ID,"csv quality report"),(RECONCILE_ID,"csv reconciliation"),
+                                 (DUPLICATE_ID,"csv duplicate summary")):
             p=self.plan(capability)
             self.assertEqual(p,self.plan(capability))
             self.assertEqual(len(p["options"]),9)
@@ -38,6 +39,44 @@ class DiscoveryTests(unittest.TestCase):
             for flag in ("external_authority","execution_eligible","automatic_search_enabled","read_consent_granted"):
                 self.assertIs(p[flag],False)
                 self.assertTrue(all(row[flag] is False for row in p["options"]))
+
+    def test_alternate_phrase_plan_is_explicit_bounded_and_consent_gated(self):
+        for capability,phrase in ((CSV_ID,"csv standardization"),(JSON_ID,"json records to csv"),
+                                  (PROFILE_ID,"csv completeness report"),(RECONCILE_ID,"compare two csv files"),
+                                  (DUPLICATE_ID,"csv duplicate report")):
+            with self.subTest(capability=capability):
+                primary=self.plan(capability)
+                alternate=build_plan(profile(),capability,now=NOW,halted=False,search_phrase=phrase)
+                self.assertNotIn("search_phrase",primary)
+                self.assertEqual(alternate["search_phrase"],phrase)
+                self.assertNotEqual(primary["plan_sha256"],alternate["plan_sha256"])
+                self.assertEqual(len(primary["options"]),len(alternate["options"]))
+                for old,row in zip(primary["options"],alternate["options"]):
+                    if row["source"] in ("sam","canada"):
+                        self.assertEqual(row["filter_value"],phrase)
+                        self.assertNotEqual(old["option_id"],row["option_id"])
+                        self.assertEqual(row["max_requests"],old["max_requests"])
+                        self.assertEqual(row["max_response_bytes"],old["max_response_bytes"])
+                        _,query=resolve_query(alternate,row["option_id"],profile(),now=NOW,halted=False)
+                        if row["source"]=="sam":
+                            self.assertEqual(query.parameters(NOW)["title"],phrase)
+                        else:
+                            self.assertEqual(query.validated(),phrase)
+                    else:
+                        self.assertEqual(row,old)
+                    self.assertIs(row["external_authority"],False)
+                    self.assertIs(row["read_consent_granted"],False)
+                chosen=next(r for r in alternate["options"] if r["source"]=="sam")
+                with patch.object(sam_search,"search") as adapter:
+                    with self.assertRaises(PermissionError):
+                        execute_discovery(alternate,chosen["option_id"],profile(),now=NOW,
+                            approved=False,halt_check=lambda:False,api_key="owned-test-key")
+                    adapter.assert_not_called()
+                tampered=copy.deepcopy(alternate)
+                tampered["search_phrase"]="arbitrary query"
+                tampered["plan_sha256"]=_digest(_json({k:v for k,v in tampered.items() if k!="plan_sha256"}))
+                with self.assertRaises(ValueError):
+                    resolve_query(tampered,chosen["option_id"],profile(),now=NOW,halted=False)
 
     def test_profile_sources_and_prerequisites_are_not_inferred(self):
         p=profile(sources=["ted","uk_contracts","usaspending"],cpv=[])

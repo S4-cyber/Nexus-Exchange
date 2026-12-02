@@ -28,6 +28,7 @@ _ROUTES = {
     'json_string_records_to_csv_v1': ('UTF8_JSON_RECORDS','nexus-json-records-to-csv-contract-v1',True),
     'csv_column_quality_profile_v1': ('UTF8_CSV','nexus-csv-column-profile-contract-v1',False),
     'csv_key_reconciliation_v1': ('UTF8_CSV','nexus-csv-key-reconciliation-contract-v1',False),
+    'csv_exact_duplicate_summary_v1': ('UTF8_CSV','nexus-csv-exact-duplicate-summary-contract-v1',False),
 }
 
 

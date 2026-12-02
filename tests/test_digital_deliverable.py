@@ -37,6 +37,11 @@ RECONCILED=(b'"record_key","status","changed_field_count","changed_name","change
     b'"003","RIGHT_ONLY","0","NOT_COMPARED","NOT_COMPARED"\r\n"004","UNCHANGED","0","NO","NO"\r\n')
 
 
+DUPLICATE_RAW=b'id,name,category\n001,Alpha,A\n002,Alpha,A\n003,Alpha,a\n004,Beta,A\n'
+DUPLICATE_EXPECTED=(b'"metric","value"\r\n"distinct_groups","3"\r\n"duplicate_groups","1"\r\n'
+                    b'"duplicate_rows","2"\r\n"largest_group","2"\r\n"redundant_rows","1"\r\n"total_rows","4"\r\n')
+
+
 def spec(raw=RAW,**changes):
     return dict(dict(input_sha256=sha256(raw).hexdigest(),columns=["id","name","category"],
                      key_column="id",expected_rows=2),**changes)
@@ -89,14 +94,47 @@ class DigitalDeliverableTests(unittest.TestCase):
         return dict(context=context,requirements=declaration,expected_scope=review_scope(review),
                     raw=raw,right_raw=right_raw,confirmed=True)
 
-    def test_scoped_service_sample_all_four_actual_routes(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+
+    def duplicate_call(self,raw=DUPLICATE_RAW):
+        return self.guard.produce_csv_deliverable(self.key,raw=raw,
+            specification=spec(raw,expected_rows=4),confirmed=True,operation="DUPLICATE_SUMMARY")
+
+    def test_duplicate_summary_exact_saved_plan_and_qa(self):
+        from nexus_exchange.digital_deliverable import DUPLICATE_FORMAT
+        from nexus_exchange.operator_workflow import workflow_plan, preview_progress
+        raw=DUPLICATE_RAW
+        specification=spec(raw,expected_rows=4)
+        result=self.duplicate_call(raw)
+        expected=DUPLICATE_EXPECTED
+        self.assertEqual(result["artifact"],expected)
+        self.assertEqual(result["contract"]["format"],DUPLICATE_FORMAT)
+        self.assertEqual(result["report"]["rows"],6)
+        self.assertIs(result["report"]["external_authority"],False)
+        self.assertIs(result["report"]["buyer_accepted"],False)
+        self.assertEqual(workflow_plan(result["contract"],halted=False)["template"]["source_count"],1)
+        self.assertEqual(preview_progress(result,halted=False)["phase"],"PREVIEW")
+        with self.assertRaises(DeliverableError):
+            verify_csv(result["contract"],raw,expected.replace(b'"duplicate_rows","2"',b'"duplicate_rows","3"'),halted=False)
+        with self.assertRaises(PermissionError):
+            self.guard.produce_csv_deliverable(self.key,raw=raw,specification=specification,
+                confirmed=False,operation="DUPLICATE_SUMMARY")
+
+    def test_duplicate_summary_rejects_key_only_and_non_csv(self):
+        snap=self.guard.council_action("inspect",self.key)
+        with self.assertRaises(DeliverableError):
+            build_contract(snap,spec(columns=["id"]),halted=False,operation="DUPLICATE_SUMMARY")
+        with self.assertRaises(DeliverableError):
+            build_contract(snap,spec(),halted=False,source_format=JSON_SOURCE,operation="DUPLICATE_SUMMARY")
+
+    def test_scoped_service_sample_all_five_actual_routes(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         for raw, specification, capability, right, expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_args(raw,specification,capability,right_raw=right)
                 result=self.guard.produce_scoped_service_sample(self.key,**args)
@@ -164,14 +202,54 @@ class DigitalDeliverableTests(unittest.TestCase):
             args["right_source_path"]=right
         return args
 
-    def test_scoped_file_preview_uses_all_four_local_services(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_preflight_matches_all_five_contracts_without_reading_inputs(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
+        for raw,specification,capability,right in (
+                (RAW,spec(),CSV_ID,None),
+                (JSON_RAW,spec(JSON_RAW),JSON_ID,None),
+                (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None),
+                (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
+                           right_expected_rows=3),RECONCILE_ID,RIGHT),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None)):
+            with self.subTest(capability=capability):
+                args=self.scoped_args(raw,specification,capability,right_raw=right)
+                preflight={k:args[k] for k in ("context","requirements","expected_scope")}
+                with patch("nexus_exchange.deliverable_files.read_selected_csv") as read:
+                    receipt=self.guard.preflight_scoped_service_files(self.key,**preflight)
+                    read.assert_not_called()
+                sample=self.guard.produce_scoped_service_sample(self.key,**args)["sample"]
+                self.assertEqual(receipt,dict(review_scope_sha256=args["expected_scope"],
+                    contract_sha256=sample["contract"]["contract_sha256"],external_authority=False))
+                self.assertFalse(self.guard._operator_active)
+        self.assertFalse((self.directory/"operator-obligations.sqlite3").exists())
+
+    def test_scoped_preflight_rejects_stale_invalid_and_halted_scope(self):
+        from nexus_exchange.operator_capabilities import CSV_ID
+        full=self.scoped_args(RAW,spec(),CSV_ID)
+        args={k:full[k] for k in ("context","requirements","expected_scope")}
+        with patch("nexus_exchange.deliverable_files.read_selected_csv") as read:
+            with self.assertRaises(ValueError):
+                self.guard.preflight_scoped_service_files(self.key,**dict(args,expected_scope="f"*64))
+            self.assertFalse(self.guard._operator_active)
+            self.now+=timedelta(days=2)
+            with self.assertRaises(ValueError):
+                self.guard.preflight_scoped_service_files(self.key,**args)
+            self.assertFalse(self.guard._operator_active)
+            self.guard.set()
+            with self.assertRaises(PermissionError):
+                self.guard.preflight_scoped_service_files(self.key,**args)
+            read.assert_not_called()
+        self.assertFalse(self.guard._operator_active)
+
+    def test_scoped_file_preview_uses_all_five_local_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         for raw,specification,capability,right,expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_file_args(raw,specification,capability,right_raw=right)
                 result=self.guard.preview_scoped_service_files(self.key,**args)
@@ -201,6 +279,94 @@ class DigitalDeliverableTests(unittest.TestCase):
             read.assert_not_called()
         self.assertFalse(self.guard._operator_active)
 
+    def test_scoped_file_preview_rechecks_between_selected_inputs(self):
+        from nexus_exchange.operator_capabilities import RECONCILE_ID
+        from nexus_exchange.deliverable_files import read_selected_csv
+        from nexus_exchange.digital_deliverable import _input
+        args=self.scoped_file_args(LEFT,spec(LEFT,expected_rows=3,
+            right_input_sha256=sha256(RIGHT).hexdigest(),right_expected_rows=3),RECONCILE_ID,right_raw=RIGHT)
+        def expire_after_first(*a,**kw):
+            result=read_selected_csv(*a,**kw)
+            self.now+=timedelta(days=2)
+            return result
+        with patch("nexus_exchange.deliverable_files.read_selected_csv",side_effect=expire_after_first) as read, \
+             patch("nexus_exchange.digital_deliverable._input",wraps=_input) as parse:
+            with self.assertRaises(ValueError):
+                self.guard.preview_scoped_service_files(self.key,**args)
+            self.assertEqual(read.call_count,1)
+            self.assertEqual(read.call_args.args[0],args["source_path"])
+            parse.assert_not_called()
+        self.assertFalse(self.guard._operator_active)
+        self.assertFalse((self.directory/"operator-obligations.sqlite3").exists())
+
+    def test_scoped_file_preview_rechecks_before_parsing_selected_bytes(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, RECONCILE_ID
+        from nexus_exchange.deliverable_files import read_selected_csv
+        from nexus_exchange.digital_deliverable import _input
+        for raw,parameters,capability,right,read_count in (
+                (RAW,spec(),CSV_ID,None,1),
+                (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,2)):
+            with self.subTest(capability=capability):
+                self.now=NOW
+                args=self.scoped_file_args(raw,parameters,capability,right_raw=right)
+                calls=[]
+                def expire_after_last(*a,**kw):
+                    result=read_selected_csv(*a,**kw)
+                    calls.append(a[0])
+                    if len(calls)==read_count:
+                        self.now+=timedelta(days=2)
+                    return result
+                with patch("nexus_exchange.deliverable_files.read_selected_csv",side_effect=expire_after_last), \
+                     patch("nexus_exchange.digital_deliverable._input",wraps=_input) as parse:
+                    with self.assertRaises(ValueError):
+                        self.guard.preview_scoped_service_files(self.key,**args)
+                    self.assertEqual(len(calls),read_count)
+                    parse.assert_not_called()
+                self.assertFalse(self.guard._operator_active)
+
+    def test_scoped_terminal_review_validates_full_envelope_not_only_scope(self):
+        from nexus_exchange.operator_capabilities import CSV_ID
+        from nexus_exchange.ranking_workspace import RankingWorkspace
+        from nexus_exchange.service_handoff import review_scope
+        args=self.scoped_args(RAW,spec(),CSV_ID)
+        original=RankingWorkspace.review_requirements
+        for case in ("invalid_digest","false_zero_capital_claim"):
+            with self.subTest(case=case):
+                reviews=[]
+                def corrupt_terminal(workspace,*a,**kw):
+                    review=original(workspace,*a,**kw)
+                    reviews.append(review)
+                    if len(reviews)==2:
+                        if case=="invalid_digest":
+                            review["review_sha256"]="0"*64
+                        else:
+                            review["zero_capital_verified"]=True
+                            review["review_sha256"]=_digest(_json({k:v for k,v in review.items()
+                                if k!="review_sha256"}))
+                        self.assertEqual(review_scope(review),args["expected_scope"])
+                    return review
+                with patch.object(RankingWorkspace,"review_requirements",autospec=True,side_effect=corrupt_terminal):
+                    with self.assertRaises(ValueError):
+                        self.guard.produce_scoped_service_sample(self.key,**args)
+                self.assertEqual(len(reviews),2)
+                self.assertFalse(self.guard._operator_active)
+        self.assertFalse((self.directory/"operator-obligations.sqlite3").exists())
+
+    def test_scoped_file_preview_accepts_clock_progress_without_scope_change(self):
+        from nexus_exchange.operator_capabilities import CSV_ID
+        from nexus_exchange.deliverable_files import read_selected_csv
+        args=self.scoped_file_args(RAW,spec(),CSV_ID)
+        def advance(*a,**kw):
+            result=read_selected_csv(*a,**kw)
+            self.now+=timedelta(seconds=1)
+            return result
+        with patch("nexus_exchange.deliverable_files.read_selected_csv",side_effect=advance):
+            result=self.guard.preview_scoped_service_files(self.key,**args)
+        self.assertEqual(result["sample"]["artifact"],EXPECTED)
+        self.assertEqual(result["review_scope_sha256"],args["expected_scope"])
+        self.assertIs(result["external_authority"],False)
+
     def test_scoped_file_preview_rejects_changed_input_and_can_retry(self):
         from nexus_exchange.operator_capabilities import CSV_ID
         args=self.scoped_file_args(RAW,spec(),CSV_ID)
@@ -211,15 +377,16 @@ class DigitalDeliverableTests(unittest.TestCase):
         args["source_path"].write_bytes(RAW)
         self.assertEqual(self.guard.preview_scoped_service_files(self.key,**args)["sample"]["artifact"],EXPECTED)
 
-    def test_scoped_export_reproduces_all_four_services(self):
-        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    def test_scoped_export_reproduces_all_five_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
         from nexus_exchange.deliverable_files import preview_pins
         for raw,specification,capability,right,expected in (
                 (RAW,spec(),CSV_ID,None,EXPECTED),
                 (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
                 (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
                 (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
-                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED)):
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
             with self.subTest(capability=capability):
                 args=self.scoped_file_args(raw,specification,capability,right_raw=right)
                 preview=self.guard.preview_scoped_service_files(self.key,**args)
@@ -330,6 +497,40 @@ class DigitalDeliverableTests(unittest.TestCase):
         self.assertFalse(noted["buyer_accepted"])
         with ObligationStore(self.directory/"operator-obligations.sqlite3",existing_only=True) as store:
             self.assertEqual(store.history(self.key,record["obligation_id"],now=self.now,halted=False),noted)
+
+    def test_scoped_registration_round_trip_all_five_services(self):
+        from nexus_exchange.operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
+        from nexus_exchange.deliverable_files import preview_pins
+        from nexus_exchange.scout_requirements_form import validate_scoped_registration
+        ids = set()
+        for raw, specification, capability, right, expected in (
+                (RAW,spec(),CSV_ID,None,EXPECTED),
+                (JSON_RAW,spec(JSON_RAW),JSON_ID,None,EXPECTED),
+                (PROFILE_RAW,spec(PROFILE_RAW,expected_rows=4),PROFILE_ID,None,PROFILE_EXPECTED),
+                (LEFT,spec(LEFT,expected_rows=3,right_input_sha256=sha256(RIGHT).hexdigest(),
+                           right_expected_rows=3),RECONCILE_ID,RIGHT,RECONCILED),
+                (DUPLICATE_RAW,spec(DUPLICATE_RAW,expected_rows=4),DUPLICATE_ID,None,DUPLICATE_EXPECTED)):
+            with self.subTest(capability=capability):
+                args=self.scoped_file_args(raw,specification,capability,right_raw=right)
+                sample=self.guard.preview_scoped_service_files(self.key,**args)["sample"]
+                self.assertEqual(sample["artifact"],expected)
+                pins=preview_pins(sample)
+                target=self.directory/(capability+".csv")
+                self.guard.export_scoped_service_files(self.key,**args,destination_path=target,expected_pins=pins)
+                record=self.guard.register_scoped_service_files(self.key,**args,artifact_path=target,expected_pins=pins)
+                self.assertEqual(validate_scoped_registration(record,self.key,args["context"],
+                    args["expected_scope"],pins),record)
+                self.assertEqual(record["scout_review"]["review"]["requirements_assessment"]["capability_id"],capability)
+                self.assertEqual(record,self.guard.register_scoped_service_files(
+                    self.key,**args,artifact_path=target,expected_pins=pins))
+                self.assertEqual(record,self.guard.csv_obligation_action(
+                    "history",self.key,obligation_id=record["obligation_id"]))
+                for flag in ("external_authority","buyer_accepted","revenue_realized"):
+                    self.assertIs(record[flag],False)
+                ids.add(record["obligation_id"])
+        self.assertEqual(len(ids),5)
+        self.assertEqual({row["obligation_id"] for row in self.guard.csv_obligation_action(
+            "list",self.key,limit=100)["rows"]},ids)
 
     def test_native_scoped_registration_checks_exact_returned_provenance_and_pins(self):
         from nexus_exchange.operator_capabilities import CSV_ID

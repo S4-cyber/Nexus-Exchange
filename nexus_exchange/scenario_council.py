@@ -69,31 +69,34 @@ class ScenarioCouncil:
     def _permit(self):
         _permit(False,self.halt_check)
 
-    def _profile(self):
+    def _profile(self, *, read_only=False):
         self._permit()
-        with ProfileStore(self.directory/"owner-profile.sqlite3") as store:
+        opener = ProfileStore.open_read_only if read_only else ProfileStore
+        with opener(self.directory/"owner-profile.sqlite3") as store:
             profile=store.load(halted=False)
         if profile is None:
             raise ValueError("current declared owner profile required")
         self._permit()
         return profile
 
-    def _confirm(self,profile):
+    def _confirm(self,profile,*,read_only=False):
         self._permit()
-        if profile_revision(self._profile())!=profile_revision(profile):
+        current = self._profile(read_only=True) if read_only else self._profile()
+        if profile_revision(current)!=profile_revision(profile):
             raise ValueError("owner profile changed during review")
         self._permit()
 
     @contextmanager
-    def _snapshot(self,plan_id):
+    def _snapshot(self,plan_id,*,read_only=False):
         self._permit()
         _hash(plan_id)
-        profile=self._profile()
+        profile=self._profile(read_only=True) if read_only else self._profile()
         now=_now(self.clock())
         self._permit()
         # Read one coherent local archive snapshot. The separate ledger
         # contains only historical review metadata, never ongoing permission.
-        with ScenarioEvidenceStore(self.directory/"scout-leads.sqlite3") as store:
+        opener = ScenarioEvidenceStore.open_read_only if read_only else ScenarioEvidenceStore
+        with opener(self.directory/"scout-leads.sqlite3") as store:
             with store._transaction(halted=False,halt_check=self.halt_check):
                 saved,lead=store._saved(plan_id,profile,now,False,self.halt_check)
                 refs=store._references(saved,now)
@@ -137,14 +140,19 @@ class ScenarioCouncil:
                     release_eligible=False,execution_eligible=False,external_authority=False)
                 result["snapshot_sha256"]=_digest(_json(result))
                 validate_snapshot(result)
-                self._confirm(profile)
+                self._confirm(profile,read_only=read_only)
                 yield result,task,artifacts
                 self._permit()
-            self._confirm(profile)
+            self._confirm(profile,read_only=read_only)
 
     def inspect(self,plan_id):
         """Fresh local inspection without creating or consuming a Council task."""
         with self._snapshot(plan_id) as (snapshot,_task,_artifacts):
+            return snapshot
+
+    def inspect_read_only(self,plan_id):
+        """Inspect an existing scenario without schema initialization or a ledger write."""
+        with self._snapshot(plan_id,read_only=True) as (snapshot,_task,_artifacts):
             return snapshot
 
     def register(self,plan_id):

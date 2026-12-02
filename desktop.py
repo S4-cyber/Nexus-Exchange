@@ -5,9 +5,10 @@ import json
 import sqlite3
 import webbrowser
 from queue import Empty, SimpleQueue
-from nexus_exchange import engagement
+from nexus_exchange import engagement, cycle_history
 from nexus_exchange.engagement_reports import EngagementReports
-from nexus_exchange.activity_feed import ActivityFeed, finding_row, with_shortlist
+from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
+                                          prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -24,6 +25,8 @@ from nexus_exchange.scenario_workspace import open_scenario_window
 from nexus_exchange.operator_workspace import open_operator_window
 from nexus_exchange.csv_workspace import open_csv_window
 from nexus_exchange.ranking_workspace import open_ranking_window
+from nexus_exchange.atlas_workspace import open_atlas_window
+from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
 from nexus_exchange.opportunity_archive import OpportunityArchive
@@ -69,7 +72,10 @@ def run_logged(store, stop=None, archive=None, *, work=None, target="Offline scr
             record("cancelled")
             return ()
         if archive is not None:
-            archive.record(tuple(item.observation for item in result))
+            if any(getattr(item,"lineage",None) is not None for item in result):
+                archive.record_reviews(result)
+            else:
+                archive.record(tuple(item.observation for item in result))
         if lead_store is not None and type(result) is dict and result.get("format") in LEAD_FORMATS:
             if discovery is None:
                 lead_store.record(result,now=datetime.now(timezone.utc),halted=stop.is_set() if stop is not None else False)
@@ -121,7 +127,9 @@ def main(*, data_directory=None, gui_smoke=False):
     from tkinter import ttk, filedialog, messagebox, simpledialog
     from tkinter.scrolledtext import ScrolledText
     from nexus_exchange.cockpit import install_cockpit, fit_geometry, smoke_cockpit, action_menu, WorkspaceViewport
+    from nexus_exchange.workspace_host import WorkspaceHost, install_identity, open_workspace
     root = tk.Tk()
+    logo = install_identity(root)
     root.title("Nexus Exchange | Scout preview")
     root.geometry(fit_geometry(root,1120,820))
     directory = Path(data_directory) if data_directory is not None else Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "NexusExchange"
@@ -142,18 +150,52 @@ def main(*, data_directory=None, gui_smoke=False):
         root.destroy()
         return
     store=stop.events
+    try:
+        feed = prepare_startup_activity(stop)
+    except ActivityMaintenanceRequired:
+        # No normal workspaces, executor, timers, account setup or resume
+        # controls are constructed while this owner holds the maintenance state.
+        def close_maintenance():
+            try:
+                stop.close()
+            except Exception:
+                # close releases ownership in its finally path even when
+                # halt persistence fails. Never admit research on this path.
+                pass
+            finally:
+                root.destroy()
+        if gui_smoke:
+            close_maintenance()
+            raise
+        root.title("Nexus Exchange | Maintenance required")
+        panel = ttk.Frame(root, padding=24)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Scout activity storage requires maintenance",
+                  font=("Segoe UI", 13, "bold"), wraplength=490).pack(anchor="w", pady=(0, 12))
+        ttk.Label(panel, text="No research started. Existing activity records could not be safely "
+                  "recovered. Close Exchange, preserve a backup of the local data and obtain "
+                  "maintenance review before restarting. Do not delete records to bypass validation.",
+                  wraplength=490, justify="left").pack(anchor="w", pady=(0, 12))
+        ttk.Button(panel, text="Close Exchange", command=close_maintenance).pack(anchor="w")
+        root.protocol("WM_DELETE_WINDOW", close_maintenance)
+        root.mainloop()
+        return
     executor = ThreadPoolExecutor(max_workers=1)
     future = None
     engaged = False
+    cycle_maintenance = False
     timer = None
     next_due = None
     activity_tick = None
     updates = SimpleQueue()
     scenario_report = None
     latest_results_window = None
-    def busy():
+    def other_busy():
         return (future is not None or stop.browser_process_pending()
                 or stop.advisory_process_pending())
+    sec_dispatch = SecTaskDispatcher(executor=executor, other_busy=other_busy, halt_check=stop.is_set)
+    def busy():
+        return sec_dispatch.pending() or other_busy()
     def close():
         if activity_tick is not None:
             root.after_cancel(activity_tick)
@@ -161,6 +203,7 @@ def main(*, data_directory=None, gui_smoke=False):
             stop.set()
         except Exception:
             pass  # In-memory halt is asserted even when persistence fails.
+        sec_dispatch.close()
         executor.shutdown(wait=True, cancel_futures=True)
         stop.drain_browser_process()
         stop.drain_advisory_process()
@@ -177,6 +220,7 @@ def main(*, data_directory=None, gui_smoke=False):
         pages[name] = ttk.Frame(tabs, padding=(14, 10))
         tabs.add(pages[name], text=name)
     tabs.enable_traversal()
+    tools_host = WorkspaceHost(tabs)
     home, research, reports, accounts, settings, help_page = pages.values()
 
     def heading(parent, text):
@@ -201,14 +245,12 @@ def main(*, data_directory=None, gui_smoke=False):
         except (OSError, ValueError):
             messagebox.showinfo(name, f"Work folder: {directory / name}", parent=root)
 
-    review = EngagementReports(reports, open_work_folder)
+    review = EngagementReports(reports, open_work_folder, cycle_history.CycleHistory(store.db))
     report_actions = review.actions
     result_panel = ttk.Frame(review.tabs)
     output = ScrolledText(result_panel, width=1, height=4, wrap="word", padx=8, pady=4)
     output.pack(fill="both", expand=True)
     output.configure(state="disabled")
-    feed = ActivityFeed(store.db)
-    feed.settle()
     version = None
     latest_brief = None
 
@@ -229,6 +271,7 @@ def main(*, data_directory=None, gui_smoke=False):
     def tick():
         nonlocal activity_tick
         try:
+            sec_dispatch.poll()
             refresh()
         finally:
             activity_tick = root.after(300, tick)
@@ -321,13 +364,15 @@ def main(*, data_directory=None, gui_smoke=False):
                     button.configure(state="normal")
     def show_halted(message):
         nonlocal scenario_report, engaged, timer, next_due
+        sec_dispatch.cancel()
         engaged = False
         next_due = None
         if timer is not None:
             root.after_cancel(timer)
             timer = None
-        engage_button.configure(text="Engage", state="normal")
-        cycle_status.configure(text="Paused. Select Engage to start a new cycle.")
+        engage_button.configure(text="Engage", state="disabled" if cycle_maintenance else "normal")
+        cycle_status.configure(text=("Maintenance required. Close and review local storage before restarting."
+                                     if cycle_maintenance else "Paused. Select Engage to start a new cycle."))
         scenario_report=None
         clear_embedded()
         exporter.configure(state="disabled")
@@ -416,6 +461,13 @@ def main(*, data_directory=None, gui_smoke=False):
         if council_blocked():
             raise PermissionError("Operator halted or desktop worker active")
         try:
+            if action=="advisory_history_prepare" and set(inputs)=={"history_entries"}:
+                return stop.prepare_advisory_process(plan_id,history_entries=inputs["history_entries"])
+            if action=="advisory_history_start" and set(inputs)=={"preview_id","confirmed"}:
+                return start_advisory(plan_id,**inputs)
+            if action in ("quote_history_list", "quote_history_retain", "quote_history_forget",
+                          "quote_history_council_recall"):
+                return stop.quote_history_action(action.removeprefix("quote_history_"),plan_id,**inputs)
             return stop.operator_action(action,plan_id,**inputs)
         finally:
             if stop.is_set():
@@ -428,6 +480,8 @@ def main(*, data_directory=None, gui_smoke=False):
                 return stop.simulated_invoice_action(action[4:],plan_id,**inputs)
             if action in ("list","history","note"):
                 return stop.csv_obligation_action(action,plan_id,**inputs)
+            if action=="scoped_preflight":
+                return stop.preflight_scoped_service_files(plan_id,**inputs)
             if action=="scoped_preview":
                 return stop.preview_scoped_service_files(plan_id,**inputs)
             if action=="scoped_export":
@@ -527,6 +581,9 @@ def main(*, data_directory=None, gui_smoke=False):
             f"{result['escalated']} escalated; Resume offline explicitly.")
         return result
     def resume():
+        if cycle_maintenance:
+            halt_status.configure(text="HALTED — Scout storage requires maintenance and a new startup review.")
+            return
         if busy():
             halt_status.configure(text="Wait for interrupted worker to finish; then resume offline.")
             return
@@ -571,9 +628,6 @@ def main(*, data_directory=None, gui_smoke=False):
             window.pack(fill="both", expand=True)
             content = ttk.Frame(window)
             content.pack(fill="both", expand=True)
-        else:
-            window = tk.Toplevel(root)
-            content = install_cockpit(window).content
         source_format=report.get("format","nexus-sam-research-v1")
         label,link_for={
             "nexus-sam-research-v1":("SAM",notice_url),
@@ -584,8 +638,7 @@ def main(*, data_directory=None, gui_smoke=False):
             "nexus-usaspending-research-v1":("USAspending award intelligence",award_url),
         }[source_format]
         if not embed:
-            window.title("Nexus Exchange | "+label+" research leads")
-            window.geometry(fit_geometry(window,1050,700))
+            window, content = open_workspace(root, label + " research leads", 1050, 700)
         count = sum(lead["research_candidate"] for lead in report["leads"])
         ttk.Label(content,text=f"{report['returned']} notices | {count} research candidates | {report['requests']} requests").pack(pady=6)
         ttk.Label(content,text="No lead is approved for execution. Unknown cash exposure blocks Genesis.",wraplength=1000).pack()
@@ -684,10 +737,7 @@ def main(*, data_directory=None, gui_smoke=False):
         display()
         return window
     def trade_routes_window():
-        window = tk.Toplevel(root)
-        content=install_cockpit(window).content
-        window.title("Nexus Exchange | Commercial routes")
-        window.geometry(fit_geometry(window,1050,700))
+        window, content = open_workspace(root, "Nexus Exchange | Commercial routes", 1050, 700)
         ttk.Label(content,text="Commercial routes — research and compliance only",font=("Segoe UI",16)).pack(pady=8)
         ttk.Label(content,text="No route grants authority or establishes zero cash exposure.").pack()
         tree=ttk.Treeview(content,columns=("route","model","capital","gate"),show="headings",height=12)
@@ -723,10 +773,7 @@ def main(*, data_directory=None, gui_smoke=False):
     def trade_catalog():
         from nexus_exchange.fx_reference import CURRENCIES, fetch_reference
         from nexus_exchange.sec_company import fetch_company, normalize_cik, _declared_agent
-        window = tk.Toplevel(root)
-        content=install_cockpit(window).content
-        window.title("Nexus Exchange | Scout global trade catalog")
-        window.geometry(fit_geometry(window,1050,760))
+        window, content = open_workspace(root, "Nexus Exchange | Scout global trade catalog", 1050, 760)
         ttk.Label(content,text="SCOUT — Global trade sources",font=("Segoe UI",18)).pack(pady=8)
         ttk.Label(content,text="Documented sources, not connected accounts or verified revenue. SAM pilot is separate.").pack()
         filters=ttk.Frame(content)
@@ -1015,10 +1062,7 @@ def main(*, data_directory=None, gui_smoke=False):
         reload()
         return window
     def revenue_workspace():
-        window = tk.Toplevel(root)
-        content=install_cockpit(window).content
-        window.title("Nexus Exchange | Scout revenue pathways")
-        window.geometry(fit_geometry(window,900,760))
+        window, content = open_workspace(root, "Nexus Exchange | Scout revenue pathways", 900, 760)
         ttk.Label(content,text="SCOUT — Revenue pathways",font=("Segoe UI",18)).pack(pady=10)
         ttk.Label(content,text="Planning only. Budget entries do not connect a bank or authorize spending.").pack()
         settings = ttk.Frame(content)
@@ -1139,12 +1183,7 @@ def main(*, data_directory=None, gui_smoke=False):
         return open_discovery_window(root,directory=directory,halt_check=stop.is_set,
             blocked_check=council_blocked,launch=planned_discovery,edit_profile=owner_profile_window,smoke=smoke)
     def owner_profile_window(*, parent=root, on_changed=None):
-        window = tk.Toplevel(parent)
-        if on_changed is not None:
-            window.transient(parent)
-        content=install_cockpit(window).content
-        window.title("Nexus Exchange | Search settings")
-        window.geometry(fit_geometry(window,720,490))
+        window, content = open_workspace(parent, "Nexus Exchange | Search settings", 720, 490)
         heading(content, "Search settings")
         buttons = action_row(content)
         message = ttk.Label(content, wraplength=600, justify="left")
@@ -1289,10 +1328,7 @@ def main(*, data_directory=None, gui_smoke=False):
             return initial
         current_context()
         if previous is None:
-            window = tk.Toplevel(parent)
-            content = install_cockpit(window).content
-            window.title("Nexus Exchange | Persistent To Do")
-            window.geometry(fit_geometry(window, 1000, 720))
+            window, content = open_workspace(parent, "Nexus Exchange | Persistent To Do", 1000, 720)
         else:
             previous.pack_forget()
             window = ttk.Frame(parent, name="checklist")
@@ -1458,10 +1494,7 @@ def main(*, data_directory=None, gui_smoke=False):
             council_action=council_action,council_blocked=council_blocked,
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action)
     def browse_leads():
-        window = tk.Toplevel(root)
-        content=install_cockpit(window).content
-        window.title("Nexus Exchange | Unified Scout history")
-        window.geometry(fit_geometry(window,1050,720))
+        window, content = open_workspace(root, "Nexus Exchange | Unified Scout history", 1050, 720)
         ttk.Label(content,text="SCOUT — Historical lead memory",font=("Segoe UI",18)).pack(pady=8)
         ttk.Label(content,text="Saved observations only. Owner profile changes review order, never eligibility.").pack()
         filters=ttk.Frame(content)
@@ -1573,6 +1606,13 @@ def main(*, data_directory=None, gui_smoke=False):
                 except Exception:
                     write("Scenario workspace unavailable.")
         ttk.Button(buttons,text="Plan scenario",command=review_scenarios).pack(side="left",padx=5)
+        def review_atlas():
+            row=selected()
+            if row is not None and not stop.is_set() and not busy():
+                scope=(row["source"],row["key"],row["observation_sha256"])
+                open_atlas_window(window,halt_check=stop.is_set,busy_check=busy,
+                    scout_scope=scope,archive_path=directory/"scout-leads.sqlite3")
+        ttk.Button(buttons,text="Review Atlas",command=review_atlas).pack(side="left",padx=5)
         ttk.Button(buttons,text="Ranked Matrix",command=ranked_matrix).pack(side="left",padx=5)
         ttk.Button(buttons,text="Export history JSON",command=export).pack(side="left",padx=5)
         ttk.Button(buttons,text="Owner profile",command=owner_profile_window).pack(side="left",padx=5)
@@ -1641,20 +1681,14 @@ def main(*, data_directory=None, gui_smoke=False):
         reload()
         return window
 
-    def read_brief():
-        try:
-            with (directory / engagement.BRIEF).open(encoding="utf-8") as handle:
-                return json.loads(handle.read(1024 * 1024))
-        except FileNotFoundError:
-            return None
-
     def summarize(brief):
         found = sum(item["found"] for item in brief["sources"])
         jobs = brief["jobs"]
-        return (f"{brief['status']} · Notices {found} · Shortlisted {len(brief['shortlist'])}"
+        return (f"{review.journal_status(brief)}\nReport: {brief['status']} · Notices {found} · {engagement.shortlist_summary(brief)}"
                 f" · Files created {jobs['produced']} · Files held {jobs['held']}")
 
     def open_brief():
+        review.show_latest()
         tabs.select(reports)
         review.tabs.select(review.summary)
 
@@ -1679,7 +1713,7 @@ def main(*, data_directory=None, gui_smoke=False):
         root.after(100, poll_cycle)
 
     def poll_cycle():
-        nonlocal future, timer, next_due, latest_brief
+        nonlocal future, timer, next_due, latest_brief, cycle_maintenance
         while True:
             try:
                 stage = updates.get_nowait()
@@ -1693,8 +1727,24 @@ def main(*, data_directory=None, gui_smoke=False):
         try:
             brief = future.result()
             next_status = summarize(brief)
-            review.display(brief)
+            review.update_cycles(brief)
             latest_brief = brief
+        except engagement.CycleMaintenanceRequired:
+            # The worker cannot persist a RuntimeGuard halt (owner thread only).
+            # Stop scheduling before any refresh; keep resume blocked this session.
+            cycle_maintenance = True
+            future = None
+            try:
+                stop.set()
+            except Exception:
+                pass  # The in-memory halt is asserted before persistence.
+            show_halted("HALTED — Scout storage requires maintenance and a new startup review.")
+            resume_button.configure(state="disabled")
+            try:
+                refresh()
+            except (ValueError, sqlite3.DatabaseError):
+                pass
+            return
         except Exception:
             next_status = "Cycle interrupted. Review Reports for the recorded task status."
         future = None
@@ -1759,7 +1809,7 @@ def main(*, data_directory=None, gui_smoke=False):
 
     safety_buttons = ttk.Frame(chrome.safety)
     safety_buttons.pack(fill="x")
-    ttk.Label(safety_buttons, text="Nexus Exchange", font=("Segoe UI", 15, "bold")).pack(side="left")
+    ttk.Label(safety_buttons, image=logo, compound="left", text=" Nexus Exchange", font=("Segoe UI", 15, "bold")).pack(side="left")
     halt_button = ttk.Button(safety_buttons, text="Emergency halt", command=halt, style="Halt.TButton")
     halt_button.pack(side="right")
     resume_button = ttk.Button(settings, text="Resume offline", command=resume)
@@ -1778,24 +1828,31 @@ def main(*, data_directory=None, gui_smoke=False):
     engage_button.pack(side="left")
     ttk.Button(home_actions, text="View latest brief", command=open_brief).pack(side="left", padx=5)
     try:
-        previous = read_brief()
-        review.display(previous)
+        previous = cycle_history.latest(directory)
+        review.update_cycles(previous)
         latest_brief = previous
         refresh()
         cycle_status.configure(text=("Last cycle · " + summarize(previous)) if previous else "Ready for the first search.")
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, sqlite3.Error):
         latest_brief = None
-        review.display(None, error="Select Engage to rebuild the latest brief from the lead archive.")
+        review.update_cycles(None, error="Select Engage to rebuild the latest brief from the lead archive.")
         cycle_status.configure(text="Select Engage to rebuild the latest brief.")
     refresh_accounts = install_accounts(accounts, directory, account_task, busy, webbrowser.open)
     heading(research, "Find opportunities")
     find_actions = action_row(research)
-    ttk.Button(find_actions, text="Explore sources", command=revenue_workspace).pack(side="left")
-    ttk.Button(find_actions, text="Plan a search", command=discovery_window).pack(side="left", padx=5)
+    tools_host.button(find_actions, "Explore sources", revenue_workspace).pack(side="left")
+    tools_host.button(find_actions, "Plan a search", discovery_window).pack(side="left", padx=5)
     heading(research, "Review saved leads")
     lead_actions = action_row(research)
-    ttk.Button(lead_actions, text="Browse leads", command=browse_leads).pack(side="left")
-    ttk.Button(lead_actions, text="Compare leads", command=ranked_matrix).pack(side="left", padx=5)
+    tools_host.button(lead_actions, "Browse leads", browse_leads).pack(side="left")
+    tools_host.button(lead_actions, "Compare leads", ranked_matrix).pack(side="left", padx=5)
+    tools_host.button(lead_actions, "Atlas counterparties",
+        lambda: open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            compiled_archive_path=(directory / "archive.sqlite3").absolute(),
+            dispatch_sec=sec_dispatch.start,
+            council_review=stop.council_corporate_context,
+            council_plans=stop.council_corporate_plan_summaries,
+            council_inquiry=stop.council_corporate_inquiry)).pack(side="left", padx=5)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
@@ -1809,7 +1866,7 @@ def main(*, data_directory=None, gui_smoke=False):
 
     heading(settings, "Advanced preferences")
     resume_button.pack(anchor="w", pady=(0,4))
-    ttk.Button(settings, text="Search settings", command=owner_profile_window).pack(anchor="w")
+    tools_host.button(settings, "Search settings", owner_profile_window).pack(anchor="w")
     heading(settings, "Appearance")
     ttk.Checkbutton(settings, text="Animate stars", variable=chrome.motion).pack(anchor="w")
     heading(settings, "Recovery")
@@ -1818,7 +1875,7 @@ def main(*, data_directory=None, gui_smoke=False):
 
     heading(help_page, "Getting started")
     for line in ("1. Choose Engage on Home. Search or filter the live list and select any task or finding for details.",
-                 "2. Reports shows the same live activity, the latest cycle brief and individual file results.",
+                 "2. Reports shows the same live activity, up to 30 recent cycle briefs and their file results. Choose a cycle to review it.",
                  "3. Emergency halt stops scheduling. After closing and reopening the application, choose Engage to start again."):
         ttk.Label(help_page, text=line, wraplength=440, justify="left").pack(anchor="w", pady=2)
     ttk.Label(help_page, text="In Reports → Work files, open the inbox to add CSVs or flat JSON records with text values. Scout checks CSV columns and converts JSON to CSV. Select a file to see its result or what needs attention.", wraplength=490, justify="left").pack(anchor="w", pady=4)
@@ -1850,6 +1907,27 @@ def main(*, data_directory=None, gui_smoke=False):
             if (tabs.tab(tabs.select(), "text") != tab_name or not halt_button.winfo_ismapped()
                     or halt_button.winfo_rooty() >= page_widget.winfo_rooty() or not stop.is_set()):
                 raise RuntimeError("Tab navigation lost the global halt control or changed runtime state")
+        tabs.select(research)
+        research_buttons = find_actions.winfo_children()
+        root.update()
+        research_buttons[0].focus_force()
+        research_buttons[0].invoke()
+        first_tool = tools_host.stack[-1]
+        if (first_tool.winfo_toplevel() is not root or tabs.select() != str(tools_host.page)
+                or any(isinstance(w, tk.Toplevel) for w in root.winfo_children())):
+            raise RuntimeError("Research opened a second native window")
+        tabs.select(research)
+        research_buttons[0].invoke()
+        if tools_host.stack != [first_tool] or not halt_button.winfo_viewable():
+            raise RuntimeError("Reopening Research added a duplicate tool or hid Emergency halt")
+        tools_host.back.invoke()
+        if tools_host.stack or tabs.select() != str(research) or str(tools_host.page) in tabs.tabs():
+            raise RuntimeError("Back did not return to Research and remove the empty Tools tab")
+        root.update()
+        if root.focus_get() != research_buttons[0]:
+            raise RuntimeError("Back did not restore focus to the launching control")
+        if logo.width() != 32 or logo.height() != 32 or not logo.transparency_get(0, 0):
+            raise RuntimeError("Expected a proportional transparent header logo")
         tabs.select(home)
         if os.name == "nt":
             from nexus_exchange.account_vault import AccountVault
@@ -1862,6 +1940,11 @@ def main(*, data_directory=None, gui_smoke=False):
         work_folder(directory, INBOX).joinpath("fix.csv").write_text("id\n=formula\n", encoding="utf-8")
         from threading import Event
         release_search = Event()
+        # Exercise the upgrade path through the packaged UI using a previous-format brief.
+        old_brief = dict(format="nexus-engagement-brief-v1", finished="2025-05-01T10:00:00+00:00",
+                         status="Partial coverage", sources=[], notes=["Earlier cycle fixture"], shortlist=[],
+                         jobs=dict(produced=0, existing=0, held=0, full=False, items=[]), external_actions=0)
+        (directory / cycle_history.BRIEF).write_text(json.dumps(old_brief), encoding="utf-8")
         engage_button.invoke()
         deadline = monotonic() + 8
         try:
@@ -1880,17 +1963,33 @@ def main(*, data_directory=None, gui_smoke=False):
         while future is not None and monotonic() < deadline:
             root.update()
             sleep(0.01)
-        brief = read_brief()
+        brief = cycle_history.latest(directory)
         if future is not None or not engaged or not brief or len(brief["sources"]) != 2 or timer is None:
             raise RuntimeError("One-click first-run engagement did not compile and schedule the next search")
         open_brief()
         if tabs.select() != str(reports) or review.tabs.select() != str(review.summary):
             raise RuntimeError("Home did not open the full-window report")
+        if ("Journal: succeeded (report digest matches; local evidence only)" not in review.text.get("1.0", "end")
+                or "Journal: succeeded (report digest matches; local evidence only)" not in cycle_status.cget("text")):
+            raise RuntimeError("Current report did not distinguish the task journal outcome")
         review.tabs.select(review.files)
         root.update_idletasks()
         if (not review.listing.winfo_ismapped() or len(review.items) != 2
                 or "fix.csv" not in review.detail.cget("text") or brief["jobs"]["produced"] != 1):
             raise RuntimeError("Work files did not show the completed and held inbox jobs")
+        picker = review.pickers[1]
+        picker.current(1)
+        picker.event_generate("<<ComboboxSelected>>")
+        root.update()
+        if (review.items or "Earlier cycle fixture" not in review.text.get("1.0", "end")
+                or "Journal: legacy report" not in review.text.get("1.0", "end")):
+            raise RuntimeError("Cycle selector did not switch the brief and its file results together")
+        review.update_cycles(brief)
+        if not review.pinned or review.items:
+            raise RuntimeError("Live update changed the selected historical cycle")
+        open_brief()
+        if review.pinned is not None or len(review.items) != 2:
+            raise RuntimeError("Home did not restore the latest report")
         tabs.select(home)
         halt_button.invoke()
         if timer is not None or engaged or not stop.is_set():
@@ -2012,6 +2111,321 @@ def main(*, data_directory=None, gui_smoke=False):
             return next(widget for widget in descendants(parent)
                         if isinstance(widget, kind) and widget.cget("text") == label)
 
+        # Exercise the actual Atlas Tools pane with a user-selected synthetic manifest.
+        atlas_path = directory / "atlas-smoke.json"
+        atlas_codes = [dict(scheme="CPV", code="30200000")]
+        declaration = dict(scheme="EXAMPLE", identifier="buyer", name="Synthetic buyer",
+            roles=["buyer"], classifications=atlas_codes, regions=["US-CA"], currency="USD",
+            capacity="2000", source_url="https://example.org/registry", observed_at=stamp.isoformat())
+        atlas_fixture = dict(format="nexus-atlas-review-v1",
+            opportunity=dict(source="example", external_id="atlas-smoke", title="Synthetic Atlas notice",
+                source_url="https://example.org/notice", retrieved_at=stamp.isoformat(),
+                deadline=(stamp+timedelta(days=1)).isoformat(), currency="USD", amount="1000"),
+            buyer=declaration, suppliers=[
+                dict(declaration, identifier="held", name="Synthetic held", roles=["supplier"], capacity="999"),
+                dict(declaration, identifier="eligible", name="Synthetic eligible", roles=["supplier"])],
+            classifications=atlas_codes, region="US-CA")
+        atlas_path.write_text(json.dumps(atlas_fixture), encoding="utf-8")
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()))
+        atlas_button = control(atlas_window, ttk.Button, "Review local manifest")
+        atlas_button.invoke()
+        atlas_tree = next(w for w in descendants(atlas_window) if isinstance(w, ttk.Treeview))
+        atlas_rows = atlas_tree.get_children()
+        if (atlas_window.winfo_toplevel() != root or len(atlas_rows) != 2 or
+                [atlas_tree.set(row, "disposition") for row in atlas_rows] != ["Eligible / unverified", "Held"]):
+            raise RuntimeError("Atlas native shortlist did not retain eligible and held declarations")
+        atlas_tree.selection_set(atlas_rows[1])
+        atlas_tree.event_generate("<<TreeviewSelect>>")
+        root.update()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if "SUPPLIER_CAPACITY_INSUFFICIENT" not in atlas_details.get("1.0", "end"):
+            raise RuntimeError("Atlas native shortlist lost the held candidate reason")
+        atlas_path.write_bytes(b"{}")
+        atlas_button.invoke()
+        if atlas_tree.get_children() or atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Rejected Atlas manifest retained a previous shortlist")
+        atlas_window.destroy()
+
+        # The compiled archive mode binds normalized observations, not party claims.
+        from nexus_exchange.local_import import FORMAT as COMPILED_FORMAT
+        compiled = dict(format=COMPILED_FORMAT, publisher="atlas-smoke",
+            source_url="https://example.org/compiled", retrieved_at=stamp.isoformat(),
+            releases=[dict(ocid="ocds-atlas-smoke", id="release-1",
+                date=(stamp-timedelta(hours=1)).isoformat(), tag=["compiled"],
+                buyer={"id":"b"}, parties=[
+                    dict(id="b", roles=["buyer"], identifier={"scheme":"NEXUS-SEC-CIK","id":"123"}),
+                    dict(id="s", roles=["supplier"], identifier={"scheme":"EXAMPLE","id":"supplier"})],
+                tender=dict(status="active", title="Synthetic compiled Atlas notice",
+                    value=dict(amount=1000, currency="USD"),
+                    tenderPeriod=dict(endDate=(stamp+timedelta(days=1)).isoformat())))])
+        compiled_archive = (directory / "archive.sqlite3").absolute()
+        with OpportunityArchive(compiled_archive) as archive:
+            archive.record([r.observation for r in evaluate_snapshots(compiled["publisher"],
+                compiled["releases"], compiled["source_url"], compiled["retrieved_at"],
+                now=stamp, halted=False)])
+        atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
+        removal_confirmations = iter((False, True))
+        retention_confirmations = iter((False, True, True))
+        sec_confirmations = iter((False, True))
+        provider_confirmations = iter((False, True, True))
+        def confirm_provider(_title, message, **kwargs):
+            if (kwargs.get("default") != messagebox.NO or "fixture@example.test" not in message
+                    or "GET https://data.sec.gov/" not in message):
+                raise RuntimeError("SEC provider consent did not disclose exact transmission or default No")
+            return next(provider_confirmations)
+        requester_values = iter(("Synthetic fixture", "fixture@example.test") * 3)
+        sec_path = directory / "atlas-sec-smoke.json"
+        sec_raw = json.dumps(dict(cik="123", entityType="operating", name="SYNTHETIC COMPANY",
+            phone="PRIVATE_NOT_PROJECTED", filings=dict(recent=dict(
+                accessionNumber=[], filingDate=[], form=[])))).encode("utf-8")
+        sec_path.write_bytes(sec_raw)
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **kwargs: str((sec_path if kwargs.get("filetypes") ==
+                [("Local SEC submissions JSON", "*.json")] else atlas_path).resolve()),
+            compiled_archive_path=compiled_archive,
+            confirm_revoke=lambda *_args, **_kwargs: next(removal_confirmations),
+            confirm_retention=lambda *_args, **_kwargs: next(retention_confirmations),
+            confirm_sec=lambda *_args, **_kwargs: next(sec_confirmations),
+            dispatch_sec=sec_dispatch.start, confirm_sec_provider=confirm_provider,
+            ask_sec_requester=lambda *_args, **_kwargs: next(requester_values))
+        archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
+        archive_button.invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if ("Saved compiled observation SHA-256:" not in atlas_details.get("1.0", "end")
+                or "PARTY_CLAIMS_NOT_ARCHIVED" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Compiled Atlas archive match lost provenance or holds")
+        # The two-file correlation uses exact historical scope and cannot promote a party.
+        from hashlib import sha256
+        from nexus_exchange.ocds_parties import inspect_archived_organization_batch
+        from nexus_exchange.atlas_workspace import CORRELATION_FORMAT
+        with OpportunityArchive.open_read_only(compiled_archive) as archive:
+            evidence, = inspect_archived_organization_batch(atlas_path.read_bytes(),
+                archive=archive, now=stamp, halted=False)
+        from nexus_exchange.atlas_memory_recall import review_claim_receipt
+        preview_button = control(atlas_window, ttk.Button, "Preview retention")
+        retain_button = control(atlas_window, ttk.Button, "Retain selected receipt")
+        recall_button = control(atlas_window, ttk.Button, "Recall stored claims")
+        picker = next(w for w in recall_button.master.winfo_children() if isinstance(w, ttk.Combobox))
+        preview_picker = next(w for w in retain_button.master.winfo_children() if isinstance(w, ttk.Combobox))
+        def select_preview():
+            preview_button.invoke()
+            if not retain_button.instate(("disabled",)):
+                raise RuntimeError("Atlas retention allowed save before explicit selection")
+            preview_picker.current(0)
+            preview_picker.event_generate("<<ComboboxSelected>>")
+            root.update()
+            if (evidence.archive_observation_sha256 not in atlas_details.get("1.0", "end")
+                    or retain_button.instate(("disabled",))):
+                raise RuntimeError("Atlas retention preview lost exact evidence or selection")
+        def saved_receipt():
+            return review_claim_receipt(compiled_archive_path=compiled_archive,
+                opportunity_key=evidence.opportunity_key, manifest_sha256=evidence.manifest_sha256,
+                approved=True, halt_check=lambda: False)
+        select_preview()
+        retain_button.invoke()  # Decline.
+        if saved_receipt() is not None or preview_picker.get():
+            raise RuntimeError("Declined retention wrote a receipt or kept a stale preview")
+        select_preview()
+        original = atlas_path.read_bytes()
+        atlas_path.write_bytes(original + b" ")
+        retain_button.invoke()  # Confirmed but the source changed.
+        if saved_receipt() is not None or preview_picker.get():
+            raise RuntimeError("Changed source survived Atlas retention confirmation")
+        atlas_path.write_bytes(original)
+        select_preview()
+        retain_button.invoke()
+        receipt = saved_receipt()
+        if (receipt is None or receipt.external_authority or preview_picker.get()
+                or "HISTORICAL STORED CLAIMS ONLY" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Atlas confirmed retention did not persist one unverified receipt")
+        control(atlas_window, ttk.Button, "List stored organization receipts").invoke()
+        picker.current(0)
+        control(atlas_window, ttk.Button, "Recall stored claims").invoke()
+        recalled = atlas_details.get("1.0", "end")
+        if (receipt.manifest_sha256 not in recalled
+                or "HISTORICAL STORED CLAIMS ONLY" not in recalled
+                or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in recalled):
+            raise RuntimeError("Atlas native receipt recall lost scope or mandatory holds")
+        sec_button = control(atlas_window, ttk.Button, "Review local SEC JSON")
+        sec_picker = next(w for w in sec_button.master.winfo_children() if isinstance(w, ttk.Combobox))
+        cik_entry = next(w for w in sec_button.master.winfo_children() if type(w) is ttk.Entry)
+        def select_sec_claim():
+            if len(sec_picker.cget("values")) != 1 or not sec_button.instate(("disabled",)):
+                raise RuntimeError("Atlas SEC review must require exactly selected recalled claim")
+            sec_picker.current(0)
+            sec_picker.event_generate("<<ComboboxSelected>>")
+            root.update()
+            cik_entry.insert(0, "123")
+            if sec_button.instate(("disabled",)):
+                raise RuntimeError("Atlas SEC claim selection was not enabled")
+        select_sec_claim()
+        sec_button.invoke()  # Decline.
+        if sec_picker.get() or cik_entry.get() or atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Declined SEC review retained transient evidence")
+        recall_button.invoke()
+        select_sec_claim()
+        sec_button.invoke()
+        sec_details = atlas_details.get("1.0", "end")
+        if (sha256(sec_raw).hexdigest() not in sec_details or receipt.observation_sha256 not in sec_details
+                or "LOCAL_RESPONSE_ORIGIN_UNAUTHENTICATED" not in sec_details
+                or "NO INDEPENDENT VERIFICATION OR AUTHORITY" not in sec_details
+                or "PRIVATE_NOT_PROJECTED" in sec_details or "SYNTHETIC COMPANY" in sec_details
+                or sec_picker.get() or cik_entry.get() or saved_receipt() != receipt):
+            raise RuntimeError("Atlas local SEC comparison lost evidence holds or retained transient input")
+        # Exercise the shared root dispatch slot with an owned synthetic worker.
+        # The injected callable is captured by executor.submit; no SEC transport is used.
+        from nexus_exchange import atlas_sec_task as sec_task
+        from nexus_exchange import atlas_sec_provider as sec_provider
+        claim_key = next(key for key, scheme, role in receipt.claims if scheme == "NEXUS-SEC-CIK")
+        consent = sec_provider.prepare_sec_provider_consent(selected_receipt=receipt,
+            organization_key=claim_key, declared_cik="123", requester_organization="Synthetic fixture",
+            requester_email="fixture@example.test")
+        sec_entered, sec_release = Event(), Event()
+        delivered = []
+        def synthetic_sec_read(*_args):
+            sec_entered.set()
+            if not sec_release.wait(10):
+                raise RuntimeError("SEC fixture release timed out")
+            return sec_provider.SecProviderReview(receipt.opportunity_key, receipt.manifest_sha256,
+                receipt.observation_sha256, claim_key, consent.role, consent.endpoint,
+                sha256(sec_raw).hexdigest(), datetime.now(timezone.utc), ("SOURCE_ASSERTIONS_ONLY",))
+        original_sec_read = sec_task._read_once
+        sec_task._read_once = synthetic_sec_read
+        try:
+            sec_dispatch.start(preview=consent, compiled_archive_path=compiled_archive,
+                approved=True, owner_current=lambda: True, deliver=delivered.append)
+            if not busy() or not sec_entered.wait(3):
+                raise RuntimeError("SEC root dispatch did not reserve the shared worker")
+            halt()
+            resume()
+            if not stop.is_set() or not busy():
+                raise RuntimeError("SEC pending work did not interlock resume")
+            sec_release.set()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            if busy() or [item.state for item in delivered] != ["DISCARDED"]:
+                raise RuntimeError("SEC halted work was not drained and withheld")
+            resume()
+            if stop.is_set():
+                raise RuntimeError("SEC drained work blocked explicit offline resume")
+            sec_dispatch.start(preview=consent, compiled_archive_path=compiled_archive,
+                approved=True, owner_current=lambda: True, deliver=delivered.append)
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            if busy() or [item.state for item in delivered] != ["DISCARDED", "COMPLETE"]:
+                raise RuntimeError("SEC root did not deliver one synthetic terminal result")
+            provider_button = control(atlas_window, ttk.Button, "Fetch SEC metadata")
+            recall_button.invoke()
+            select_sec_claim()
+            sec_entered.clear()
+            provider_button.invoke()  # Default-No fixture declines.
+            if busy() or sec_entered.is_set() or cik_entry.get():
+                raise RuntimeError("Declined native SEC consent launched or retained input")
+            recall_button.invoke()
+            select_sec_claim()
+            sec_release.clear()
+            provider_button.invoke()
+            if not busy() or not sec_entered.wait(3):
+                raise RuntimeError("Confirmed native SEC consent did not reserve worker")
+            atlas_window.host.tabs.select(atlas_window.origin)
+            root.update()
+            sec_release.set()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            atlas_window.host.show(atlas_window)
+            root.update()
+            if busy() or "HISTORICAL SEC PROVIDER METADATA" in atlas_details.get("1.0", "end"):
+                raise RuntimeError("Hidden Atlas pane published a cancelled SEC response")
+            recall_button.invoke()
+            select_sec_claim()
+            provider_button.invoke()
+            deadline = monotonic() + 15
+            while busy() and monotonic() < deadline:
+                root.update()
+                sleep(0.01)
+            result_text = atlas_details.get("1.0", "end")
+            if (busy() or "HISTORICAL SEC PROVIDER METADATA" not in result_text
+                    or sha256(sec_raw).hexdigest() not in result_text
+                    or receipt.observation_sha256 not in result_text
+                    or "fixture@example.test" in result_text or "Synthetic fixture" in result_text
+                    or cik_entry.get() or saved_receipt() != receipt):
+                raise RuntimeError("Native SEC result lost provenance or retained requester input")
+        finally:
+            sec_release.set()
+            sec_dispatch.cancel()
+            sec_task._read_once = original_sec_read
+        sec_path.unlink()
+        remove_button = control(atlas_window, ttk.Button, "Remove selected receipt")
+        remove_button.invoke()  # Declined confirmation; the stored receipt must survive.
+        control(atlas_window, ttk.Button, "Recall stored claims").invoke()
+        if "HISTORICAL STORED CLAIMS ONLY" not in atlas_details.get("1.0", "end"):
+            raise RuntimeError("Declined Atlas receipt removal changed the archive")
+        remove_button.invoke()  # Explicit confirmation of the same selected digest pair.
+        if ("Removed one local receipt" not in atlas_details.get("1.0", "end")
+                or picker.get() or picker.cget("values")):
+            raise RuntimeError("Atlas receipt removal failed or retained stale selection")
+        control(atlas_window, ttk.Button, "List stored organization receipts").invoke()
+        if picker.cget("values"):
+            raise RuntimeError("Removed Atlas receipt still appears in fresh inventory")
+        with OpportunityArchive.open_read_only(compiled_archive) as archive:
+            if not archive.history_for(receipt.opportunity_key, now=stamp, limit=1):
+                raise RuntimeError("Atlas receipt removal deleted its saved observation")
+        declaration_path = directory / "atlas-declarations-smoke.json"
+        correlation = dict(format=CORRELATION_FORMAT, opportunity_key=evidence.opportunity_key,
+            compiled_manifest_sha256=sha256(atlas_path.read_bytes()).hexdigest(),
+            archive_observation_sha256=evidence.archive_observation_sha256,
+            buyer=dict(declaration, scheme="NEXUS-SEC-CIK", identifier="123"),
+            suppliers=[dict(declaration, identifier="supplier", roles=["supplier"])],
+            classifications=atlas_codes, region="US-CA")
+        declaration_path.write_text(json.dumps(correlation), encoding="utf-8")
+        atlas_window.destroy()
+        selections = iter((str(atlas_path.resolve()), str(declaration_path.resolve())))
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: next(selections), compiled_archive_path=compiled_archive)
+        control(atlas_window, ttk.Button, "Correlate archived declarations").invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        if ("ALL CANDIDATES HELD" not in atlas_details.get("1.0", "end")
+                or "INDEPENDENT_PARTY_VERIFICATION_REQUIRED" not in atlas_details.get("1.0", "end")
+                or "Supplier role asserted: yes" not in atlas_details.get("1.0", "end")):
+            raise RuntimeError("Atlas correlation lost role overlap or mandatory holds")
+        atlas_window.destroy()
+        declaration_path.unlink()
+        atlas_window = open_atlas_window(root, halt_check=stop.is_set, busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()), compiled_archive_path=compiled_archive)
+        archive_button = control(atlas_window, ttk.Button, "Match compiled archive")
+        archive_button.invoke()
+        atlas_details = next(w for w in descendants(atlas_window) if isinstance(w, ScrolledText))
+        compiled["releases"][0]["tender"]["title"] = "Changed compiled notice"
+        atlas_path.write_text(json.dumps(compiled), encoding="utf-8")
+        archive_button.invoke()
+        if atlas_details.get("1.0", "end").strip():
+            raise RuntimeError("Rejected compiled archive comparison retained old claims")
+        atlas_window.destroy()
+        atlas_fixture.pop("opportunity")
+        atlas_fixture["format"]="nexus-atlas-scout-declarations-v1"
+        atlas_path.write_text(json.dumps(atlas_fixture), encoding="utf-8")
+        atlas_scope=(todo_row["source"],todo_row["key"],todo_row["observation_sha256"])
+        atlas_window=open_atlas_window(root,halt_check=stop.is_set,busy_check=busy,
+            select_file=lambda **_kwargs: str(atlas_path.resolve()),scout_scope=atlas_scope,
+            archive_path=directory/"scout-leads.sqlite3")
+        control(atlas_window,ttk.Button,"Review local manifest").invoke()
+        atlas_tree=next(w for w in descendants(atlas_window) if isinstance(w,ttk.Treeview))
+        atlas_rows=atlas_tree.get_children()
+        atlas_details=next(w for w in descendants(atlas_window) if isinstance(w,ScrolledText))
+        if (len(atlas_rows)!=2 or any(atlas_tree.set(row,"disposition")!="Held" for row in atlas_rows)
+                or atlas_scope[2] not in atlas_details.get("1.0","end")
+                or "SCOUT_SCOPE_NOT_VERIFIED" not in atlas_details.get("1.0","end")):
+            raise RuntimeError("Scout-bound Atlas native review failed to preserve scope and holds")
+        atlas_window.destroy()
+        atlas_path.unlink()
+
         run(lambda *, halted: saved_report, target="Synthetic search result", scenario=True)
         deadline = monotonic() + 20
         while future is not None:
@@ -2045,7 +2459,9 @@ def main(*, data_directory=None, gui_smoke=False):
         if not start_search.instate(["disabled"]):
             raise RuntimeError("A fresh planner must wait for search settings")
         control(setup, ttk.Button, "Search settings").invoke()
-        editor = next(widget for widget in setup.winfo_children() if isinstance(widget, tk.Toplevel))
+        editor = tools_host.stack[-1]
+        if editor is setup or editor.previous is not setup or editor.winfo_toplevel() is not root:
+            raise RuntimeError("Search settings did not open inside the current workspace")
         hours = next(widget for widget in descendants(editor) if widget.winfo_name() == "hours")
         hours.delete(0, "end")
         hours.insert(0, "20")
@@ -2303,6 +2719,25 @@ if __name__ == "__main__":
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as directory:
             main(data_directory=directory,gui_smoke=True)
+        # Exercise a real on-disk legacy recovery rejection and owner release.
+        with TemporaryDirectory() as directory:
+            with RuntimeGuard(directory) as fixture_guard:
+                fixture_feed = ActivityFeed(fixture_guard.events.db)
+                fixture_feed.put("fixture", [("fixture", "Engaged", "Fixture", "")],
+                                 datetime.now(timezone.utc))
+                fixture_guard.events.db.execute(
+                    "UPDATE scout_activity SET state='invalid-fixture-state' WHERE item='fixture'")
+                before = fixture_guard.events.db.execute("SELECT * FROM scout_activity").fetchall()
+            try:
+                main(data_directory=directory,gui_smoke=True)
+            except ActivityMaintenanceRequired:
+                pass
+            else:
+                raise RuntimeError("Invalid activity storage did not block desktop startup")
+            with RuntimeGuard(directory) as restarted:
+                after = restarted.events.db.execute("SELECT * FROM scout_activity").fetchall()
+                if not restarted.is_set() or before != after:
+                    raise RuntimeError("Maintenance startup changed activity or failed to retain halt")
         sys.exit(0)
     if "--self-test" in sys.argv:
         import tkinter

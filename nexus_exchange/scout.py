@@ -13,12 +13,19 @@ _FIELDS = frozenset('source external_id title source_url retrieved_at deadline c
 def _text(value, limit):
     if type(value) is not str or not value.strip() or len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError('invalid text')
+    # JSON escapes can represent lone surrogates, but UTF-8/SQLite cannot.
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        raise ValueError('invalid Unicode text')
     return value.strip()
 
 
 def _timestamp(value):
     value = _text(value, 64)
-    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})', value):
+    # fromisoformat can silently carry out-of-range offset minutes into hours.
+    # Validate the offset components before using it to normalize provenance.
+    if not re.fullmatch(
+            r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?'
+            r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])', value):
         raise ValueError('timestamp requires explicit offset')
     try:
         return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(timezone.utc)
@@ -53,6 +60,11 @@ class Opportunity:
     amount: Decimal | None
 
 
+def _opportunity_key(source, external_id):
+    """Stable key for already validated canonical source and external ID."""
+    return hashlib.sha256(json.dumps([source, external_id], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def normalize(raw):
     if type(raw) is not dict or any(type(k) is not str for k in raw) or set(raw) != _FIELDS:
         raise ValueError('invalid opportunity schema')
@@ -75,7 +87,7 @@ def normalize(raw):
             amount = Decimal(amount)
         except InvalidOperation as exc:
             raise ValueError('invalid decimal amount') from exc
-    key = hashlib.sha256(json.dumps([source, external_id], ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+    key = _opportunity_key(source, external_id)
     return Opportunity(key, source, external_id, title, url, retrieved, deadline, currency, amount)
 
 

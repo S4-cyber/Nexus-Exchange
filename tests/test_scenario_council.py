@@ -1,5 +1,6 @@
 import copy
 import tempfile
+import sqlite3
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -69,6 +70,32 @@ class ScenarioCouncilTests(unittest.TestCase):
         self.assertFalse((self.directory/"council.sqlite3").exists())
         with self.assertRaises(ValueError):
             self.council.run_once(self.key)
+
+    def test_read_only_inspection_matches_saved_plan_without_writes(self):
+        self.attach_all()
+        profile_path = self.directory/"owner-profile.sqlite3"
+        expected = self.council.inspect(self.key)
+        before = (self.path.read_bytes(), profile_path.read_bytes())
+        self.assertEqual(self.council.inspect_read_only(self.key), expected)
+        self.assertEqual((self.path.read_bytes(), profile_path.read_bytes()), before)
+        self.assertFalse((self.directory/"council.sqlite3").exists())
+
+    def test_read_only_inspection_does_not_initialize_missing_schema(self):
+        with ScenarioEvidenceStore(self.path) as store:
+            store.db.execute("DROP TABLE scout_assumption_evidence_v1")
+        before = self.path.read_bytes()
+        with self.assertRaises(sqlite3.OperationalError):
+            self.council.inspect_read_only(self.key)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse((self.directory/"council.sqlite3").exists())
+
+    def test_read_only_inspection_does_not_create_missing_profile(self):
+        profile_path = self.directory/"owner-profile.sqlite3"
+        profile_path.unlink()
+        with self.assertRaisesRegex(ValueError, "PROFILE_ARCHIVE_UNAVAILABLE"):
+            self.council.inspect_read_only(self.key)
+        self.assertFalse(profile_path.exists())
+        self.assertFalse((self.directory/"council.sqlite3").exists())
 
     def test_reference_coverage_can_change_without_resetting_task(self):
         state=self.council.register(self.key)

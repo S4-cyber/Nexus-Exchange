@@ -55,6 +55,27 @@ def declaration_from_fields(fields):
     return result
 
 
+
+def planned_service_text(review, context, *, halted):
+    """Present a fixed local work plan, not proof of input or saved-plan validity."""
+    if halted is not False:
+        raise PermissionError("Local work planning unavailable while halted or unknown.")
+    from .service_handoff import checked_review_route, review_scope
+    from .digital_deliverable import _source_contract_format, _spec
+    from .operator_workflow import template_text
+    source, operation = checked_review_route(review, review_scope(review), context)
+    declared = review["requirements_assessment"]["declared_input"]
+    spec = _spec(declared["specification"], reconcile=operation == "RECONCILE")
+    lines = ["DECLARED LOCAL WORK PLAN — NOT EXECUTED",
+             f'Input 1: {declared["input_bytes"]} bytes, {spec["expected_rows"]} rows ({source})']
+    if operation == "RECONCILE":
+        lines.append(f'Input 2: {declared["right_input_bytes"]} bytes, {spec["right_expected_rows"]} rows (UTF8_CSV)')
+    lines.extend([f'Maximum declared cell characters: {declared["max_cell_chars"]}',
+                  template_text(_source_contract_format(source, operation), halted=halted),
+                  "No files read. Saved-plan scope, input bytes and permissions must still be checked before preview."])
+    return "\n".join(lines)
+
+
 def validate_scoped_registration(record,plan_id,context,expected_scope,pins):
     """Check the returned historical identity and exact reviewed provenance."""
     from .obligation_workspace import validate_record
@@ -82,8 +103,8 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     from tkinter.scrolledtext import ScrolledText
-    from .cockpit import install_cockpit, fit_geometry
-    from .operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
+    from .workspace_host import open_workspace
+    from .operator_capabilities import CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID, DUPLICATE_ID
     from .service_handoff import review_scope
     from .csv_workspace import preview_text
     from .digital_deliverable import _source_contract_format
@@ -91,13 +112,11 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     from .deliverable_files import preview_pins
     from .scoped_export import require_matching_pins
     from .obligation_workspace import record_text
+    from .scoped_selection import select_scoped_inputs
 
     workspace.resolve(context)
     context = dict(context)
-    window = tk.Toplevel(parent)
-    content = install_cockpit(window).content
-    window.title("Nexus Exchange | Scout service requirements")
-    window.geometry(fit_geometry(window, 1060, 740))
+    window, content = open_workspace(parent, "Nexus Exchange | Scout service requirements", 1060, 740)
     ttk.Label(content, text="SCOUT — Local service requirements", font=("Segoe UI", 18)).pack(pady=6)
     ttk.Label(content, text=title, wraplength=900).pack(padx=12)
     ttk.Label(content, text="Selected saved plan: " + (plan_id or "None — save a plan and refresh Matrix"), wraplength=900).pack(padx=12)
@@ -107,7 +126,8 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
     panel.columnconfigure(1, weight=1)
     panel.columnconfigure(3, weight=1)
     services = {"CSV standardization": CSV_ID, "JSON to CSV": JSON_ID,
-                "CSV quality report": PROFILE_ID, "Two-file reconciliation": RECONCILE_ID}
+                "CSV quality report": PROFILE_ID, "Two-file reconciliation": RECONCILE_ID,
+                "CSV duplicate summary": DUPLICATE_ID}
     labels = ("Service", "Input format", "Input bytes", "Maximum cell characters",
               "Preserve all fields?", "Deduplication required?", "Inference required?", "Formulas required?",
               "Input SHA-256", "Columns (comma-separated)", "Unique key column", "Expected rows",
@@ -168,7 +188,7 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             write("Review unavailable. Check the selected observation, current profile and halt state; reopen from a refreshed Matrix if needed.")
             return None
         assessment = review["requirements_assessment"]
-        write("DECLARED STRUCTURE ONLY — NO EXECUTION OR AUTHORITY\n"
+        text = ("DECLARED STRUCTURE ONLY — NO EXECUTION OR AUTHORITY\n"
               + "State: " + review["state"] + "\n"
               + "Source hold: " + (review["source_hold"] or "None reported") + "\n"
               + "Source blockers: " + (", ".join(review["source_blockers"]) or "None reported") + "\n"
@@ -177,6 +197,13 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
               + "Review fingerprint: " + review["review_sha256"] + "\n"
               + "Local sample scope pin: " + review_scope(review) + "\n"
               + "Source bytes, permission, actual buyer requirements and commercial facts remain unverified.")
+        if review["state"] == "DECLARED_STRUCTURE_FITS":
+            try:
+                text += "\n\n" + planned_service_text(review, context, halted=workspace.halt_check())
+            except (ValueError, PermissionError, KeyError, TypeError):
+                invalidate("Local work plan unavailable. Refresh the review.")
+                return None
+        write(text)
         if available() and review["state"] == "DECLARED_STRUCTURE_FITS":
             # Keep the exact declaration and the stable fresh-review pin;
             # do not treat the earlier snapshot as current authority.
@@ -216,6 +243,18 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             invalidate("Local sample unavailable or changed. Check requirements, selected files, saved plan and halt state; review again.")
             return None
 
+    def preflight(selected):
+        if selected is None or selected is not reviewed or not available():
+            raise PermissionError("Review unavailable or changed.")
+        declaration,pin,_ = selected
+        result=sample_action("scoped_preflight",plan_id,context=context,requirements=declaration,
+            expected_scope=pin)
+        if (selected is not reviewed or not available() or type(result) is not dict
+                or set(result)!={"review_scope_sha256","contract_sha256","external_authority"}
+                or result["review_scope_sha256"]!=pin or result["external_authority"] is not False):
+            raise ValueError("Invalid scoped preflight result.")
+        return result["contract_sha256"]
+
     def choose_sample():
         selected = reviewed
         if selected is None or not available():
@@ -223,18 +262,18 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
             return
         declaration, _, _ = selected
         is_json = declaration["input_format"] == "UTF8_JSON_RECORDS"
-        source_path = filedialog.askopenfilename(parent=window,
-            filetypes=[("JSON","*.json")] if is_json else [("CSV","*.csv")])
-        if not source_path:
+        try:
+            paths=select_scoped_inputs(lambda:preflight(selected),
+                lambda:filedialog.askopenfilename(parent=window,
+                    filetypes=[("JSON","*.json")] if is_json else [("CSV","*.csv")]),
+                (lambda:filedialog.askopenfilename(parent=window,title="Select right CSV",
+                    filetypes=[("CSV","*.csv")])) if declaration["capability_id"]==RECONCILE_ID else None)
+        except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError, KeyError, TypeError):
+            invalidate("Saved plan or reviewed scope unavailable or changed. Refresh Matrix and review again.")
             return
-        right_path = None
-        if declaration["capability_id"] == RECONCILE_ID:
-            right_path = filedialog.askopenfilename(parent=window,title="Select right CSV",filetypes=[("CSV","*.csv")])
-            if not right_path:
-                return
-        if selected is not reviewed or not available():
-            invalidate("Review changed while selecting files. Review again.")
+        if paths is None:
             return
+        source_path,right_path=paths
         confirmed = messagebox.askyesno("Produce scoped local work sample",
             "Confirm you are authorized to process these selected local files. Match exact reviewed sizes, fingerprints and schema; preview only, no export or external action?",
             parent=window)
@@ -377,7 +416,10 @@ def open_service_requirements_window(parent, workspace, context, title, *, plan_
         review=evaluate()
         if (review is None or reviewed is None or str(sample_button.cget("state"))!="normal"):
             raise RuntimeError("Scoped sample GUI did not enable current compatible review")
+        contract_pin=preflight(reviewed)
         result=produce_sample(reviewed,path,None,True)
+        if result is not None and result["sample"]["contract"]["contract_sha256"]!=contract_pin:
+            raise RuntimeError("Scoped preflight did not match the produced contract")
         if (result is None or result["sample"]["artifact"]!=expected
                 or "EXACT SCOUT SCOPE" not in output.get("1.0","end")
                 or str(sample_button.cget("state"))!="disabled"
