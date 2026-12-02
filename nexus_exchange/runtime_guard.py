@@ -754,6 +754,7 @@ class RuntimeGuard:
     def _council_corporate_history(self, plan_id, *, preview, supplier_key,
             compiled_path, declaration_path, draft_id, recipient_id, confirmed, discover):
         from hashlib import sha256
+        import json
         from .atlas import normalize_party
         from .atlas_workspace import parse_correlation_declarations
         from .corporate_correspondence_link import link_history
@@ -789,7 +790,7 @@ class RuntimeGuard:
                     return discover_history(adapter, inquiry=inquiry,
                         observation_sha256=context["corporate"]["scout_sha256"],
                         supplier_profile_sha256=supplier_digest(party),
-                        supplier_name=party.name)
+                        supplier_name=party.name, review_scope_sha256=review_scope_sha256)
                 return adapter.correspondence_snapshot(plan_id, draft_id, recipient_id)
             finally:
                 self._operator_active = False
@@ -807,6 +808,12 @@ class RuntimeGuard:
         permit()
         inquiry = prepare_corporate_inquiry(context, plan_id=plan_id,
                                             supplier_key=supplier_key)
+
+        # Fresh Council snapshots include evaluation time in their digests. Bind
+        # the selection to stable economic/evidence scope and corporate facts.
+        review_scope_sha256 = sha256(json.dumps(
+            [context['current_scope_sha256'], context['corporate']], sort_keys=True,
+            ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
         def declaration():
             permit()
@@ -836,7 +843,8 @@ class RuntimeGuard:
         result = link_history(inquiry=inquiry,
             observation_sha256=context["corporate"]["scout_sha256"],
             supplier_profile_sha256=supplier_digest(party), supplier_name=party.name,
-            draft_id=draft_id, recipient_id=recipient_id, snapshot=current)
+            draft_id=draft_id, recipient_id=recipient_id, snapshot=current,
+            review_scope_sha256=review_scope_sha256)
         permit()
         return result
 

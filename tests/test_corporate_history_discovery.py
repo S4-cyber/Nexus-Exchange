@@ -17,7 +17,7 @@ def fixture():
         supplier=supplier, supplier_profile_sha256='1'*64), recipient={'organization_name':'Synthetic supplier', 'email':'quotes@example.test'})
     thread = dict(thread_id='3'*64, head_sha256='4'*64, draft_id='e'*64, recipient_id='2'*64)
     return dict(inquiry=inquiry, observation_sha256='f'*64, supplier_profile_sha256='1'*64,
-                supplier_name='Synthetic supplier'), draft, recipient, thread
+                supplier_name='Synthetic supplier', review_scope_sha256='5'*64), draft, recipient, thread
 
 
 class FakeHistory:
@@ -49,6 +49,7 @@ class CorporateHistoryDiscoveryTests(unittest.TestCase):
         result = discover_history(self.adapter, **self.args)
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]['thread_id'], self.thread['thread_id'])
+        self.assertEqual(result[0]['review_scope_sha256'], '5'*64)
         self.assertIs(result[0]['send_enabled'], False)
         self.assertIs(result[0]['recipient_verified'], False)
         self.assertNotIn('quotes@example.test', json.dumps(result))

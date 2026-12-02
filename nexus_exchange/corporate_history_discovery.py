@@ -15,7 +15,7 @@ def _rows(page, limit):
 
 
 def discover_history(adapter, *, inquiry, observation_sha256,
-                     supplier_profile_sha256, supplier_name):
+                     supplier_profile_sha256, supplier_name, review_scope_sha256):
     """Return exact held links, never a partial list or an automatic selection.
 
     The caller supplies independently validated current scope and a trusted
@@ -26,6 +26,7 @@ def discover_history(adapter, *, inquiry, observation_sha256,
     """
     _pin(observation_sha256)
     _pin(supplier_profile_sha256)
+    _pin(review_scope_sha256)
     try:
         for key in ('plan_id', 'profile_revision', 'supplier_key',
                     'context_sha256', 'preview_sha256'):
@@ -67,7 +68,8 @@ def discover_history(adapter, *, inquiry, observation_sha256,
                 results.append(link_history(inquiry=inquiry,
                     observation_sha256=observation_sha256,
                     supplier_profile_sha256=supplier_profile_sha256,
-                    supplier_name=supplier_name, draft_id=draft_id,
+                    supplier_name=supplier_name, review_scope_sha256=review_scope_sha256,
+                    draft_id=draft_id,
                     recipient_id=recipient_id,
                     snapshot=dict(draft=draft, recipient=recipient, thread=thread)))
         return tuple(sorted(results, key=lambda row: (row['draft_id'], row['recipient_id'])))

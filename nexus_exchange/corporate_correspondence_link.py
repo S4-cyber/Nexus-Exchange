@@ -16,12 +16,13 @@ def _pin(value):
 
 
 def link_history(*, inquiry, observation_sha256, supplier_profile_sha256,
-                 supplier_name, draft_id, recipient_id, snapshot):
+                 supplier_name, draft_id, recipient_id, snapshot, review_scope_sha256):
     """Project an exact historical match from trusted, validated records."""
     _pin(draft_id)
     _pin(recipient_id)
     _pin(observation_sha256)
     _pin(supplier_profile_sha256)
+    _pin(review_scope_sha256)
     try:
         draft, recipient, thread = (snapshot[k] for k in ('draft', 'recipient', 'thread'))
         request = draft['request']
@@ -43,6 +44,7 @@ def link_history(*, inquiry, observation_sha256, supplier_profile_sha256,
         result = dict(format='nexus-corporate-correspondence-link-v1', plan_id=plan_id,
             profile_revision=revision, observation_sha256=observation_sha256,
             supplier_key=key, supplier_profile_sha256=supplier_profile_sha256,
+            review_scope_sha256=review_scope_sha256,
             context_sha256=_pin(inquiry['context_sha256']),
             preview_sha256=_pin(inquiry['preview_sha256']), draft_id=draft_id,
             recipient_id=recipient_id, thread_id=_pin(thread['thread_id']),

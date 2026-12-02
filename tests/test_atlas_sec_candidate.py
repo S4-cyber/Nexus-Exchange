@@ -116,11 +116,14 @@ class CandidateControlsTests(unittest.TestCase):
                                for plan_id in ('9'*64, '8'*64))
         self.plans = Mock(return_value=self.summaries)
         self.inquiry = Mock(return_value=sentinel.inquiry)
+        self.history_discovery = Mock(return_value=())
+        self.history_review = Mock()
         self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
             write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
             select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
             confirm=self.confirm, council_review=self.council, council_plans=self.plans,
-            council_inquiry=self.inquiry)
+            council_inquiry=self.inquiry, history_discovery=self.history_discovery,
+            history_review=self.history_review)
         self.controls.set_report(RECEIPT, REPORT, '124')
         boundary = patch('nexus_exchange.atlas_sec_candidate.correlate_sec_metadata', return_value=RESULT)
         self.join = boundary.start()
@@ -331,3 +334,58 @@ class CandidateControlsTests(unittest.TestCase):
         render.assert_not_called()
         self.assertIsNone(self.controls.context)
         self.assertTrue(self.controls.inquiry_button.instate(('disabled',)))
+
+    def test_native_history_requires_selection_and_revalidates_exact_link(self):
+        from test_corporate_history_display import link
+        row = link(plan_id='9'*64, supplier_key=SUPPLIER)
+        self.history_discovery.return_value = (row,)
+        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER,
+                                              context_sha256='9'*64, preview_sha256='8'*64)
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.discover_correspondence()
+        self.history_discovery.assert_not_called()
+        self.controls.plan_entry.current(0)
+        self.controls.history_find_button.invoke()
+        self.history_discovery.assert_called_once_with('9'*64, preview=preview(), supplier_key=SUPPLIER,
+            compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
+        self.assertEqual(self.controls.history_entry.get(), '')
+        self.controls.history_review_button.invoke()
+        self.history_review.assert_not_called()
+        self.controls.history_entry.current(0)
+        self.controls.history_review_button.invoke()
+        self.history_review.assert_called_once_with('9'*64, draft_id=row['draft_id'],
+            recipient_id=row['recipient_id'], preview=preview(), supplier_key=SUPPLIER,
+            compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
+        self.assertIn('NO SENDING AUTHORITY', self.text.call_args.args[0])
+        self.assertIsNone(self.controls.context)
+
+    def test_native_history_drift_clears_selection_without_publication(self):
+        from test_corporate_history_display import link
+        self.history_discovery.return_value = (link(plan_id='9'*64, supplier_key=SUPPLIER),)
+        self.history_review.return_value = link(plan_id='9'*64, supplier_key=SUPPLIER, thread_head_sha256='0'*64)
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.current(0)
+        self.controls.discover_correspondence()
+        self.controls.history_entry.current(0)
+        self.controls.review_correspondence()
+        self.assertEqual(self.controls.history_rows, ())
+        self.assertEqual(self.text.call_args.args[0], 'No current correspondence selection.')
+
+    def test_native_history_plan_change_during_confirmation_denies_dispatch(self):
+        from test_corporate_history_display import link
+        self.history_discovery.return_value = (link(plan_id='9'*64, supplier_key=SUPPLIER),)
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.current(0)
+        self.controls.discover_correspondence()
+        self.controls.history_entry.current(0)
+        def change(*args, **kwargs):
+            self.controls.plan_entry.current(1)
+            self.controls._history_plan_changed()
+            return True
+        self.confirm.side_effect = change
+        self.controls.review_correspondence()
+        self.history_review.assert_not_called()
+        self.assertEqual(self.controls.history_rows, ())

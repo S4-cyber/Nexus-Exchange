@@ -328,6 +328,9 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
                 candidates = guard.council_corporate_correspondence_candidates(
                     self.plan_id, **discovery_args)
             self.assertEqual(candidates, (result,))
+            from nexus_exchange.corporate_history_display import same_history_selection
+            self.assertTrue(same_history_selection(candidates[0], result,
+                plan_id=self.plan_id, supplier_key=self.supplier))
             with self.assertRaises(PermissionError):
                 guard.council_corporate_correspondence_candidates(
                     self.plan_id, **dict(discovery_args, confirmed=False))

@@ -13,6 +13,7 @@ from .ocds_parties import OrganizationQualification, OrganizationReview, Correla
 from .organization_memory import ClaimReceipt
 from .corporate_plan_summary import comparison_text, plan_choices
 from .corporate_inquiry import render_corporate_inquiry_preview
+from .corporate_history_display import history_choices, validate_history_link, same_history_selection
 
 _ERRORS = (OSError, ValueError, TypeError, RecursionError, sqlite3.Error)
 
@@ -136,7 +137,8 @@ class SecCandidateControls:
     """Transient inline selection after one completed provider report."""
     def __init__(self, parent, *, window, status, write_details, blocked, scope_current,
                  select_file, read_qualification, compiled_archive_path, confirm=None,
-                 council_review=None, council_plans=None, council_inquiry=None):
+                 council_review=None, council_plans=None, council_inquiry=None,
+                 history_discovery=None, history_review=None):
         self.window, self.status, self.write_details = window, status, write_details
         self.blocked, self.scope_current = blocked, scope_current
         self.select_file, self.read_qualification = select_file, read_qualification
@@ -155,6 +157,8 @@ class SecCandidateControls:
         self.council_plans = council_plans
         self.council_inquiry = council_inquiry
         self.inquiry_button = None
+        self.history_discovery, self.history_review = history_discovery, history_review
+        self.history_find_button = self.history_entry = self.history_review_button = None
         self.plan_entry = self.council_button = self.plan_find_button = None
         if council_review is not None and council_plans is not None:
             plan_row = ttk.Frame(self.frame)
@@ -173,6 +177,18 @@ class SecCandidateControls:
                 self.inquiry_button = ttk.Button(inquiry_row, text='Preview draft inquiry',
                                                  command=self.draft_inquiry)
                 self.inquiry_button.pack(side='left')
+        if self.plan_entry is not None and history_discovery is not None and history_review is not None:
+            history_row = ttk.Frame(self.frame)
+            history_row.pack(fill='x', pady=(4, 0))
+            self.history_find_button = ttk.Button(history_row, text='Find local correspondence',
+                                                  command=self.discover_correspondence)
+            self.history_find_button.pack(side='left')
+            self.history_entry = ttk.Combobox(history_row, state='disabled', width=35)
+            self.history_entry.pack(side='left', padx=5, fill='x', expand=True)
+            self.history_review_button = ttk.Button(history_row, text='Review selected thread',
+                                                    command=self.review_correspondence)
+            self.history_review_button.pack(side='left')
+            self.plan_entry.bind('<<ComboboxSelected>>', self._history_plan_changed)
         self.clear()
         self.selector.bind('<<ComboboxSelected>>', self._supplier_changed)
 
@@ -195,6 +211,9 @@ class SecCandidateControls:
             self.plan_find_button.state(('disabled',))
 
     def _clear_plans(self):
+        self._clear_history()
+        if self.history_find_button is not None:
+            self.history_find_button.state(('disabled',))
         self.plan_ids = self.plan_labels = ()
         self.plan_supplier_key = None
         if self.plan_entry is not None:
@@ -338,6 +357,8 @@ class SecCandidateControls:
                 self.council_button.state(('!disabled',))
                 if self.inquiry_button is not None:
                     self.inquiry_button.state(('!disabled',))
+                if self.history_find_button is not None:
+                    self.history_find_button.state(('!disabled',))
                 self.status.configure(text='Select a saved plan; displayed terms are historical assumptions. All actions held.')
             else:
                 self.status.configure(text='No saved Council plans for this exact current scope.')
@@ -419,6 +440,102 @@ class SecCandidateControls:
             message = ('Inquiry preview cancelled, rejected or scope changed. Recall again.' if inquiry else
                        'Council corporate context cancelled, rejected or scope changed. Recall again.')
             self._finish(token, message)
+        finally:
+            if token is self.generation:
+                self.running = False
+
+    def _clear_history(self):
+        self.history_rows = self.history_labels = ()
+        self.history_plan_id = None
+        if self.history_entry is not None:
+            self.history_entry.set('')
+            self.history_entry.configure(values=(), state='disabled')
+            self.history_review_button.state(('disabled',))
+
+    def _history_plan_changed(self, _event=None):
+        if self.history_plan_id is not None and self._selected_plan_id() != self.history_plan_id:
+            self._clear_history()
+            self.write_details('Plan changed. Discover correspondence again.')
+            self.status.configure(text='Correspondence selection cleared; plan changed.')
+
+    def _selected_history(self):
+        index = self.history_entry.current()
+        if (self._selected_plan_id() == self.history_plan_id
+                and 0 <= index < len(self.history_rows)
+                and self.history_entry.get() == self.history_labels[index]):
+            return self.history_rows[index]
+        return None
+
+    def discover_correspondence(self):
+        self._correspondence(review=False)
+
+    def review_correspondence(self):
+        self._correspondence(review=True)
+
+    def _correspondence(self, *, review):
+        if self.running or self.preview is None or self.history_entry is None:
+            return
+        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        key, plan_id = self.selector.get(), self._selected_plan_id()
+        ids, labels = self.plan_ids, self.plan_labels
+        selected = self._selected_history() if review else None
+        if not review:
+            self._clear_history()
+            self.write_details('Correspondence selection cleared. Awaiting local discovery.')
+        if not _digest(plan_id) or plan_id not in ids or (review and selected is None):
+            self.status.configure(text='Select a current saved plan and, for review, a discovered thread.')
+            return
+        history_rows = self.history_rows
+        self.running = True
+
+        def current():
+            return (self.current(token, context) and self.preview is preview and self.paths is paths
+                    and self.selector.get() == key and key in preview.supplier_keys
+                    and self.plan_ids is ids and self.plan_labels is labels
+                    and self._selected_plan_id() == plan_id and self.history_rows is history_rows
+                    and (not review or self._selected_history() is selected))
+
+        try:
+            if not current():
+                raise ValueError('ATLAS_CORRESPONDENCE_SCOPE_CHANGED')
+            approved = self.confirm('Review local correspondence' if review else 'Find local correspondence',
+                'Read existing local quotation request, recipient and thread records for this exact plan? '
+                'Historical only; no contact authentication, new records, sending or authority.\n\n'
+                + 'Plan ID: ' + plan_id + '\nSupplier key: ' + key
+                + ('\nDraft ID: ' + selected['draft_id'] + '\nRecipient ID: ' + selected['recipient_id']
+                   if review else ''), parent=self.window.winfo_toplevel(), default=messagebox.NO)
+            if approved is not True or not current():
+                raise ValueError('ATLAS_CORRESPONDENCE_CANCELLED')
+            args = dict(preview=preview, supplier_key=key, compiled_path=paths[0],
+                        declaration_path=paths[1], confirmed=True)
+            if review:
+                result = self.history_review(plan_id, draft_id=selected['draft_id'],
+                                             recipient_id=selected['recipient_id'], **args)
+                result = validate_history_link(result, plan_id=plan_id, supplier_key=key)
+                if not current() or not same_history_selection(selected, result,
+                        plan_id=plan_id, supplier_key=key):
+                    raise ValueError('ATLAS_CORRESPONDENCE_CHANGED')
+                self._finish(token, 'Local historical thread reviewed; recipient unverified. All actions held.',
+                    'HISTORICAL CORRESPONDENCE — NO SENDING AUTHORITY\n'
+                    + json.dumps(result, ensure_ascii=True, indent=2, sort_keys=True))
+            else:
+                rows, choices = history_choices(self.history_discovery(plan_id, **args),
+                                                plan_id=plan_id, supplier_key=key)
+                if not current():
+                    raise ValueError('ATLAS_CORRESPONDENCE_SCOPE_CHANGED')
+                self.history_rows, self.history_labels, self.history_plan_id = rows, choices, plan_id
+                if rows:
+                    self.history_entry.configure(values=choices, state='readonly')
+                    self.history_review_button.state(('!disabled',))
+                self.write_details('HISTORICAL LOCAL CORRESPONDENCE — ALL ACTIONS HELD\n'
+                    + ('\n'.join(choices) if choices else 'No matching retained threads.'))
+                self.status.configure(text='Select a retained thread for independent local revalidation.'
+                                      if choices else 'No matching retained threads in this scope.')
+        except _ERRORS:
+            if self.window.winfo_exists() and token is self.generation:
+                self._clear_history()
+                self.write_details('No current correspondence selection.')
+                self.status.configure(text='Correspondence review cancelled, rejected or scope changed. Discover again.')
         finally:
             if token is self.generation:
                 self.running = False
