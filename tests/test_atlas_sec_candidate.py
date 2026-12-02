@@ -11,6 +11,7 @@ from nexus_exchange.atlas_sec_correlation import CorrelatedSecMetadata
 from nexus_exchange.atlas_sec_provider import SecProviderReview
 from nexus_exchange.ocds_parties import OrganizationReview, OrganizationQualification, CorrelatedSupplier
 from nexus_exchange.organization_memory import ClaimReceipt
+from nexus_exchange.corporate_plan_summary import SavedPlanSummary, plan_choices
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
 BUYER, SUPPLIER, OTHER, DIGEST = 'a'*64, 'b'*64, 'c'*64, 'd'*64
@@ -110,7 +111,10 @@ class CandidateControlsTests(unittest.TestCase):
         self.picker = Mock(side_effect=['compiled.json', 'declaration.json'])
         self.confirm = Mock(return_value=True)
         self.council = Mock(return_value=dict(plan_id='9'*64, external_authority=False))
-        self.plans = Mock(return_value=('9'*64, '8'*64))
+        self.summaries = tuple(SavedPlanSummary(plan_id, NOW.isoformat(timespec='microseconds'),
+                                                '200.00', 7)
+                               for plan_id in ('9'*64, '8'*64))
+        self.plans = Mock(return_value=self.summaries)
         self.controls = SecCandidateControls(self.root, window=self.root, status=ttk.Label(self.root),
             write_details=self.text, blocked=lambda: False, scope_current=lambda r: r == RECEIPT,
             select_file=self.picker, read_qualification=self.read, compiled_archive_path=sentinel.archive,
@@ -150,7 +154,7 @@ class CandidateControlsTests(unittest.TestCase):
     def test_saved_plan_native_review_consumes_selection(self):
         self.controls.load()
         self.controls.discover_plans()
-        self.controls.plan_entry.set('9'*64)
+        self.controls.plan_entry.current(0)
         self.controls.council_button.invoke()
         self.council.assert_called_once_with('9'*64, preview=preview(), supplier_key=SUPPLIER,
             compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)
@@ -166,9 +170,9 @@ class CandidateControlsTests(unittest.TestCase):
     def test_saved_plan_change_or_decline_during_confirmation_denies_review(self):
         self.controls.load()
         self.controls.discover_plans()
-        self.controls.plan_entry.set('9'*64)
+        self.controls.plan_entry.current(0)
         def change(*args, **kwargs):
-            self.controls.plan_entry.set('8'*64)
+            self.controls.plan_entry.current(1)
             return True
         self.confirm.side_effect = change
         self.controls.attach_council()
@@ -191,7 +195,9 @@ class CandidateControlsTests(unittest.TestCase):
         self.plans.assert_called_once_with(preview=preview(), compiled_path='compiled.json',
                                            confirmed=True)
         self.assertEqual(self.confirm.call_args.kwargs['default'], 'no')
-        self.assertEqual(tuple(self.controls.plan_entry['values']), ('9'*64, '8'*64))
+        self.assertEqual(tuple(self.controls.plan_entry['values']), plan_choices(self.summaries)[1])
+        self.assertIn('USD 200.00 assumed', self.controls.plan_entry['values'][0])
+        self.assertNotEqual(self.controls.plan_entry['values'][0], self.controls.plan_entry['values'][1])
         self.assertTrue(self.controls.plan_entry.instate(('readonly',)))
         self.assertEqual(self.controls.plan_entry.get(), '')
         self.controls.council_button.invoke()
@@ -203,7 +209,7 @@ class CandidateControlsTests(unittest.TestCase):
     def test_discovery_refresh_removes_previous_selection_on_decline(self):
         self.controls.load()
         self.controls.discover_plans()
-        self.controls.plan_entry.set('9'*64)
+        self.controls.plan_entry.current(0)
         self.confirm.return_value = False
         self.controls.discover_plans()
         self.assertEqual(self.plans.call_count, 1)
@@ -214,7 +220,8 @@ class CandidateControlsTests(unittest.TestCase):
 
     def test_discovery_empty_and_malformed_results_never_enable_review(self):
         self.controls.load()
-        for result in ((), ('9'*64, '9'*64), ('bad',), ['9'*64], ('9'*64,)*101):
+        row = self.summaries[0]
+        for result in ((), (row, row), ('bad',), [row], (row,)*101):
             self.plans.return_value = result
             self.controls.discover_plans()
             self.assertEqual(self.controls.plan_ids, ())
@@ -226,10 +233,21 @@ class CandidateControlsTests(unittest.TestCase):
         self.controls.load()
         def changed(**kwargs):
             self.controls.clear()
-            return ('9'*64,)
+            return self.summaries
         self.plans.side_effect = changed
         self.controls.discover_plans()
         self.assertIsNone(self.controls.context)
         self.assertEqual(self.controls.plan_ids, ())
         self.assertTrue(self.controls.council_button.instate(('disabled',)))
         self.council.assert_not_called()
+
+    def test_descriptive_selection_dispatches_exact_second_identity(self):
+        self.controls.load()
+        self.controls.discover_plans()
+        self.controls.plan_entry.set('8'*64)
+        self.controls.attach_council()
+        self.council.assert_not_called()
+        self.controls.plan_entry.current(1)
+        self.controls.attach_council()
+        self.council.assert_called_once_with('8'*64, preview=preview(), supplier_key=SUPPLIER,
+            compiled_path='compiled.json', declaration_path='declaration.json', confirmed=True)

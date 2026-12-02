@@ -509,7 +509,12 @@ class RuntimeGuard:
 
 
     def council_corporate_plans(self, *, preview, compiled_path, confirmed=None):
-        """List bounded saved plan IDs for the exact current local corporate scope.
+        """Compatibility identity-only view of the scoped display discovery."""
+        return tuple(row.plan_id for row in self.council_corporate_plan_summaries(
+            preview=preview, compiled_path=compiled_path, confirmed=confirmed))
+
+    def council_corporate_plan_summaries(self, *, preview, compiled_path, confirmed=None):
+        """List bounded saved plan summaries for the exact current local corporate scope.
 
         Discovery is historical only. No plan is selected or approved here;
         the existing corporate context review must independently revalidate.
@@ -520,6 +525,7 @@ class RuntimeGuard:
         from hashlib import sha256
         from .atlas_sec_candidate import CandidatePreview, prepare_candidate_preview
         from .cf_compiled_scope import PUBLISHER, SOURCE, link_cf_compiled_scope
+        from .corporate_plan_summary import summarize_saved_plan
         from .cf_search import notice_url
         from .checklist_store import context_for
         from .deliverable_files import read_selected_csv
@@ -589,9 +595,9 @@ class RuntimeGuard:
                     rows = scenarios.list(context, limit=100, halted=False)
                     if any(_timestamp(row["created_at"]) > now for row in rows):
                         raise ValueError("corporate plan discovery predates saved plan")
-                    ids = tuple(row["plan_id"] for row in rows)
+                    summaries = tuple(summarize_saved_plan(row) for row in rows)
                 permit()
-                return context, ids
+                return context, summaries
 
             first = recall()
             if recall() != first:

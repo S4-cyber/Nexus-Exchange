@@ -181,3 +181,21 @@ class CorporateRuntimeIntegrationTests(unittest.TestCase):
             self.assertEqual(result, ())
             self.assertEqual(self.bytes(), before)
             self.assertFalse(guard._council_active)
+
+    def test_scoped_plan_summaries_use_saved_assumptions_without_writes(self):
+        with RuntimeGuard(self.directory, clock=lambda:NOW) as guard:
+            guard.resume()
+            before = self.bytes()
+            with patch('nexus_exchange.sec_company._request',
+                       side_effect=AssertionError('no provider request permitted')) as request:
+                rows = guard.council_corporate_plan_summaries(preview=self.preview,
+                    compiled_path=self.compiled, confirmed=True)
+                request.assert_not_called()
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row.plan_id, self.plan_id)
+            self.assertEqual(row.created_at, NOW.isoformat(timespec='microseconds'))
+            self.assertEqual(row.compensation, '200.00')
+            self.assertEqual(row.delivery_days, 7)
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse(guard._council_active)

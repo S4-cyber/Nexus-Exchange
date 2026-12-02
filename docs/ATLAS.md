@@ -541,3 +541,7 @@ The owner runtime can enumerate at most 100 saved plan IDs from the exact curren
 
 ### Native scoped Council plan selector (candidate)
 Atlas now places the saved-plan controls on a separate inline row. Find saved Council plans requests default-No consent, recalls only the bounded exact local scope and displays a read-only list with no automatic selection. Refresh clears the previous list; empty, malformed, cancelled or changed scope results cannot enable review. Explicitly select a returned plan and confirm the existing independent revalidation. No network, writes, scoring or authority; no manual ID bypass. Native verification pending.
+
+
+### Descriptive saved-plan choices (candidate)
+The exact local scoped discovery now exposes fixed, bounded historical assumption summaries. The inline selector displays creation date, assumed USD compensation (or unknown), and assumed delivery days (or unknown). Numbered choices distinguish otherwise identical labels; their exact full IDs remain separate and appear in the independent final confirmation. No automatic choice, free-text ID bypass, score or authorization. Refresh clears the prior list; a changed supplier requires renewed discovery. This projection does not authenticate evidence or establish atomic cross-database consistency. Native verification pending.

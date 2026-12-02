@@ -11,6 +11,7 @@ from .atlas_candidate_attachment import bind_candidate_attachment
 from .atlas_sec_provider import SecProviderReview
 from .ocds_parties import OrganizationQualification, OrganizationReview, CorrelatedSupplier
 from .organization_memory import ClaimReceipt
+from .corporate_plan_summary import plan_choices
 
 _ERRORS = (OSError, ValueError, TypeError, RecursionError, sqlite3.Error)
 
@@ -178,7 +179,8 @@ class SecCandidateControls:
             self.plan_find_button.state(('disabled',))
 
     def _clear_plans(self):
-        self.plan_ids = ()
+        self.plan_ids = self.plan_labels = ()
+        self.plan_supplier_key = None
         if self.plan_entry is not None:
             self.plan_entry.set('')
             self.plan_entry.configure(values=(), state='disabled')
@@ -304,16 +306,16 @@ class SecCandidateControls:
                 parent=self.window.winfo_toplevel(), default=messagebox.NO)
             if approved is not True or not current():
                 raise ValueError('ATLAS_CANDIDATE_CANCELLED')
-            ids = self.council_plans(preview=preview, compiled_path=paths[0], confirmed=True)
-            if (not current() or type(ids) is not tuple or len(ids) > 100
-                    or any(not _digest(plan_id) for plan_id in ids)
-                    or len(set(ids)) != len(ids)):
+            summaries = self.council_plans(preview=preview, compiled_path=paths[0], confirmed=True)
+            ids, labels = plan_choices(summaries)
+            if not current():
                 raise ValueError('ATLAS_CANDIDATE_PLAN_LIST_INVALID')
-            self.plan_ids = ids
+            self.plan_ids, self.plan_labels = ids, labels
+            self.plan_supplier_key = key
             if ids:
-                self.plan_entry.configure(values=ids, state='readonly')
+                self.plan_entry.configure(values=labels, state='readonly')
                 self.council_button.state(('!disabled',))
-                self.status.configure(text='Select a saved Council plan. All commercial actions held.')
+                self.status.configure(text='Select a saved plan; displayed terms are historical assumptions. All actions held.')
             else:
                 self.status.configure(text='No saved Council plans for this exact current scope.')
         except _ERRORS:
@@ -324,13 +326,21 @@ class SecCandidateControls:
             if token is self.generation:
                 self.running = False
 
+    def _selected_plan_id(self):
+        index = self.plan_entry.current()
+        if (0 <= index < len(self.plan_ids) and index < len(self.plan_labels)
+                and self.plan_entry.get() == self.plan_labels[index]
+                and self.selector.get() == self.plan_supplier_key):
+            return self.plan_ids[index]
+        return None
+
     def attach_council(self):
         """Consume an explicit saved-plan selection through the trusted owner runtime."""
         if self.running or self.preview is None or self.plan_entry is None:
             return
         token, context, preview, paths = self.generation, self.context, self.preview, self.paths
-        key, plan_id = self.selector.get(), self.plan_entry.get()
-        ids = self.plan_ids
+        key, plan_id = self.selector.get(), self._selected_plan_id()
+        ids, labels = self.plan_ids, self.plan_labels
         if not _digest(plan_id) or plan_id not in ids:
             self.status.configure(text='Select a plan from the current scoped discovery list.')
             return
@@ -340,7 +350,8 @@ class SecCandidateControls:
             return (self.current(token, context) and self.preview is preview
                     and self.paths is paths and self.selector.get() == key
                     and key in preview.supplier_keys and self.plan_ids is ids
-                    and plan_id in ids and self.plan_entry.get() == plan_id)
+                    and self.plan_labels is labels and plan_id in ids
+                    and self._selected_plan_id() == plan_id)
 
         try:
             if not current():
