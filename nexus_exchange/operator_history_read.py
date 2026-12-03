@@ -40,3 +40,20 @@ def open_history(path, *, table):
     except BaseException:
         db.close()
         raise
+
+
+def guard_obligation_write(db):
+    """Reject unexpected schema objects inside an obligation write transaction."""
+    if not db.in_transaction:
+        raise ValueError('obligation write transaction required')
+    for name in _TABLES['csv_obligations_v1']:
+        if db.execute('SELECT type FROM main.sqlite_master WHERE name=? COLLATE NOCASE',
+                      (name,)).fetchall() != [('table',)]:
+            raise ValueError('obligation table missing or ambiguous')
+        if db.execute('SELECT 1 FROM sqlite_temp_master WHERE name=? COLLATE NOCASE '
+                      "AND type IN ('table','view') LIMIT 1", (name,)).fetchone() is not None:
+            raise ValueError('unexpected obligation table shadow')
+        for catalog in ('main.sqlite_master', 'sqlite_temp_master'):
+            if db.execute('SELECT 1 FROM ' + catalog + " WHERE type='trigger' "
+                          'AND tbl_name=? COLLATE NOCASE LIMIT 1', (name,)).fetchone() is not None:
+                raise ValueError('unexpected obligation trigger')
