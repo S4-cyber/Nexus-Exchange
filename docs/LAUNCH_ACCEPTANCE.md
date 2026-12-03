@@ -151,3 +151,22 @@ GitHub reports archive digest
 Neither archive nor executable has been downloaded into this environment.
 Five isolated helper tests passed locally after a private missing-module red;
 full checkout failed DNS, so integrated CLI, v1/v2 and Windows checks await CI.
+
+
+## Before extraction: independently pinned archive preflight (E37/E39/E40)
+
+Use the trusted source checkout, not code from the downloaded unsigned archive. The new read-only command is intended for the **current v2 six-file preview**. Obtain the ZIP SHA-256 independently from the successful run's GitHub artifact metadata (strip the literal sha256: prefix). Do not obtain the expected digest from the file you are checking. For the preceding verified run [47134309620](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47134309620) and [artifact 15738157681](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47134309620/artifacts/15738157681), GitHub reported archive digest:
+
+```text
+python -m nexus_exchange.preview_archive PATH_TO_DOWNLOADED_ZIP --sha256 b95b7dbd5e68ac3a8d4567079c2c5297112dd2dcc3962c57a2cb20e641c84d53
+```
+
+The command checks raw archive bytes before ZIP metadata, bounds declared sizes, rejects unexpected members and never extracts or executes the ZIP. It does not decompress or check member CRCs and is not an extractor, a publisher signature, or proof of commercial/release authority. Use a fresh trusted directory for subsequent extraction, and recheck the extracted files independently. If any step fails, stop; do not bypass warnings or weaken the checks. The digest above is observed GitHub metadata, not a successful local validation of that actual archive.
+
+After extraction, run the existing strict-directory verification with the independently logged pins (the CI checkout merge commit is distinct from the PR head):
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --strict-directory --commit 165f0ed231c8d28853e55f39f14720dd99a328cf --tree ca1eec85d1aa2d88c69a0966ee20ab52b54bc70b --run-id 47134309620 --attempt 1 --event pull_request --manifest-sha256 b4aec5c58e2cd7b82d0789e05f275ed32b310dc72e6eaee131efc880f304802e
+```
+
+The CI log reports executable SHA-256 53c602d17a5c38c49e378de6b87365bfbaa845b36e171b1114d1b81139cef0e6 and 1,771 tests run. The archive checker passed seven isolated owned-fixture tests and matching/mismatching CLI smoke checks locally; full checkout DNS, real artifact validation, integrated CI and owner Windows acceptance remain outstanding for this new code. The preview is unsigned and formal acceptance remains 0/42.
