@@ -5,10 +5,11 @@ import re
 from time import time
 from tkinter import ttk, simpledialog, messagebox
 from . import account_providers as api
-from .account_vault import AccountVault
+from .account_vault import AccountVault, _validate_zoho
+from .zoho_session import probe_mailbox
 from .consent_callback import listener, receive
 
-LABELS = {"bank": "Bank balance", "docusign": "DocuSign", "sam": "SAM.gov"}
+LABELS = {"bank": "Bank balance", "docusign": "DocuSign", "sam": "SAM.gov", "zoho": "Diplomat · Zoho Mail"}
 
 
 def install(parent, directory, submit, blocked, open_browser):
@@ -19,6 +20,8 @@ def install(parent, directory, submit, blocked, open_browser):
             record = vault.load(kind)
             if record is None:
                 return "Optional · disconnected"
+            if kind == "zoho":
+                return "Saved locally · read test required · sending disabled"
             if kind == "docusign":
                 return "Consent verified" if record["expires"] > time() else "Consent expired · reconnect"
             if kind == "bank":
@@ -37,6 +40,9 @@ def install(parent, directory, submit, blocked, open_browser):
         if blocked():
             feedback.configure(text="Wait for the current task to finish, or use Emergency halt.")
         elif messagebox.askyesno("Forget " + LABELS[kind], "Remove this connection from this device? You can also revoke access at the provider.", parent=parent):
+            if blocked():
+                feedback.configure(text="An operation is in progress. Try again when it finishes.")
+                return
             try:
                 vault.forget(kind)
                 feedback.configure(text="Connection removed from this device.")
@@ -46,6 +52,88 @@ def install(parent, directory, submit, blocked, open_browser):
 
     def ask(label, prompt, **kwargs):
         return simpledialog.askstring(label, prompt, parent=parent, **kwargs)
+
+    def zoho_ready():
+        if blocked():
+            feedback.configure(text="An operation is in progress. Try again when it finishes.")
+            return False
+        if os.name != "nt":
+            feedback.configure(text="Protected account setup is available in the Windows application.")
+            return False
+        return True
+
+    def zoho_submit(work):
+        def done(message):
+            refresh()
+            feedback.configure(text=message)
+        if submit(work, done, resume_allowed=False):
+            feedback.configure(text="Updating Diplomat account…")
+
+    def setup_zoho():
+        if not zoho_ready():
+            return
+        label = LABELS["zoho"]
+        record = {"version": 1, "region": "US"}
+        for key, prompt in (
+            ("email", "Primary US Zoho mailbox address (not an alias)."),
+            ("client_id", "Paste your US Zoho Self Client ID."),
+            ("client_secret", "Paste your Self Client secret. Stored locally using Windows protection."),
+            ("refresh_token", "Paste the existing refresh token for read-only account and message-list access. Do not paste an access token."),
+        ):
+            value = ask(label, prompt, **({"show": "•"} if key != "email" else {}))
+            if not value:
+                return
+            record[key] = value.strip()
+        try:
+            _validate_zoho(record)
+        except ValueError:
+            feedback.configure(text="Invalid Zoho record. Check the US mailbox and credentials.")
+            return
+        if not zoho_ready():
+            return
+        def work(stopped):
+            if stopped() is not False:
+                raise PermissionError
+            vault.save("zoho", record)
+            return "Zoho credentials saved locally. No provider request made. Use Test Zoho read to verify access."
+        zoho_submit(work)
+
+    def test_zoho():
+        if not zoho_ready():
+            return
+        try:
+            record = _validate_zoho(vault.load("zoho")).copy()
+        except (OSError, ValueError, TypeError):
+            feedback.configure(text="Set up a valid protected Zoho account first.")
+            return
+        if not messagebox.askyesno("Authorize one Zoho read",
+                "Selected primary mailbox: " + record["email"] + "\n\n"
+                "Allow one US OAuth renewal, account discovery and one message-list page (up to 10 references)? "
+                "Only a count is displayed. No sending, message storage or standing permission.", parent=parent):
+            return
+        if not zoho_ready():
+            return
+        def work(stopped):
+            denied = False
+            def scoped_stop():
+                nonlocal denied
+                if denied:
+                    return True
+                try:
+                    if stopped() is False and _validate_zoho(vault.load("zoho")) == record and stopped() is False:
+                        return False
+                except Exception:
+                    pass
+                denied = True
+                return True
+            if scoped_stop():
+                raise PermissionError
+            result = probe_mailbox(vault, expected_email=record["email"], approved=True,
+                                   halt_check=scoped_stop, limit=10)
+            if scoped_stop():
+                raise PermissionError
+            return f"Zoho read succeeded: {result.count} references on one page. Not a total inbox count. Sending disabled."
+        zoho_submit(work)
 
     def connect(kind):
         if blocked():
@@ -133,7 +221,11 @@ def install(parent, directory, submit, blocked, open_browser):
         ttk.Label(row, text=label, font=("Segoe UI", 10, "bold")).pack(side="left")
         actions = ttk.Frame(row)
         actions.pack(side="right")
-        ttk.Button(actions, text="Connect", command=lambda k=kind: connect(k)).pack(side="left")
+        if kind == "zoho":
+            ttk.Button(actions, text="Set up Zoho", command=setup_zoho).pack(side="left")
+            ttk.Button(actions, text="Test Zoho read", command=test_zoho).pack(side="left", padx=3)
+        else:
+            ttk.Button(actions, text="Connect", command=lambda k=kind: connect(k)).pack(side="left")
         ttk.Button(actions, text="Forget", command=lambda k=kind: forget(k)).pack(side="left", padx=3)
         if kind == "bank":
             ttk.Button(actions, text="Get bank token", command=lambda: open_browser(api.BANK_SIGNUP)).pack(side="left", padx=3)
