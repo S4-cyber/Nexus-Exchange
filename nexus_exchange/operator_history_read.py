@@ -5,6 +5,7 @@ filesystem access or writes through other connections. It never creates or
 repairs an archive, and does not authenticate the records it reads.
 """
 from pathlib import Path
+import re
 import sqlite3
 import stat
 
@@ -36,6 +37,14 @@ def _check_history_identity(path, resolved, expected):
         raise ValueError('Operator history database changed')
 
 
+def _ordinary_table(rows):
+    # sqlite_master.type also reports virtual tables as 'table'. Inspect the
+    # stored CREATE statement without querying the target or invoking a module.
+    return (len(rows) == 1 and rows[0][0] == 'table' and
+            isinstance(rows[0][1], str) and
+            re.match(r'^CREATE\s+TABLE\b', rows[0][1], re.IGNORECASE) is not None)
+
+
 def open_history(path, *, table):
     """Open one existing local history with SQLite read-only enforcement."""
     if type(table) is not str or table not in _TABLES:
@@ -54,9 +63,9 @@ def open_history(path, *, table):
                 or db.execute('PRAGMA trusted_schema').fetchone() != (0,)):
             raise ValueError('read-only history protection unavailable')
         for name in _TABLES[table]:
-            rows = db.execute('SELECT type FROM main.sqlite_master WHERE name=? LIMIT 2',
+            rows = db.execute('SELECT type, sql FROM main.sqlite_master WHERE name=? LIMIT 2',
                               (name,)).fetchall()
-            if rows != [('table',)]:
+            if not _ordinary_table(rows):
                 raise ValueError('existing Operator history schema missing or ambiguous')
         _check_history_identity(path, resolved, identity)
         return db
@@ -70,8 +79,9 @@ def guard_obligation_write(db):
     if not db.in_transaction:
         raise ValueError('obligation write transaction required')
     for name in _TABLES['csv_obligations_v1']:
-        if db.execute('SELECT type FROM main.sqlite_master WHERE name=? COLLATE NOCASE',
-                      (name,)).fetchall() != [('table',)]:
+        rows = db.execute('SELECT type, sql FROM main.sqlite_master WHERE name=? COLLATE NOCASE',
+                          (name,)).fetchall()
+        if not _ordinary_table(rows):
             raise ValueError('obligation table missing or ambiguous')
         if db.execute('SELECT 1 FROM sqlite_temp_master WHERE name=? COLLATE NOCASE '
                       "AND type IN ('table','view') LIMIT 1", (name,)).fetchone() is not None:
