@@ -1251,6 +1251,7 @@ class RuntimeGuard:
                 "create":{"obligation_id","expected_obligation_head","issue_date","expected_invoice_id"},
                 "history":{"invoice_id"},
                 "find":set(),
+                "lifecycle":{"obligation_id","expected_obligation_head","as_of"},
                 "cashflow":{"invoice_id","expected_head","expected_obligation_head","as_of","reserve_bps"},
                 "payment":{"invoice_id","expected_head","sim_reference","amount","paid_on"}}
         if type(action) is not str or action not in fields or set(inputs)!=fields[action]:
@@ -1286,6 +1287,23 @@ class RuntimeGuard:
                     raise ValueError("obligation changed before invoice creation")
                 with InvoiceStore(path,existing_only=os.path.lexists(path)) as store:
                     return store.create(invoice,confirmed=True,**opts())
+            if action=="lifecycle":
+                from .operator_lifecycle import project_lifecycle
+                def read_invoice():
+                    if not os.path.lexists(path):
+                        return None
+                    with InvoiceStore(path,existing_only=True,read_only=True) as store:
+                        return store.find(plan_id,**opts())
+                current=obligation(inputs["obligation_id"])
+                if current["head_sha256"]!=_hash(inputs["expected_obligation_head"]):
+                    raise ValueError("obligation evidence changed; refresh")
+                record=read_invoice()
+                result=project_lifecycle(current,record,plan_id,
+                    as_of=inputs["as_of"],halted=self.is_set())
+                if (read_invoice()!=record or obligation(inputs["obligation_id"])!=current
+                        or self.is_set()):
+                    raise ValueError("lifecycle history changed; refresh")
+                return result
             if action=="find" and not os.path.lexists(path):
                 return None
             with InvoiceStore(path,existing_only=True,read_only=action!="payment") as store:

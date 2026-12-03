@@ -227,6 +227,23 @@ class FinanceWorkspace:
             raise ValueError("refresh a saved simulated invoice")
         return aging(self._record,self.obligation,as_of)
 
+    def lifecycle(self,as_of):
+        from .operator_lifecycle import project_lifecycle
+        self._permit()
+        try:
+            expected=project_lifecycle(self.obligation,self._record,self.plan_id,
+                as_of=as_of,halted=False)
+            result=self.action("lifecycle",self.plan_id,
+                obligation_id=self.obligation["obligation_id"],
+                expected_obligation_head=self.obligation["head_sha256"],as_of=as_of)
+            self._permit()
+            if _json(result)!=_json(expected):
+                raise ValueError("lifecycle history changed; refresh")
+            return expected
+        except Exception:
+            self.clear()
+            raise
+
     def cashflow(self,as_of,reserve_bps):
         from .cashflow_projection import parse_reserve, validate_projection
         self._permit()
@@ -384,6 +401,18 @@ def open_finance_window(parent,*,obligation,action,blocked_check,smoke=False):
         except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc:
             error(exc)
 
+    def lifecycle():
+        from .operator_lifecycle import lifecycle_text
+        try:
+            report=workspace.lifecycle(asof.get())
+            write(lifecycle_text(report))
+            status.configure(text="Retained local history only; no commercial completion or real revenue.")
+            buttons()
+            return report
+        except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc:
+            error(exc)
+            return None
+
     def cashflow():
         from .cashflow_projection import projection_text
         try:
@@ -422,6 +451,7 @@ def open_finance_window(parent,*,obligation,action,blocked_check,smoke=False):
     asof_button.pack(side="left",padx=4)
     cashflow_button=ttk.Button(content,text="Model cash flow and reserve",command=cashflow,state="disabled")
     cashflow_button.pack(before=form, pady=2)
+    ttk.Button(content,text="Inspect held lifecycle",command=lifecycle).pack(before=form,pady=2)
     def projection_changed(*_):
         if workspace.record is not None:
             write("Model inputs changed. Evaluate as-of date or cash flow explicitly.")
@@ -463,6 +493,11 @@ def open_finance_window(parent,*,obligation,action,blocked_check,smoke=False):
             raise RuntimeError("native finance settlement failed")
         if refresh()!=final or "SIMULATION ONLY" not in output.get("1.0","end"):
             raise RuntimeError("native finance persistence failed")
+        summary=lifecycle()
+        if (summary is None or summary["stages"]["collection"]!="MODEL_SETTLED"
+                or summary["commercial_delivery_completed"] or summary["revenue_realized"]
+                or "HELD ARTIFACT-TO-COLLECTION" not in output.get("1.0","end")):
+            raise RuntimeError("native held lifecycle failed")
         reserve.set("5000")
         result=cashflow()
         if (result is None or result["allocation_modeled"] is not True
