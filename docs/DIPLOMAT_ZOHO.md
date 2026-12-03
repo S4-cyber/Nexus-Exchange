@@ -53,3 +53,17 @@ Retain the E01–E42 denominator; no formal gate promoted by this increment. Loc
 The existing AccountVault accepts a new local kind, zoho. Its version-1 record requires exactly version (integer 1), region (US), email, client_id, client_secret and refresh_token. Credentials are bounded nonempty ASCII token-shaped strings; email uses the same conservative syntax as the read adapter. The stored file name is fixed to account-zoho.dpapi. Shape validation before encryption and after decryption prevents additional provider URLs, scope claims, access tokens and sending flags from entering this record. Legacy account kinds remain unchanged. This is not a verified Zoho OAuth grant, a privilege boundary against arbitrary local code, or a guarantee of token compatibility. Credentials must remain owner-local; never log or serialize decrypted dictionaries to reports, agents or diagnostics. Forget removes only the local file; revoke at the provider when appropriate. No plaintext fallback, actual token renewal, live network call, new UI or automatic account import is implemented.
 
 Local isolated verification: 16 passed / 17 run, one actual-Windows DPAPI test skipped, including 9 existing vault regressions. The preceding exact head passed Python 3.10/3.13 and Windows CI (1,811 Windows tests). The new actual-Windows synthetic round-trip and full integrated checks are pending.
+
+
+## One-shot renewal candidate (2026-12-03)
+
+Hosted Windows CI on the protected-record commit 2bb5ca8afe68144777a7df65511539426a96f860 explicitly passed the real DPAPI round-trip with synthetic credentials (1,819 tests run, one skipped, zero failures). This is runner evidence, not owner-machine verification.
+
+New library function zoho_refresh.renew_access exchanges the selected Self Client refresh credential at the fixed US Accounts endpoint. The caller must explicitly authorize each operation and provide a current halt callback. Form parameters are sent only in the HTTPS POST body; no new scopes, caller-specified URL, redirects, retries, or persistence. The maximum response size is 16 KiB. Accept only a valid bounded Bearer credential, documented US API domains and positive lifetime up to one hour. Return a transient access token and reported lifetime; repr omits token, but do not serialize it or log it. Reject unexpected rotation rather than modify the vault. A later halt does not undo a transmitted request. Provider rate limits still apply; no background polling or automatic retry. No provider call was performed in development.
+
+References:
+- https://www.zoho.com/accounts/protocol/oauth/self-client/authorization-code-flow.html
+- https://www.zoho.com/developer/oauth/web-server-apps/refresh-access-token.html (including request-body encoding)
+- Context7 library /websites/zoho_accounts_protocol.
+
+Verification: private red missing module, 9/9 green mocked HTTPS tests; Python 3.10 grammar; source and test blob identity matched. Integrated source tripwire test and hosted checks pending. Next D02–D04 integration is one owner-approved renewal plus one selected read page, with credential freshness, halt and redacted status handling. No UI or send feature yet.
