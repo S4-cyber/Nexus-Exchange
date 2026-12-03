@@ -67,3 +67,10 @@ References:
 - Context7 library /websites/zoho_accounts_protocol.
 
 Verification: private red missing module, 9/9 green mocked HTTPS tests; Python 3.10 grammar; source and test blob identity matched. Integrated source tripwire test and hosted checks pending. Next D02–D04 integration is one owner-approved renewal plus one selected read page, with credential freshness, halt and redacted status handling. No UI or send feature yet.
+
+
+## Bounded owner-side session controller
+
+zoho_session.probe_mailbox(vault, expected_email=..., approved=..., halt_check=..., limit=...) composes the protected local record and existing one-shot renewal and list adapters. Fresh exact owner consent is required before vault access. It snapshots the validated selected record and rechecks record equality, halt status and a monotonic budget at each adapter checkpoint. A denied checkpoint latches denial; token lifetime is conservatively measured from session start and capped at 60 seconds at checkpoints. At most three provider requests; no retry, standing consent or scheduling. Returns only page count and fixed false completeness/authority flags, not mailbox identity, references, access token or credentials. No writes or sends. Caller must serialize account mutations and bind consent to the chosen mailbox. Checks cannot undo requests, establish atomic revocation, erase memory or impose a hard timeout.
+
+Private 13/13 controller tests passed against mocked vault and adapter calls using stand-in dependency definitions; Python 3.10 grammar verified. Full exact-tree hosted regression pending. Native Accounts wiring, authenticated owner consent, integrated synthetic transport tests and actual provider smoke still pending D02–D04. No new formal E01–E42 gate accepted.
