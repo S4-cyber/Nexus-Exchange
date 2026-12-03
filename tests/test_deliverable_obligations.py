@@ -209,5 +209,26 @@ class ObligationTests(unittest.TestCase):
                     self.assertEqual(store.history(self.plan,record["obligation_id"],
                         now=self.fixture.fixture.now,halted=False),record)
 
+
+    def test_duplicate_obligation_identity_in_damaged_archive(self):
+        import sqlite3
+        record=self.register()
+        # Owned fixture: deliberately reconstruct without the primary key.
+        with sqlite3.connect(self.db) as db:
+            db.executescript("CREATE TABLE copied AS SELECT * FROM csv_obligations_v1;"
+                             "INSERT INTO copied SELECT * FROM csv_obligations_v1;"
+                             "DROP TABLE csv_obligations_v1;"
+                             "ALTER TABLE copied RENAME TO csv_obligations_v1;")
+        with ObligationStore(self.db,existing_only=True,read_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.history(self.plan,record["obligation_id"],
+                    now=self.fixture.fixture.now,halted=False)
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.list_plan(self.plan,limit=1,now=self.fixture.fixture.now,halted=False)
+        with ObligationStore(self.db,existing_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.register(self.preview,now=self.fixture.fixture.now,
+                    confirmed=True,halted=False)
+
 if __name__=="__main__":
     unittest.main()

@@ -283,5 +283,33 @@ class SimulatedReceivablesTests(unittest.TestCase):
             self.payment(record)
 
 
+
+    def test_duplicate_invoice_identity_in_damaged_archive(self):
+        import sqlite3
+        self.accept_note()
+        original=self.create()
+        key=original["invoice"]["invoice_id"]
+        # Owned fixture: intentionally omit unique constraints.
+        with sqlite3.connect(self.path) as db:
+            db.executescript("CREATE TABLE copied AS SELECT * FROM sim_invoices_v1;"
+                             "INSERT INTO copied SELECT * FROM sim_invoices_v1;"
+                             "DROP TABLE sim_invoices_v1;"
+                             "ALTER TABLE copied RENAME TO sim_invoices_v1;")
+        with InvoiceStore(self.path,existing_only=True,read_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.history(self.plan,key,now=self.now,halted=False)
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.find(self.plan,now=self.now,halted=False)
+        with InvoiceStore(self.path,existing_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.create(original["invoice"],now=self.now,confirmed=True,halted=False)
+        # A distinct invoice ID for the same plan must not make the original
+        # individually selectable. This is a corruption fixture, not a valid invoice.
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE sim_invoices_v1 SET invoice_id=? WHERE rowid=(SELECT MAX(rowid) FROM sim_invoices_v1)",("0"*64,))
+        with InvoiceStore(self.path,existing_only=True,read_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.history(self.plan,key,now=self.now,halted=False)
+
 if __name__=="__main__":
     unittest.main()

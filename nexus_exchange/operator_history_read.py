@@ -57,3 +57,11 @@ def guard_obligation_write(db):
             if db.execute('SELECT 1 FROM ' + catalog + " WHERE type='trigger' "
                           'AND tbl_name=? COLLATE NOCASE LIMIT 1', (name,)).fetchone() is not None:
                 raise ValueError('unexpected obligation trigger')
+
+
+def unique_history_row(cursor):
+    """Return zero or one selected row; never silently choose an ambiguous identity."""
+    rows = cursor.fetchmany(2)
+    if len(rows) > 1:
+        raise ValueError('ambiguous Operator history identity')
+    return rows[0] if rows else None

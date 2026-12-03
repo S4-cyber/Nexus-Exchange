@@ -15,7 +15,7 @@ from .digital_deliverable import _contract, _FLAGS, REPORT, MAX_INPUT_BYTES, MAX
 from .deliverable_files import preview_pins
 from .evidence import parse_reference
 from .lead_store import _digest, _json, _now
-from .operator_history_read import guard_obligation_write
+from .operator_history_read import guard_obligation_write, unique_history_row
 from .scout import _timestamp
 from .scoped_provenance import validate_provenance
 
@@ -204,8 +204,8 @@ class ObligationStore:
     def _read(self,plan_id,key,now):
         _hash(plan_id)
         _hash(key)
-        row=self.db.execute("""SELECT obligation_id,plan_id,created_at,payload,digest
-            FROM main.csv_obligations_v1 WHERE obligation_id=?""",(key,)).fetchone()
+        row=unique_history_row(self.db.execute("""SELECT obligation_id,plan_id,created_at,payload,digest
+            FROM main.csv_obligations_v1 WHERE obligation_id=? LIMIT 2""",(key,)))
         if row is None or row[1]!=plan_id:
             raise ValueError("obligation outside selected plan or unavailable")
         record=_record(row,now)
@@ -250,7 +250,8 @@ class ObligationStore:
             raise ValueError("obligation payload too large")
         with self._transaction(write=True,halted=halted,halt_check=halt_check):
             guard_obligation_write(self.db)
-            present=self.db.execute("SELECT 1 FROM main.csv_obligations_v1 WHERE obligation_id=?",(key,)).fetchone()
+            present=unique_history_row(self.db.execute(
+                "SELECT 1 FROM main.csv_obligations_v1 WHERE obligation_id=? LIMIT 2",(key,)))
             if present is None:
                 if self.db.execute("SELECT COUNT(*) FROM main.csv_obligations_v1").fetchone()[0]>=MAX_OBLIGATIONS:
                     raise ValueError("obligation capacity review required")
