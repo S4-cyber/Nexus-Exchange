@@ -6,8 +6,25 @@ import os
 from pathlib import Path
 import tempfile
 import stat
+import re
 
-KINDS = ("bank", "docusign", "sam")
+KINDS = ("bank", "docusign", "sam", "zoho")
+_ZOHO_FIELDS = frozenset({"version", "region", "email", "client_id", "client_secret", "refresh_token"})
+_ZOHO_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_ZOHO_CREDENTIAL = re.compile(r"[A-Za-z0-9._~-]{1,4096}")
+
+
+def _validate_zoho(value):
+    """Local credential shape only, never evidence of OAuth scope or authority."""
+    if (type(value) is not dict or set(value) != _ZOHO_FIELDS or
+            type(value["version"]) is not int or value["version"] != 1 or
+            type(value["region"]) is not str or value["region"] != "US" or
+            type(value["email"]) is not str or len(value["email"]) > 254 or
+            not _ZOHO_EMAIL.fullmatch(value["email"]) or
+            any(type(value[key]) is not str or not _ZOHO_CREDENTIAL.fullmatch(value[key])
+                for key in ("client_id", "client_secret", "refresh_token"))):
+        raise ValueError("Invalid protected Zoho credential record.")
+    return value
 
 
 class _Blob(ctypes.Structure):
@@ -134,12 +151,15 @@ class AccountVault:
         data = _read_record(path)
         if data is None:
             return None
-        return _decode_record(_crypt(data, False), kind)
+        value = _decode_record(_crypt(data, False), kind)
+        return _validate_zoho(value) if kind == "zoho" else value
 
     def save(self, kind, value):
         path = self.path(kind)
         if type(value) is not dict:
             raise ValueError("Invalid protected account value.")
+        if kind == "zoho":
+            _validate_zoho(value)
         try:
             payload = _record_bytes(json.dumps(dict(kind=kind, value=value), allow_nan=False).encode())
         except (TypeError, ValueError, RecursionError):

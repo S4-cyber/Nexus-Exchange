@@ -36,7 +36,7 @@ The local isolated final run executed 13 mocked HTTPS tests with no failures. Pr
 | --- | --- | --- |
 | D01 | Owner-confirmed account and list API compatibility | Owner-reported only |
 | D02 | Owner-confirmed refresh-token issuance and renewal | Owner-reported only |
-| D03 | Narrow, validated Zoho record in existing DPAPI vault; revocation, corruption, path and secret-log tests | Pending |
+| D03 | Narrow, validated Zoho record in existing DPAPI vault; revocation, corruption, path and secret-log tests | Local schema implemented; Windows round-trip and runtime review pending |
 | D04 | Bounded read adapter, trusted runtime wiring, native inbox, live owner test | Library candidate; integration pending |
 | D05 | Exact send/attachment contract, verified identity, sandbox transport | Pending; disabled |
 | D06 | Encrypted local message and attachment archive, retention/deletion | Pending |
@@ -46,3 +46,10 @@ The local isolated final run executed 13 mocked HTTPS tests with no failures. Pr
 | D10 | Narrow standing consent, outbox recovery, safe correspondence | Pending; disabled |
 
 Retain the E01–E42 denominator; no formal gate promoted by this increment. Local encryption is not end-to-end encryption or a certified government environment. No new credentials, domain, paid subscriptions or infrastructure are required now. No automatic sending, signatures, regulated brokerage, inventory, custody, payments or binding commitments. Use only authorized communication channels and independently validated recipient and contract scope.
+
+
+## Protected record implementation (2026-12-03)
+
+The existing AccountVault accepts a new local kind, zoho. Its version-1 record requires exactly version (integer 1), region (US), email, client_id, client_secret and refresh_token. Credentials are bounded nonempty ASCII token-shaped strings; email uses the same conservative syntax as the read adapter. The stored file name is fixed to account-zoho.dpapi. Shape validation before encryption and after decryption prevents additional provider URLs, scope claims, access tokens and sending flags from entering this record. Legacy account kinds remain unchanged. This is not a verified Zoho OAuth grant, a privilege boundary against arbitrary local code, or a guarantee of token compatibility. Credentials must remain owner-local; never log or serialize decrypted dictionaries to reports, agents or diagnostics. Forget removes only the local file; revoke at the provider when appropriate. No plaintext fallback, actual token renewal, live network call, new UI or automatic account import is implemented.
+
+Local isolated verification: 16 passed / 17 run, one actual-Windows DPAPI test skipped, including 9 existing vault regressions. The preceding exact head passed Python 3.10/3.13 and Windows CI (1,811 Windows tests). The new actual-Windows synthetic round-trip and full integrated checks are pending.
