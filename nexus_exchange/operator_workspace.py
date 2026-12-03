@@ -3,6 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from .operator_drafts import MAX_ITEMS, _FLAGS, _hash, _text, _validated, render_rfq
+from .operator_overview import OperatorOverview, history_values
 
 SUPPLIER_FIELDS = (
     ('scheme','Registry scheme'), ('identifier','Registry identifier'),
@@ -115,6 +116,7 @@ class OperatorWorkspace:
             raise ValueError('invalid plan history projection')
         for row in result['rows']:
             self._record(row)
+        history_values(result)
         return result
 
     def history(self,key):
@@ -173,6 +175,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     for key,label,width in (('id','Draft fingerprint',480),('state','Local state',270),('created','Created UTC',240)):
         tree.heading(key,text=label); tree.column(key,width=width,anchor='w')
     tree.pack(fill='x',padx=5,pady=5)
+    overview=OperatorOverview(history,before=tree)
     detail=ScrolledText(history,wrap='word',state='disabled'); detail.pack(fill='both',expand=True,padx=5,pady=4)
     records={}; displayed=None; reviewed=None; timer=None; closed=False
 
@@ -182,6 +185,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     def clear(message):
         nonlocal displayed, reviewed
         reviewed=None; displayed=None; records.clear()
+        overview.clear()
         for key in tree.get_children(): tree.delete(key)
         write(current,''); write(detail,''); status.configure(text=message)
         clear_quotes()
@@ -220,10 +224,12 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     def populate(result,select=None):
         nonlocal displayed
         displayed=None; records.clear(); write(detail,''); ack_button.configure(state='disabled')
+        overview.clear()
         for key in tree.get_children(): tree.delete(key)
         for row in result['rows']:
             key=row['draft']['draft_id']; records[key]=row
             tree.insert('','end',iid=key,values=(key,row['state'],row['created_at']))
+        overview.display(result)
         status.configure(text=f"{len(records)} historical drafts shown"+(' (truncated; maximum 100)' if result['truncated'] else '')+'. No current decision.')
         tabs.select(history)
         if select in records:
@@ -330,6 +336,8 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         result=refresh(key); window.update_idletasks(); window.update()
         if result is None or key not in records or 'HISTORICAL ONLY' not in detail.get('1.0','end'):
             raise RuntimeError('Operator GUI historical listing failed')
+        if tuple(label.cget('text') for label in overview.values)!=history_values(result):
+            raise RuntimeError('Operator GUI history overview differs from displayed rows')
         reviewed=acknowledge(smoke_confirm=True)
         if reviewed is None or reviewed['state']!='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY' or reviewed['send_enabled']:
             raise RuntimeError('Operator GUI acknowledgment boundary failed')
