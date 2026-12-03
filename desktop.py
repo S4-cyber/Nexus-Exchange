@@ -6,6 +6,7 @@ import sqlite3
 import webbrowser
 from queue import Empty, SimpleQueue
 from nexus_exchange import engagement, cycle_history
+from nexus_exchange.cycle_timer import CycleTimer
 from nexus_exchange.engagement_reports import EngagementReports
 from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
                                           prepare_startup_activity, with_shortlist)
@@ -185,7 +186,7 @@ def main(*, data_directory=None, gui_smoke=False):
     future = None
     engaged = False
     cycle_maintenance = False
-    timer = None
+    cycle_timer = CycleTimer(root.after, root.after_cancel)
     next_due = None
     activity_tick = None
     updates = SimpleQueue()
@@ -204,6 +205,10 @@ def main(*, data_directory=None, gui_smoke=False):
             stop.set()
         except Exception:
             pass  # In-memory halt is asserted even when persistence fails.
+        try:
+            cycle_timer.cancel()
+        except tk.TclError:
+            pass  # Ticket already invalidated; no stale Scout callback can run.
         sec_dispatch.close()
         executor.shutdown(wait=True, cancel_futures=True)
         stop.drain_browser_process()
@@ -367,13 +372,14 @@ def main(*, data_directory=None, gui_smoke=False):
                 for button in diagnostic_buttons:
                     button.configure(state="normal")
     def show_halted(message):
-        nonlocal scenario_report, engaged, timer, next_due
+        nonlocal scenario_report, engaged, next_due
         sec_dispatch.cancel()
         engaged = False
         next_due = None
-        if timer is not None:
-            root.after_cancel(timer)
-            timer = None
+        try:
+            cycle_timer.cancel()
+        except tk.TclError:
+            message += " · Timer cancellation failed; callback invalidated."
         engage_button.configure(text="Engage", state="disabled" if cycle_maintenance else "normal")
         cycle_status.configure(text=("Maintenance required. Close and review local storage before restarting."
                                      if cycle_maintenance else "Paused. Select Engage to start a new cycle."))
@@ -1699,12 +1705,11 @@ def main(*, data_directory=None, gui_smoke=False):
         review.tabs.select(review.summary)
 
     def start_cycle():
-        nonlocal future, timer, next_due
-        timer = None
-        if not engaged or stop.is_set():
+        nonlocal future, next_due
+        if cycle_timer.pending or not engaged or stop.is_set():
             return
         if busy():
-            timer = root.after(1000, start_cycle)
+            cycle_timer.schedule(1000, start_cycle)
             return
         next_due = None
         kwargs = {}
@@ -1719,7 +1724,7 @@ def main(*, data_directory=None, gui_smoke=False):
         root.after(100, poll_cycle)
 
     def poll_cycle():
-        nonlocal future, timer, next_due, latest_brief, cycle_maintenance
+        nonlocal future, next_due, latest_brief, cycle_maintenance
         while True:
             try:
                 stage = updates.get_nowait()
@@ -1760,7 +1765,7 @@ def main(*, data_directory=None, gui_smoke=False):
             next_time = next_due.astimezone().strftime("%H:%M")
             cycle_status.configure(text=next_status + f"\nNext search at {next_time} local time.")
             refresh_accounts()
-            timer = root.after(3600000, start_cycle)
+            cycle_timer.schedule(3600000, start_cycle)
             refresh()
 
     def engage():
@@ -1972,7 +1977,7 @@ def main(*, data_directory=None, gui_smoke=False):
             root.update()
             sleep(0.01)
         brief = cycle_history.latest(directory)
-        if future is not None or not engaged or not brief or len(brief["sources"]) != 2 or timer is None:
+        if future is not None or not engaged or not brief or len(brief["sources"]) != 2 or not cycle_timer.pending:
             raise RuntimeError("One-click first-run engagement did not compile and schedule the next search")
         open_brief()
         if tabs.select() != str(reports) or review.tabs.select() != str(review.summary):
@@ -1998,9 +2003,31 @@ def main(*, data_directory=None, gui_smoke=False):
         open_brief()
         if review.pinned is not None or len(review.items) != 2:
             raise RuntimeError("Home did not restore the latest report")
+        # Accelerate exactly one real scheduled repeat in this owned GUI smoke.
+        # The production cadence above remains one hour; use the same timer path.
+        first_id = brief["cycle_id"]
+        completed_files = work_folder(directory, OUTPUTS)
+        before_files = {path.name: path.read_bytes() for path in completed_files.glob("*.csv")}
+        cycle_timer.cancel()
+        cycle_timer.schedule(1, start_cycle)
+        deadline = monotonic() + 20
+        while monotonic() < deadline:
+            root.update()
+            if (future is None and latest_brief is not None
+                    and latest_brief["cycle_id"] != first_id and cycle_timer.pending):
+                break
+            sleep(0.01)
+        repeated = cycle_history.latest(directory)
+        if (future is not None or not cycle_timer.pending or not repeated
+                or repeated["cycle_id"] == first_id or repeated["external_actions"] != 0
+                or repeated["jobs"]["produced"] != 0 or repeated["jobs"]["existing"] != 1
+                or repeated["jobs"]["held"] != 1 or not before_files
+                or {path.name: path.read_bytes() for path in completed_files.glob("*.csv")} != before_files
+                or "Journal: succeeded (report digest matches; local evidence only)" != review.journal_status(repeated)):
+            raise RuntimeError("Scheduled Scout repeat failed or altered completed work")
         tabs.select(home)
         halt_button.invoke()
-        if timer is not None or engaged or not stop.is_set():
+        if cycle_timer.pending or engaged or not stop.is_set():
             raise RuntimeError("Emergency halt did not cancel recurring engagement")
         resume_button.invoke()
         if stop.is_set() or str(launch.cget("state"))!="normal":
@@ -2021,7 +2048,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if len(review.activity.visible) != 1 or next(iter(review.activity.visible.values()))[1] != "Completed":
             raise RuntimeError("Live report did not show the completed manual task")
         home_live.query.set("fix.csv")
-        if len(home_live.visible) != 1 or next(iter(home_live.visible.values()))[1] != "Needs attention":
+        if len(home_live.visible) != 2 or any(row[1] != "Needs attention" for row in home_live.visible.values()):
             raise RuntimeError("Home live search did not retain a held file")
         review.activity.query.set("no such event")
         if review.activity.visible or not home_live.visible:
