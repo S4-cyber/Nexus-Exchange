@@ -14,3 +14,8 @@ Nexus Operative read-only nexus/council.py at 6a1df5c2003ae6fa3f3536f5cdd72ab7dd
 
 ## Limits
 Local cooperative single-user runtime; synchronous review and recovery can block GUI until bounded work returns. Historical snapshot hashes are not authentication or proof of commercial facts. No independent reviewer, automated Operator, external actions, main merge, paid infrastructure or formal gate acceptance (0/42). Independent code review and performance/security checks remain outstanding.
+
+
+## Compact oversight
+- Add compact current Council model-check totals, assumption reference coverage, explicitly zero independent verification, and source hold cards using the shared purple frame theme and neon heading. Clear the cards on context/budget/history, halt, failure and refresh. History selection also clears prior current text. Preserve original detailed snapshot, saved-plan scope, bounded explicit attempts, and all action authority. No new runtime calls or dependencies.
+- Private missing-module red followed by three passing focused tests under Python 3.13.5/Xvfb (including real Tk clear/invalid refresh); Python 3.10 grammar parse of helper/test passed. Full checkout still fails GitHub DNS, so integrated workspace and updated GUI smoke require hosted CI. No independent QA or owner visual approval claimed.
