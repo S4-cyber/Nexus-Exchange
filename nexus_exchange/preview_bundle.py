@@ -14,6 +14,7 @@ import stat
 
 from .preview_security import BUILD_REPORT, SOURCE_REPORT, MAX_SECURITY_REPORT_BYTES, security_report_refs
 from .release_security import PACKAGER
+from .preview_layout import check_exact_layout
 
 FORMAT="nexus-windows-preview-bundle-v1"
 SECURITY_FORMAT="nexus-windows-preview-bundle-v2"
@@ -274,7 +275,7 @@ def write_bundle(directory,*,commit,tree,run_id,attempt,event,diagnostic,require
 
 def verify_bundle(directory,*,expected_commit=None,expected_tree=None,expected_run=None,
                   expected_attempt=None,expected_event=None,expected_manifest_sha256=None,
-                  require_security_reports=False):
+                  require_security_reports=False,strict_directory=False):
     """Validate exact bundle content and optional independently supplied CI pins.
 
     The manifest pin is the payload digest printed in trusted CI logs, not
@@ -285,12 +286,16 @@ def verify_bundle(directory,*,expected_commit=None,expected_tree=None,expected_r
     actual=_decode(raw_manifest)
     if type(require_security_reports) is not bool:
         raise ValueError("explicit security report policy required")
+    if type(strict_directory) is not bool:
+        raise ValueError("explicit preview directory policy required")
+    names={EXE,CHECKSUM,GENESIS,MANIFEST}
     if actual.get("format")==SECURITY_FORMAT:
-        security=_security(path)
-    elif actual.get("format")==FORMAT and not require_security_reports:
-        security=None
-    else:
+        names.update((BUILD_REPORT,SOURCE_REPORT))
+    elif actual.get("format")!=FORMAT or require_security_reports:
         raise ValueError("security-bound preview required or unknown preview format")
+    if strict_directory:
+        check_exact_layout(path,names)
+    security=_security(path) if actual.get("format")==SECURITY_FORMAT else None
     identity=actual.get("build")
     if type(identity) is not dict or set(identity)!={"checkout_commit","checkout_tree","run_id","run_attempt","event"}:
         raise ValueError("invalid preview build identity")
@@ -318,6 +323,8 @@ def verify_bundle(directory,*,expected_commit=None,expected_tree=None,expected_r
         raise ValueError("preview manifest mismatch")
     if expected_manifest_sha256 is not None and expected["manifest_sha256"]!=_hex(expected_manifest_sha256,64):
         raise ValueError("preview manifest pin mismatch")
+    if strict_directory:
+        check_exact_layout(path,names)
     return expected
 
 
@@ -335,6 +342,7 @@ def main():
         command.add_argument("--event",choices=_EVENTS,required=command is create)
         command.add_argument("--require-security-reports",action="store_true")
     verify.add_argument("--manifest-sha256",help="Independently obtained trusted CI manifest payload digest")
+    verify.add_argument("--strict-directory",action="store_true",help="Require exactly the recognized extracted files")
     args=parser.parse_args()
     if args.operation=="write":
         from .genesis_diagnostic import run_diagnostic
@@ -346,7 +354,8 @@ def main():
                              expected_tree=args.tree,expected_run=args.run_id,
                              expected_attempt=args.attempt,expected_event=args.event,
                              expected_manifest_sha256=args.manifest_sha256,
-                             require_security_reports=args.require_security_reports)
+                             require_security_reports=args.require_security_reports,
+                             strict_directory=args.strict_directory)
     print(_json(result))
 
 

@@ -119,3 +119,35 @@ doubles, failed before the new argument existed and passed after adding it.
 Python 3.10 grammar parsing passed for that isolated harness. Full exact module,
 real file validation, CLI and security-report regressions are new hosted
 verification requirements; no claim of local full-suite or independent QA.
+
+
+## Exact extracted preview directory (optional strict mode)
+For a newly extracted artifact in a dedicated directory with no other files,
+use `--strict-directory` in addition to the independent manifest and CI pins.
+This rejects unmanifested adjacent files/directories (including a potential
+sidecar), missing files, mismatched filename case, nonregular files and Windows
+reparse points. It checks the directory before validating the referenced files
+and again before returning success. The recognized v1 format has four files;
+the v2 format also requires the two security reports. Historical non-strict
+verification behavior is unchanged. CI final verification opts into strict mode.
+This is a snapshot, not an atomic filesystem lock, signed publisher identity,
+or a guarantee against changes after verification. Use a trusted extracted
+folder and do not execute unverified contents.
+
+For the successful preceding Windows run
+[47122091238](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47122091238)
+(1,765 tests run), independently observed manifest pins are:
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --strict-directory --commit c830a1fa664ce07cc742924e4abd4ca99b94962a --tree b17b303cdcc0ca8bf4952eab260dc4be593baebf --run-id 47122091238 --attempt 1 --event pull_request --manifest-sha256 9563b679953988934ca6cf13352ca2e9d31974556b02bd47736dfae25c2cb46d
+```
+
+Use the new verifier from trusted source, not the unsigned artifact itself.
+Artifact [15730428316](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47122091238/artifacts/15730428316)
+has logged executable SHA-256
+`4452b26574c31aefe9bad21cbfa540fa339924cb9db4ded914b575599203cf5d`.
+GitHub reports archive digest
+`0366d84935aa6af7e43e14ecc0cb3216634096ff5cd1bab0a8b7d8b3bb0bf9de`.
+Neither archive nor executable has been downloaded into this environment.
+Five isolated helper tests passed locally after a private missing-module red;
+full checkout failed DNS, so integrated CLI, v1/v2 and Windows checks await CI.

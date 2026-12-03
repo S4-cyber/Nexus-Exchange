@@ -100,6 +100,21 @@ class PreviewBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
             verify_bundle(self.path,expected_manifest_sha256=pin)
 
+    def test_strict_directory_rejects_unmanifested_sidecars(self):
+        original=self.write()
+        pin=original["manifest_sha256"]
+        self.assertEqual(original,verify_bundle(self.path,strict_directory=True,
+                                               expected_manifest_sha256=pin))
+        extra=self.path/"unmanifested.bin"
+        extra.write_bytes(b"owned synthetic sidecar")
+        self.assertEqual(original,verify_bundle(self.path,expected_manifest_sha256=pin))
+        with self.assertRaisesRegex(ValueError,"layout"):
+            verify_bundle(self.path,strict_directory=True,expected_manifest_sha256=pin)
+        extra.unlink()
+        for invalid in (1,None,"true"):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                verify_bundle(self.path,strict_directory=invalid)
+
     def test_executable_tamper_even_with_rewritten_checksum(self):
         self.write()
         altered=self.exe+b"changed"
@@ -226,6 +241,13 @@ class PreviewBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
             verify_bundle(self.path,require_security_reports=True,expected_manifest_sha256="0"*64)
         self.assertFalse(value["publisher_authenticated"])
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+                         strict_directory=True,expected_manifest_sha256=value["manifest_sha256"]))
+        extra=self.path/"unexpected-folder"
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError,"layout"):
+            verify_bundle(self.path,require_security_reports=True,strict_directory=True)
+        extra.rmdir()
 
     def test_verify_cli_accepts_independent_manifest_pin(self):
         from contextlib import redirect_stdout
@@ -233,7 +255,8 @@ class PreviewBundleTests(unittest.TestCase):
         from unittest.mock import patch
         from nexus_exchange.preview_bundle import main
         value=self.write()
-        args=["preview_bundle","verify",str(self.path),"--manifest-sha256",value["manifest_sha256"]]
+        args=["preview_bundle","verify",str(self.path),"--strict-directory",
+              "--manifest-sha256",value["manifest_sha256"]]
         with patch("sys.argv",args),redirect_stdout(StringIO()) as output:
             main()
         self.assertEqual(json.loads(output.getvalue()),value)
