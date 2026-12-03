@@ -10,6 +10,7 @@ from nexus_exchange.engagement_reports import EngagementReports
 from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
+from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
 from concurrent.futures import ThreadPoolExecutor
@@ -237,7 +238,9 @@ def main(*, data_directory=None, gui_smoke=False):
     home_actions = action_row(home)
     cycle_status = ttk.Label(home, wraplength=490, justify="left")
     cycle_status.pack(anchor="w", pady=(0, 6))
-    home_live = ActivityPanel(home)
+    home_sources = SourceDashboard(home, SOURCE_LABELS, activity_factory=ActivityPanel,
+                                   on_browse=lambda source: browse_leads(initial_source=source))
+    home_live = home_sources.activity
     def open_work_folder(name):
         try:
             if not webbrowser.open(work_folder(directory, name).as_uri()):
@@ -259,12 +262,13 @@ def main(*, data_directory=None, gui_smoke=False):
         revision = (store.db.execute("PRAGMA data_version").fetchone()[0], store.db.total_changes, next_due, latest_brief and latest_brief["finished"])
         if revision == version:
             return
-        rows = with_shortlist(feed.snapshot(), latest_brief)
+        source_rows = feed.snapshot()
+        rows = with_shortlist(source_rows, latest_brief)
         if next_due is not None:
             rows.insert(0, ("next-cycle", "Pending", "Next Scout cycle",
                             "Scheduled for " + next_due.astimezone().strftime("%H:%M %Z") + " while the application is open.",
                             (next_due - timedelta(hours=1)).isoformat()))
-        home_live.display(rows)
+        home_sources.display(source_rows, rows)
         review.activity.display(rows)
         version = revision
 
@@ -1493,15 +1497,17 @@ def main(*, data_directory=None, gui_smoke=False):
         return open_ranking_window(root,directory=directory,halt_check=stop.is_set,review_tasks=checklist_window,
             council_action=council_action,council_blocked=council_blocked,
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action)
-    def browse_leads():
+    def browse_leads(initial_source=None):
+        if initial_source is not None and initial_source not in PROFILE_SOURCES:
+            raise ValueError("Unsupported Scout source")
         window, content = open_workspace(root, "Nexus Exchange | Unified Scout history", 1050, 720)
         ttk.Label(content,text="SCOUT — Historical lead memory",font=("Segoe UI",18)).pack(pady=8)
         ttk.Label(content,text="Saved observations only. Owner profile changes review order, never eligibility.").pack()
         filters=ttk.Frame(content)
         filters.pack(fill="x",padx=12,pady=8)
-        source=tk.StringVar(value="All")
+        source=tk.StringVar(value=initial_source or "All")
         search=tk.StringVar(value="")
-        ttk.Combobox(filters,textvariable=source,values=["All",*PROFILE_SOURCES],
+        ttk.Combobox(filters,textvariable=source,values=[initial_source] if initial_source else ["All",*PROFILE_SOURCES],
             state="readonly",width=18).pack(side="left",padx=5)
         ttk.Entry(filters,textvariable=search,width=40).pack(side="left",padx=5)
         summary=ttk.Label(content)
@@ -1593,7 +1599,6 @@ def main(*, data_directory=None, gui_smoke=False):
                     write("Checklist context changed or halted. Refresh history.")
                 except Exception:
                     write("Checklist unavailable.")
-        ttk.Button(buttons,text="Review To Do",command=review_tasks).pack(side="left",padx=5)
         def review_scenarios():
             row=selected()
             if row is not None:
@@ -1605,17 +1610,18 @@ def main(*, data_directory=None, gui_smoke=False):
                     write("Save an owner profile and refresh Scout history; scenario context changed or research halted.")
                 except Exception:
                     write("Scenario workspace unavailable.")
-        ttk.Button(buttons,text="Plan scenario",command=review_scenarios).pack(side="left",padx=5)
         def review_atlas():
             row=selected()
             if row is not None and not stop.is_set() and not busy():
                 scope=(row["source"],row["key"],row["observation_sha256"])
                 open_atlas_window(window,halt_check=stop.is_set,busy_check=busy,
                     scout_scope=scope,archive_path=directory/"scout-leads.sqlite3")
-        ttk.Button(buttons,text="Review Atlas",command=review_atlas).pack(side="left",padx=5)
-        ttk.Button(buttons,text="Ranked Matrix",command=ranked_matrix).pack(side="left",padx=5)
-        ttk.Button(buttons,text="Export history JSON",command=export).pack(side="left",padx=5)
-        ttk.Button(buttons,text="Owner profile",command=owner_profile_window).pack(side="left",padx=5)
+        action_menu(buttons, "Review selected notice", (
+            ("Review To Do", review_tasks), ("Plan scenario", review_scenarios),
+            ("Review Atlas", review_atlas))).pack(side="left",padx=5)
+        action_menu(buttons, "Advanced", (
+            ("Ranked Matrix", ranked_matrix), ("Export history JSON", export),
+            ("Owner profile", owner_profile_window))).pack(side="left",padx=5)
         tree.bind("<<TreeviewSelect>>",display)
         reload()
         return window
@@ -1876,8 +1882,8 @@ def main(*, data_directory=None, gui_smoke=False):
     ttk.Button(settings, text="Recover interrupted advisory attempts", command=recover_advisory).pack(anchor="w")
 
     heading(help_page, "Getting started")
-    for line in ("1. Choose Engage on Home. Search or filter the live list and select any task or finding for details.",
-                 "2. Reports shows the same live activity, up to 30 recent cycle briefs and their file results. Choose a cycle to review it.",
+    for line in ("1. Choose Engage on Home. Select a source tile for retained findings, or use the task list for work status.",
+                  "2. Reports retains full live activity, up to 30 recent cycle briefs and their file results. Choose a cycle to review it.",
                  "3. Emergency halt stops scheduling. After closing and reopening the application, choose Engage to start again."):
         ttk.Label(help_page, text=line, wraplength=440, justify="left").pack(anchor="w", pady=2)
     ttk.Label(help_page, text="In Reports → Work files, open the inbox to add CSVs or flat JSON records with text values. Scout checks CSV columns and converts JSON to CSV. Select a file to see its result or what needs attention.", wraplength=490, justify="left").pack(anchor="w", pady=4)
@@ -2102,6 +2108,25 @@ def main(*, data_directory=None, gui_smoke=False):
         with LeadStore(directory / "scout-leads.sqlite3") as fixture_store:
             fixture_store.record(saved_report, now=stamp, halted=False)
             todo_row=fixture_store.browse(now=stamp,source="sam",halted=False)["leads"][0]
+        # Live source tiles use the same retained finding rows as their drill-down.
+        feed.put("source-dashboard-fixture", [
+            finding_row("sam", SOURCE_LABELS["sam"], todo_fixture),
+            finding_row("ted", SOURCE_LABELS["ted"], ted_sample)], stamp)
+        refresh()
+        tabs.select(home)
+        home_sources.tiles["sam"].invoke()
+        if (home_sources.selected_source != "sam" or len(home_live.visible) != 1
+                or next(iter(home_live.visible.values()))[2] != todo_fixture["title"]
+                or not home_sources.tiles["sam"].cget("text").splitlines()[-1].startswith("1 ·")):
+            raise RuntimeError("Home source dashboard did not scope its retained findings")
+        home_sources.browse.invoke()
+        if tabs.select() != str(tools_host.page) or tools_host.stack[-1].winfo_toplevel() != root:
+            raise RuntimeError("Source dashboard did not open the inline history workspace")
+        tools_host.go_back()
+        tabs.select(home)
+        home_sources.back.invoke()
+        if home_sources.selected_source is not None or any(row[1] == "Finding" for row in home_live.visible.values()):
+            raise RuntimeError("Home task list mixed source findings after Back")
         todo_window=checklist_window(todo_row,root,smoke=True)
         # Use the first-run workflow to set up the profile needed by the receipt smoke.
         def descendants(parent):
