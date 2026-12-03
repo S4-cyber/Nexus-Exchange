@@ -89,3 +89,8 @@ No release gate accepted. Verify exact-head Windows smoke before further UI chan
 
 ## Operator history overview (L3/L4)
 Prior exact #115 head 8ade652ad27eaeda3ad6c8cb31ec7093e56750b6 passed Python and Windows CI, 1,755 tests run and packaged preview available. New [Operator history cards](OPERATOR_NATIVE_OVERVIEW.md) summarize only displayed records, reject duplicates/inconsistent state and clear on unavailable history. Three isolated tests passed; integrated CI and independent review pending. No formal acceptance or live authorization. Continue L0 consolidation and L3 end-to-end acceptance before release promotion.
+
+
+## 2026-12-03 — compact local thread oversight (E25/E34/H08)
+- Prior exact head e8f7acac06de072ccd0d952092ebfa6a6ab135eb: [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47092878905), [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47092879169) successful; Windows job reports 1,758 tests and OK, native GUI, fixture, Genesis, source security, executable self-test and artifact upload successful. [Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47092879169/artifacts/15711147657).
+- Add [local correspondence overview](CORRESPONDENCE_NATIVE_OVERVIEW.md), distinct absent/empty thread and bounded event/follow-up counts, clear on any selection change or invalidation. Four isolated tests pass after private red; Python 3.10 grammar checked for helper/test. Full checkout DNS blocked; integrated GUI smoke pending. No change to authority, evidence model, scheduling or data paths. E01–E42 remain 0/42 accepted. Next L0 independent consolidation review and L3 exact-scope local commercial lifecycle acceptance.
