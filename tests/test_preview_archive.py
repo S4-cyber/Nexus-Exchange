@@ -4,6 +4,8 @@ import unittest
 import warnings
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 from nexus_exchange.preview_archive import verify_archive
@@ -37,6 +39,46 @@ class PreviewArchiveTests(unittest.TestCase):
         self.assertIs(result['release_eligible'], False)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def mock_handle_stat(self, **changes):
+        info = self.path.stat()
+        fields = ('st_mode', 'st_dev', 'st_ino', 'st_size', 'st_mtime_ns',
+                  'st_ctime_ns', 'st_file_attributes')
+        values = {name: getattr(info, name, 0) for name in fields}
+        values.update(changes)
+        return SimpleNamespace(**values)
+
+    def test_missing_handle_inode_and_cross_api_timestamp_difference(self):
+        pin = self.make_zip()
+        info = self.mock_handle_stat(st_ino=0, st_dev=0, st_ctime_ns=0)
+        with patch('nexus_exchange.preview_archive.os.fstat', return_value=info):
+            self.assertEqual(verify_archive(self.path, expected_sha256=pin)
+                             ['archive_sha256'], pin)
+
+    def test_known_cross_api_file_identity_mismatch_rejected(self):
+        pin = self.make_zip()
+        inode = self.path.lstat().st_ino
+        if not inode:
+            self.skipTest('path inode unavailable')
+        info = self.mock_handle_stat(st_ino=inode + 1)
+        with patch('nexus_exchange.preview_archive.os.fstat', return_value=info):
+            with self.assertRaisesRegex(ValueError, 'archive changed'):
+                verify_archive(self.path, expected_sha256=pin)
+
+    def test_cross_api_size_mismatch_rejected(self):
+        pin = self.make_zip()
+        info = self.mock_handle_stat(st_ino=0, st_size=self.path.stat().st_size + 1)
+        with patch('nexus_exchange.preview_archive.os.fstat', return_value=info):
+            with self.assertRaisesRegex(ValueError, 'archive changed'):
+                verify_archive(self.path, expected_sha256=pin)
+
+    def test_same_api_handle_timestamp_drift_rejected(self):
+        pin = self.make_zip()
+        before = self.mock_handle_stat(st_ino=0, st_ctime_ns=0)
+        after = self.mock_handle_stat(st_ino=0, st_ctime_ns=1)
+        with patch('nexus_exchange.preview_archive.os.fstat', side_effect=[before, after]):
+            with self.assertRaisesRegex(ValueError, 'archive changed'):
+                verify_archive(self.path, expected_sha256=pin)
 
     def test_wrong_or_malformed_pin_rejected(self):
         self.make_zip()

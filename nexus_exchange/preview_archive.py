@@ -41,7 +41,12 @@ def verify_archive(path, *, expected_sha256):
                  getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
         with os.fdopen(os.open(path, flags), 'rb') as handle:
             before = os.fstat(handle.fileno())
-            if not _regular(before) or _identity(before) != _identity(initial):
+            # Path and handle stat fields can differ on Windows. Compare
+            # size and available file IDs across APIs, then full stability
+            # within each API below (as in preview_bundle._read).
+            if (not _regular(before) or before.st_size != initial.st_size or
+                    (initial.st_ino and before.st_ino and
+                     (initial.st_dev, initial.st_ino) != (before.st_dev, before.st_ino))):
                 raise ValueError('preview archive changed')
             digest = hashlib.sha256()
             size = 0
@@ -69,8 +74,11 @@ def verify_archive(path, *, expected_sha256):
                             entry.flag_bits & 1 or entry.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or
                             not 1 <= entry.file_size <= limit):
                         raise ValueError('invalid preview archive member metadata')
-            if (_identity(before) != _identity(os.fstat(handle.fileno())) or
-                    _identity(initial) != _identity(path.lstat())):
+            after = os.fstat(handle.fileno())
+            final = path.lstat()
+            if (not _regular(after) or not _regular(final) or
+                    _identity(before) != _identity(after) or
+                    _identity(initial) != _identity(final)):
                 raise ValueError('preview archive changed')
     except (OSError, BadZipFile, UnicodeError, NotImplementedError):
         raise ValueError('preview archive unavailable or invalid') from None
