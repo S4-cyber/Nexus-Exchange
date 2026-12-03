@@ -1499,10 +1499,12 @@ def main(*, data_directory=None, gui_smoke=False):
                 raise RuntimeError("evidence GUI failed to compare saved fingerprint")
             synthetic.unlink()
         return window
-    def ranked_matrix():
-        return open_ranking_window(root,directory=directory,halt_check=stop.is_set,review_tasks=checklist_window,
+    def ranked_matrix(initial_source=None,parent=None):
+        return open_ranking_window(root if parent is None else parent,directory=directory,
+            halt_check=stop.is_set,review_tasks=checklist_window,
             council_action=council_action,council_blocked=council_blocked,
-            operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action)
+            operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,
+            initial_source=initial_source)
     def browse_leads(initial_source=None):
         if initial_source is not None and initial_source not in PROFILE_SOURCES:
             raise ValueError("Unsupported Scout source")
@@ -1626,7 +1628,9 @@ def main(*, data_directory=None, gui_smoke=False):
             ("Review To Do", review_tasks), ("Plan scenario", review_scenarios),
             ("Review Atlas", review_atlas))).pack(side="left",padx=5)
         action_menu(buttons, "Advanced", (
-            ("Ranked Matrix", ranked_matrix), ("Export history JSON", export),
+            ("Ranked Matrix", lambda: ranked_matrix(
+                initial_source=initial_source or (None if source.get()=="All" else source.get()),
+                parent=window)), ("Export history JSON", export),
             ("Owner profile", owner_profile_window))).pack(side="left",padx=5)
         tree.bind("<<TreeviewSelect>>",display)
         reload()
@@ -2550,7 +2554,8 @@ def main(*, data_directory=None, gui_smoke=False):
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,smoke=True)
         ranking_window=open_ranking_window(root,directory=directory,halt_check=stop.is_set,
             review_tasks=checklist_window,council_action=council_action,council_blocked=council_blocked,
-            operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,smoke=True)
+            operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,
+            smoke=True,initial_source="sam")
         # Synthetic saved-plan Council review and owner-drained recovery.
         from nexus_exchange.scenario_store import ScenarioStore
         from nexus_exchange.council_attempts import CouncilAttemptStore
