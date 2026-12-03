@@ -6,6 +6,7 @@ from .correspondence_thread import validate_thread, MAX_EVENTS, _KINDS
 from .evidence import fingerprint, parse_reference
 from .operator_workspace import parse_supplier
 from .followup_export import write_reviewed_text
+from .thread_overview import ThreadOverview, thread_values
 
 
 def _recipient_history_review(candidate, history):
@@ -227,12 +228,14 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     selected=tk.StringVar(master=window)
     picker=ttk.Combobox(content,textvariable=selected,state='readonly',values=())
     output=ScrolledText(content,height=14,wrap='word',state='disabled')
+    overview=ThreadOverview(content,before=output)
     def write(value):
         output.configure(state='normal'); output.delete('1.0','end')
         output.insert('end',value); output.configure(state='disabled')
     def invalidate(*_):
         nonlocal prepared,prepared_review,pending_event,pending_followup
         prepared=None; prepared_review=None; pending_event=None; pending_followup=None; write('')
+        overview.clear()
     def clear():
         nonlocal path
         path=None; invalidate(); records.clear(); selected.set(''); picker.configure(values=())
@@ -301,6 +304,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             for event in thread['events']:
                 lines.append(f"{event['sequence']} | {event['kind']} | {event['recorded_at']} | {event['evidence_reference']}")
         write('\n'.join(lines))
+        overview.display(thread)
         return thread
     def followup():
         nonlocal pending_followup
@@ -400,7 +404,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     event_kind.trace_add('write',invalidate)
     output.pack(fill='both',expand=True,padx=10,pady=4)
     for var in fields.values(): var.trace_add('write',invalidate)
-    picker.bind('<<ComboboxSelected>>',lambda event:invalidate())
+    selected.trace_add('write',invalidate)
     def monitor():
         nonlocal timer
         if closed: return
@@ -461,4 +465,9 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                     registered['events'][-1]['kind']!='LOCAL_FOLLOWUP_DRAFT' or
                     registered['events'][-1]['evidence_reference']!=export_event['evidence']):
                 raise RuntimeError('correspondence GUI follow-up registration failed')
+            if tuple(label.cget('text') for label in overview.values)!=thread_values(registered):
+                raise RuntimeError('correspondence GUI thread overview mismatch')
+            selected.set('')
+            if any(label.cget('text') for label in overview.values):
+                raise RuntimeError('correspondence GUI selection did not clear overview')
     return window

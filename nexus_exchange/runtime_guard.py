@@ -734,6 +734,120 @@ class RuntimeGuard:
         permit()
         return result
 
+    def council_corporate_correspondence(self, plan_id, *, preview, supplier_key,
+                                         compiled_path, declaration_path, draft_id,
+                                         recipient_id, confirmed=None):
+        """Read-only exact local linkage, never a sent or authenticated message."""
+        return self._council_corporate_history(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, draft_id=draft_id,
+            recipient_id=recipient_id, confirmed=confirmed, discover=False)
+
+    def council_corporate_correspondence_candidates(self, plan_id, *, preview,
+            supplier_key, compiled_path, declaration_path, confirmed=None):
+        """Discover bounded held local links; never select or authorize a recipient."""
+        return self._council_corporate_history(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, draft_id=None,
+            recipient_id=None, confirmed=confirmed, discover=True)
+
+    def _council_corporate_history(self, plan_id, *, preview, supplier_key,
+            compiled_path, declaration_path, draft_id, recipient_id, confirmed, discover):
+        from hashlib import sha256
+        import json
+        from .atlas import normalize_party
+        from .atlas_workspace import parse_correlation_declarations
+        from .corporate_correspondence_link import link_history
+        from .corporate_history_discovery import discover_history
+        from .corporate_inquiry import prepare_corporate_inquiry
+        from .deliverable_files import read_selected_csv
+        from .digital_deliverable import JSON_SOURCE
+        from .governor import Action, decide
+        from .operator_drafts import _hash
+        from .operator_scenarios import OperatorScenario, supplier_digest
+
+        def active():
+            self._require_owner()
+            if (confirmed is not True or self._faulted
+                    or not decide(Action.DRAFT, halted=self.is_set()).allowed):
+                raise PermissionError("explicit offline correspondence review required")
+
+        def permit():
+            self._require_idle()
+            active()
+
+        def halted():
+            active()
+            return False
+
+        def recall():
+            permit()
+            self._operator_active = True
+            try:
+                adapter = OperatorScenario(self._directory, halt_check=halted,
+                                           clock=self._clock)
+                if discover:
+                    return discover_history(adapter, inquiry=inquiry,
+                        observation_sha256=context["corporate"]["scout_sha256"],
+                        supplier_profile_sha256=supplier_digest(party),
+                        supplier_name=party.name, review_scope_sha256=review_scope_sha256)
+                return adapter.correspondence_snapshot(plan_id, draft_id, recipient_id)
+            finally:
+                self._operator_active = False
+
+        permit()
+        for identity in (plan_id, supplier_key):
+            _hash(identity)
+        if not discover:
+            _hash(draft_id)
+            _hash(recipient_id)
+        before = None if discover else recall()
+        context = self.council_corporate_context(plan_id, preview=preview,
+            supplier_key=supplier_key, compiled_path=compiled_path,
+            declaration_path=declaration_path, confirmed=True)
+        permit()
+        inquiry = prepare_corporate_inquiry(context, plan_id=plan_id,
+                                            supplier_key=supplier_key)
+
+        # Fresh Council snapshots include evaluation time in their digests. Bind
+        # the selection to stable economic/evidence scope and corporate facts.
+        review_scope_sha256 = sha256(json.dumps(
+            [context['current_scope_sha256'], context['corporate']], sort_keys=True,
+            ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
+
+        def declaration():
+            permit()
+            raw = read_selected_csv(declaration_path, halted=False,
+                                    halt_check=halted, source_format=JSON_SOURCE)
+            if sha256(raw).hexdigest() != context["corporate"]["declaration_sha256"]:
+                raise ValueError("corporate supplier declaration changed")
+            data = parse_correlation_declarations(raw)
+            if type(data["suppliers"]) is not list or not 1 <= len(data["suppliers"]) <= 100:
+                raise ValueError("invalid corporate supplier declarations")
+            parties = [normalize_party(row) for row in data["suppliers"]]
+            selected = [party for party in parties if party.key == supplier_key]
+            if len(selected) != 1 or "supplier" not in selected[0].roles:
+                raise ValueError("exact declared supplier required")
+            permit()
+            return selected[0]
+
+        party = declaration()
+        if discover:
+            before = recall()
+        current = recall()
+        if before != current or declaration() != party:
+            raise ValueError("correspondence scope changed; review again")
+        if discover:
+            permit()
+            return current
+        result = link_history(inquiry=inquiry,
+            observation_sha256=context["corporate"]["scout_sha256"],
+            supplier_profile_sha256=supplier_digest(party), supplier_name=party.name,
+            draft_id=draft_id, recipient_id=recipient_id, snapshot=current,
+            review_scope_sha256=review_scope_sha256)
+        permit()
+        return result
+
     def operator_action(self,action,plan_id,**inputs):
         """Fixed local draft operations, owner thread only; no recipient dispatch."""
         self._require_idle()
@@ -1107,7 +1221,7 @@ class RuntimeGuard:
                 return ObligationStore.empty_list(plan_id,inputs["limit"])
             if not os.path.lexists(path):
                 raise ValueError("obligation history unavailable")
-            with ObligationStore(path,existing_only=True) as store:
+            with ObligationStore(path,existing_only=True,read_only=action!="note") as store:
                 kwargs=dict(now=self._clock(),halted=self.is_set(),halt_check=self.is_set)
                 if action=="list":
                     return store.list_plan(plan_id,limit=inputs["limit"],**kwargs)
@@ -1137,6 +1251,7 @@ class RuntimeGuard:
                 "create":{"obligation_id","expected_obligation_head","issue_date","expected_invoice_id"},
                 "history":{"invoice_id"},
                 "find":set(),
+                "lifecycle":{"obligation_id","expected_obligation_head","as_of"},
                 "cashflow":{"invoice_id","expected_head","expected_obligation_head","as_of","reserve_bps"},
                 "payment":{"invoice_id","expected_head","sim_reference","amount","paid_on"}}
         if type(action) is not str or action not in fields or set(inputs)!=fields[action]:
@@ -1155,7 +1270,7 @@ class RuntimeGuard:
             def opts():
                 return dict(now=self._clock(),halted=self.is_set(),halt_check=self.is_set)
             def obligation(key):
-                with ObligationStore(obligations,existing_only=True) as store:
+                with ObligationStore(obligations,existing_only=True,read_only=True) as store:
                     return store.history(plan_id,key,**opts())
             if action in ("preview","create"):
                 record=obligation(inputs["obligation_id"])
@@ -1172,9 +1287,26 @@ class RuntimeGuard:
                     raise ValueError("obligation changed before invoice creation")
                 with InvoiceStore(path,existing_only=os.path.lexists(path)) as store:
                     return store.create(invoice,confirmed=True,**opts())
+            if action=="lifecycle":
+                from .operator_lifecycle import project_lifecycle
+                def read_invoice():
+                    if not os.path.lexists(path):
+                        return None
+                    with InvoiceStore(path,existing_only=True,read_only=True) as store:
+                        return store.find(plan_id,**opts())
+                current=obligation(inputs["obligation_id"])
+                if current["head_sha256"]!=_hash(inputs["expected_obligation_head"]):
+                    raise ValueError("obligation evidence changed; refresh")
+                record=read_invoice()
+                result=project_lifecycle(current,record,plan_id,
+                    as_of=inputs["as_of"],halted=self.is_set())
+                if (read_invoice()!=record or obligation(inputs["obligation_id"])!=current
+                        or self.is_set()):
+                    raise ValueError("lifecycle history changed; refresh")
+                return result
             if action=="find" and not os.path.lexists(path):
                 return None
-            with InvoiceStore(path,existing_only=True) as store:
+            with InvoiceStore(path,existing_only=True,read_only=action!="payment") as store:
                 if action=="find":
                     return store.find(plan_id,**opts())
                 record=store.history(plan_id,inputs["invoice_id"],**opts())

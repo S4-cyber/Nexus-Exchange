@@ -15,6 +15,7 @@ from .digital_deliverable import _contract, _FLAGS, REPORT, MAX_INPUT_BYTES, MAX
 from .deliverable_files import preview_pins
 from .evidence import parse_reference
 from .lead_store import _digest, _json, _now
+from .operator_history_read import guard_obligation_write, unique_history_row
 from .scout import _timestamp
 from .scoped_provenance import validate_provenance
 
@@ -142,7 +143,14 @@ def _note(row,record,previous,sequence,seen,now):
 
 class ObligationStore:
     """Bounded local append-only note rows; hashes are not digital signatures."""
-    def __init__(self,path,*,existing_only=False):
+    def __init__(self,path,*,existing_only=False,read_only=False):
+        if type(read_only) is not bool or (read_only and existing_only is not True):
+            raise ValueError("read-only history requires existing-only mode")
+        self._read_only=read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db=open_history(path,table="csv_obligations_v1")
+            return
         if path!=":memory:":
             path=Path(path)
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
@@ -181,6 +189,8 @@ class ObligationStore:
     @contextmanager
     def _transaction(self,*,write,halted,halt_check):
         _permit(halted,halt_check)
+        if write and self._read_only:
+            raise PermissionError("read-only Operator history")
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield
@@ -194,12 +204,12 @@ class ObligationStore:
     def _read(self,plan_id,key,now):
         _hash(plan_id)
         _hash(key)
-        row=self.db.execute("""SELECT obligation_id,plan_id,created_at,payload,digest
-            FROM csv_obligations_v1 WHERE obligation_id=?""",(key,)).fetchone()
+        row=unique_history_row(self.db.execute("""SELECT obligation_id,plan_id,created_at,payload,digest
+            FROM main.csv_obligations_v1 WHERE obligation_id=? LIMIT 2""",(key,)))
         if row is None or row[1]!=plan_id:
             raise ValueError("obligation outside selected plan or unavailable")
         record=_record(row,now)
-        rows=self.db.execute("""SELECT sequence,payload,digest FROM csv_obligation_notes_v1
+        rows=self.db.execute("""SELECT sequence,payload,digest FROM main.csv_obligation_notes_v1
             WHERE obligation_id=? ORDER BY sequence LIMIT ?""",(key,MAX_NOTES+1)).fetchall()
         if len(rows)>MAX_NOTES:
             raise ValueError("obligation notes exceed capacity")
@@ -239,13 +249,22 @@ class ObligationStore:
         if len(payload)>MAX_PAYLOAD:
             raise ValueError("obligation payload too large")
         with self._transaction(write=True,halted=halted,halt_check=halt_check):
-            present=self.db.execute("SELECT 1 FROM csv_obligations_v1 WHERE obligation_id=?",(key,)).fetchone()
+            guard_obligation_write(self.db)
+            present=unique_history_row(self.db.execute(
+                "SELECT 1 FROM main.csv_obligations_v1 WHERE obligation_id=? LIMIT 2",(key,)))
             if present is None:
-                if self.db.execute("SELECT COUNT(*) FROM csv_obligations_v1").fetchone()[0]>=MAX_OBLIGATIONS:
+                if self.db.execute("SELECT COUNT(*) FROM main.csv_obligations_v1").fetchone()[0]>=MAX_OBLIGATIONS:
                     raise ValueError("obligation capacity review required")
-                self.db.execute("INSERT INTO csv_obligations_v1 VALUES (?,?,?,?,?)",
-                                (key,plan_id,stamp,payload,_digest(payload)))
+                changed=self.db.execute("INSERT INTO main.csv_obligations_v1 VALUES (?,?,?,?,?)",
+                                        (key,plan_id,stamp,payload,_digest(payload)))
+                if changed.rowcount!=1:
+                    raise ValueError("obligation registration publication mismatch")
             record=self._read(plan_id,key,now)
+            if present is None and (record["created_at"]!=stamp
+                    or record["registration_sha256"]!=_digest(payload)
+                    or record["head_sha256"]!=_digest(payload) or record["notes"]
+                    or record["state"]!="LOCAL_ARTIFACT_RECORDED"):
+                raise ValueError("obligation registration publication mismatch")
             if _json(record["binding"])!=_json(binding):
                 raise ValueError("conflicting obligation identity")
             if scout_review is not None:
@@ -274,7 +293,7 @@ class ObligationStore:
         report=self.empty_list(plan_id,limit)
         now=_now(now)
         with self._transaction(write=False,halted=halted,halt_check=halt_check):
-            keys=self.db.execute("""SELECT obligation_id FROM csv_obligations_v1
+            keys=self.db.execute("""SELECT obligation_id FROM main.csv_obligations_v1
                 WHERE plan_id=? ORDER BY created_at DESC,obligation_id LIMIT ?""",
                 (plan_id,limit+1)).fetchall()
             report["truncated"]=len(keys)>limit
@@ -294,6 +313,7 @@ class ObligationStore:
         parse_reference(reference)
         now=_now(now)
         with self._transaction(write=True,halted=halted,halt_check=halt_check):
+            guard_obligation_write(self.db)
             record=self._read(plan_id,key,now)
             if record["head_sha256"]!=expected_head:
                 raise ValueError("obligation changed; refresh before recording evidence")
@@ -306,6 +326,14 @@ class ObligationStore:
             event=dict(obligation_id=key,sequence=len(notes)+1,previous_sha256=expected_head,
                        kind=kind,reference=reference,recorded_at=_stamp(now))
             payload=_json(event)
-            self.db.execute("INSERT INTO csv_obligation_notes_v1 VALUES (?,?,?,?)",
-                            (key,event["sequence"],payload,_digest(payload)))
-            return self._read(plan_id,key,now)
+            digest=_digest(payload)
+            changed=self.db.execute("INSERT INTO main.csv_obligation_notes_v1 VALUES (?,?,?,?)",
+                                    (key,event["sequence"],payload,digest))
+            if changed.rowcount!=1:
+                raise ValueError("obligation note publication mismatch")
+            result=self._read(plan_id,key,now)
+            expected=dict(record,head_sha256=digest,state="LOCAL_EVIDENCE_NOTED",
+                          notes=[*notes,dict(event,event_sha256=digest)])
+            if result!=expected:
+                raise ValueError("obligation note publication mismatch")
+            return result

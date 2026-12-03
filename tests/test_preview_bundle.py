@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from hashlib import sha256
 
 from nexus_exchange.preview_bundle import (
-    write_bundle,verify_bundle,EXE,CHECKSUM,GENESIS,MANIFEST,
+    write_bundle,verify_bundle,verify_genesis_self_test,EXE,CHECKSUM,GENESIS,MANIFEST,
     _canonical,_json,_DIAGNOSTIC_FLAGS,_REQUIRED_CHECKS,_DIAGNOSTIC_IDS,
 )
 
@@ -40,6 +40,33 @@ class PreviewBundleTests(unittest.TestCase):
         opts.update(changes)
         return write_bundle(self.path,diagnostic=report() if diagnostic is None else diagnostic,**opts)
 
+    def test_packaged_genesis_requires_complete_report_and_exact_source_digest(self):
+        data=report()
+        self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
+        self.assertEqual(verify_genesis_self_test(data,expected_sha=data["report_sha256"]),
+                         data["report_sha256"])
+        for pin in ("0"*64,"",True,"A"*64,"short"):
+            with self.subTest(pin=pin),self.assertRaises(ValueError):
+                verify_genesis_self_test(data,expected_sha=pin)
+        for altered in (report(checks=[]),report(external_requests=1),
+                        report(payment_received=True),report(hypothetical_received_cents=1),
+                        dict(data,report_sha256="0"*64)):
+            with self.subTest(altered=altered),self.assertRaises(ValueError):
+                verify_genesis_self_test(altered)
+
+    def test_exact_v1_schema(self):
+        data=report()
+        self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
+        for changes in (dict(production_ready=True),dict(send_enabled=True),dict(extra=False),
+                        dict(metadata={"external_authority": True})):
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,"schema"):
+                verify_genesis_self_test(report(**changes))
+        for key in ("restored_database_count","mode","hypothetical_gross_cents","external_authority"):
+            altered={k:v for k,v in data.items() if k not in (key,"report_sha256")}
+            altered["report_sha256"]=sha256(_json(altered).encode("ascii")).hexdigest()
+            with self.subTest(missing=key),self.assertRaisesRegex(ValueError,"schema"):
+                verify_genesis_self_test(altered)
+
     def test_consistent_bundle_and_explicit_external_build_pins(self):
         value=self.write()
         self.assertEqual(value,verify_bundle(self.path,expected_commit="a"*40,
@@ -52,6 +79,41 @@ class PreviewBundleTests(unittest.TestCase):
         for pins in (dict(expected_commit="c"*40),dict(expected_tree="d"*40),dict(expected_run=124)):
             with self.assertRaises(ValueError):
                 verify_bundle(self.path,**pins)
+
+    def test_independent_manifest_pin_rejects_self_consistent_replacement(self):
+        original=self.write()
+        pin=original["manifest_sha256"]
+        self.assertEqual(original,verify_bundle(self.path,expected_manifest_sha256=pin))
+        for invalid in ("",True,"A"*64,"0"*64,"short"):
+            with self.subTest(pin=invalid),self.assertRaises(ValueError):
+                verify_bundle(self.path,expected_manifest_sha256=invalid)
+        # A different owned synthetic executable can be bundled with the same
+        # asserted build identity and internally consistent checksums.
+        for name in (CHECKSUM,GENESIS,MANIFEST):
+            (self.path/name).unlink()
+        (self.path/EXE).write_bytes(self.exe+b"replacement")
+        replacement=self.write()
+        self.assertNotEqual(replacement["manifest_sha256"],pin)
+        self.assertEqual(replacement,verify_bundle(self.path,expected_commit="a"*40,
+                         expected_tree="b"*40,expected_run=123,expected_attempt=1,
+                         expected_event="pull_request"))
+        with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            verify_bundle(self.path,expected_manifest_sha256=pin)
+
+    def test_strict_directory_rejects_unmanifested_sidecars(self):
+        original=self.write()
+        pin=original["manifest_sha256"]
+        self.assertEqual(original,verify_bundle(self.path,strict_directory=True,
+                                               expected_manifest_sha256=pin))
+        extra=self.path/"unmanifested.bin"
+        extra.write_bytes(b"owned synthetic sidecar")
+        self.assertEqual(original,verify_bundle(self.path,expected_manifest_sha256=pin))
+        with self.assertRaisesRegex(ValueError,"layout"):
+            verify_bundle(self.path,strict_directory=True,expected_manifest_sha256=pin)
+        extra.unlink()
+        for invalid in (1,None,"true"):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                verify_bundle(self.path,strict_directory=invalid)
 
     def test_executable_tamper_even_with_rewritten_checksum(self):
         self.write()
@@ -112,7 +174,8 @@ class PreviewBundleTests(unittest.TestCase):
 
     def test_invalid_diagnostic_precedes_metadata_writes(self):
         for data in (report(external_requests=1),report(checks=[]),report(funds_available=True),
-                     report(hypothetical_reinvestment_cents=15001),dict(report(),report_sha256="0"*64)):
+                     report(hypothetical_reinvestment_cents=15001),report(production_ready=True),
+                     dict(report(),report_sha256="0"*64)):
             with self.assertRaises(ValueError):
                 self.write(data)
         for name in (CHECKSUM,GENESIS,MANIFEST):
@@ -173,8 +236,32 @@ class PreviewBundleTests(unittest.TestCase):
         for name in (BUILD_REPORT,SOURCE_REPORT):
             raw=(self.path/name).read_bytes()
             self.assertEqual(value["security_reports"][name]["sha256"],sha256(raw).hexdigest())
-        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True))
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+                         expected_manifest_sha256=value["manifest_sha256"]))
+        with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            verify_bundle(self.path,require_security_reports=True,expected_manifest_sha256="0"*64)
         self.assertFalse(value["publisher_authenticated"])
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+                         strict_directory=True,expected_manifest_sha256=value["manifest_sha256"]))
+        extra=self.path/"unexpected-folder"
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError,"layout"):
+            verify_bundle(self.path,require_security_reports=True,strict_directory=True)
+        extra.rmdir()
+
+    def test_verify_cli_accepts_independent_manifest_pin(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from nexus_exchange.preview_bundle import main
+        value=self.write()
+        args=["preview_bundle","verify",str(self.path),"--strict-directory",
+              "--manifest-sha256",value["manifest_sha256"]]
+        with patch("sys.argv",args),redirect_stdout(StringIO()) as output:
+            main()
+        self.assertEqual(json.loads(output.getvalue()),value)
+        with patch("sys.argv",args[:-1]+["0"*64]),self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            main()
 
     def test_security_report_resealed_tamper_and_missing_file_denied(self):
         from nexus_exchange.preview_security import SOURCE_REPORT

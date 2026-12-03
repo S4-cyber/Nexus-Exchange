@@ -6,16 +6,8 @@ content; nothing floats on top of functional widgets.
 """
 import random
 
-BLACK="#030405"
-PANEL="#090d0c"
-PANEL_ALT="#101713"
-GREEN="#39ff70"
-TEXT="#b6ffc6"
-MUTED="#80b68d"
-PURPLE="#a66bff"
-PURPLE_DARK="#28183e"
-EDGE="#1b6537"
-DISABLED="#68806e"
+from .neon_visuals import (BLACK, PANEL, PANEL_ALT, GREEN, TEXT, MUTED,
+                           PURPLE, PURPLE_DARK, EDGE, DISABLED)
 FONT=("Segoe UI",10)
 IDLE_HELP="Hover over a control, or press Tab to focus it, for a simple explanation."
 HELPS={
@@ -205,14 +197,21 @@ def configure_theme(window):
                     fieldbackground=PANEL,bordercolor=EDGE,lightcolor=EDGE,darkcolor=BLACK)
     style.configure("TFrame",background=BLACK)
     style.configure("TLabel",background=BLACK,foreground=TEXT)
-    style.configure("TLabelframe",background=BLACK,bordercolor=GREEN,relief="solid",borderwidth=1,
+    style.configure("Section.TLabel",background=BLACK,foreground=GREEN,font=("Segoe UI",13,"bold"))
+    style.configure("Header.TLabel",background=BLACK,foreground=GREEN)
+    style.configure("TSeparator",background=PURPLE)
+    style.configure("TLabelframe",background=BLACK,bordercolor=PURPLE,relief="solid",borderwidth=2,
                     lightcolor=EDGE,darkcolor=EDGE)
     style.configure("TLabelframe.Label",background=BLACK,foreground=GREEN,font=("Segoe UI",10,"bold"))
     style.configure("TButton",background=PANEL_ALT,foreground=GREEN,bordercolor=EDGE,
                     lightcolor=EDGE,darkcolor=EDGE,focuscolor=PURPLE,padding=(5,4))
-    style.map("TButton",background=[("disabled",PANEL),("pressed",PURPLE_DARK),("active","#192a20")],
-              foreground=[("disabled",DISABLED),("active","#d2ffe0")],
-              bordercolor=[("disabled","#20332a"),("focus",PURPLE),("active",GREEN)])
+    style.map("TButton",background=[("disabled",PANEL),("pressed",PURPLE_DARK),("active","#201330")],
+              foreground=[("disabled",DISABLED),("active","#D1FFD7")],
+              bordercolor=[("disabled","#593878"),("focus",GREEN),("active",PURPLE)])
+    style.configure("TMenubutton",background=PANEL_ALT,foreground=GREEN,bordercolor=EDGE,
+                    lightcolor=EDGE,darkcolor=EDGE,arrowcolor=GREEN,focuscolor=PURPLE,padding=(5,4))
+    style.map("TMenubutton",background=[("active",PURPLE_DARK)],
+              foreground=[("disabled",DISABLED)],bordercolor=[("focus",GREEN),("active",PURPLE)])
     style.configure("Halt.TButton",background=PURPLE_DARK,foreground=GREEN,bordercolor=PURPLE,
                     lightcolor=PURPLE,darkcolor=EDGE,font=("Segoe UI",10,"bold"))
     style.map("Halt.TButton",background=[("pressed","#432360"),("active","#3a2456")],
@@ -228,13 +227,13 @@ def configure_theme(window):
                   foreground=[("disabled",DISABLED),("readonly",GREEN)],
                   bordercolor=[("focus",PURPLE)])
     style.configure("Treeview",foreground=TEXT,background=PANEL,fieldbackground=PANEL,
-                    bordercolor=GREEN,rowheight=23)
+                    bordercolor=PURPLE,rowheight=23)
     style.map("Treeview",background=[("selected",PURPLE_DARK)],foreground=[("selected","#e0ffe5")])
     style.configure("Treeview.Heading",background=PANEL_ALT,foreground=GREEN,bordercolor=EDGE,
                     font=("Segoe UI",10,"bold"))
     style.map("Treeview.Heading",background=[("active",PURPLE_DARK)])
-    style.configure("TNotebook",background=BLACK,bordercolor=EDGE)
-    style.configure("TNotebook.Tab",background=PANEL,foreground=GREEN,padding=(8,4))
+    style.configure("TNotebook",background=BLACK,bordercolor=PURPLE)
+    style.configure("TNotebook.Tab",background=PANEL,foreground=GREEN,bordercolor=EDGE,padding=(8,4))
     style.map("TNotebook.Tab",background=[("selected",PURPLE_DARK),("active",PANEL_ALT)],
               foreground=[("selected","#e0ffe5")])
     for item in ("Vertical.TScrollbar","Horizontal.TScrollbar"):
@@ -246,6 +245,10 @@ def configure_theme(window):
                              ("highlightBackground",EDGE),("highlightColor",PURPLE),
                              ("highlightThickness",1)):
             root.option_add("*"+kind+"."+option,value)
+    for option,value in (("background",PANEL_ALT),("foreground",GREEN),
+                         ("activeBackground",PURPLE_DARK),("activeForeground",TEXT),
+                         ("disabledForeground",DISABLED)):
+        root.option_add("*Menu."+option,value)
     root.option_add("*Text.insertBackground",GREEN)
     root.option_add("*Entry.insertBackground",GREEN)
     root.option_add("*TCombobox*Listbox.background",PANEL)
@@ -283,18 +286,18 @@ class StarRail:
         c.delete("trim")
         if self.orientation=="top":
             corner=min(110,w*.23)
-            for y,color,width in ((h-2,EDGE,4),(h-3,GREEN,1)):
+            for y,color,width in ((h-2,PURPLE_DARK,5),(h-3,PURPLE,2)):
                 c.create_line(0,0,corner,y,w-corner,y,w,0,fill=color,width=width,tags="trim")
-            c.create_line(corner+10,h-8,w-corner-10,h-8,fill=PURPLE,width=1,tags="trim")
+            c.create_line(corner+10,h-8,w-corner-10,h-8,fill=GREEN,width=1,tags="trim")
         else:
             inside=w-2 if self.orientation=="left" else 2
             outside=2 if self.orientation=="left" else w-2
             bend=min(42,h*.12)
             c.create_line(outside,0,inside,bend,inside,h-bend,outside,h,
-                          fill=EDGE,width=4,tags="trim")
+                          fill=PURPLE_DARK,width=4,tags="trim")
             c.create_line(outside,0,inside,bend,inside,h-bend,outside,h,
-                          fill=GREEN,width=1,tags="trim")
-            c.create_line(outside,bend,outside,h-bend,fill=PURPLE,width=1,tags="trim")
+                          fill=PURPLE,width=2,tags="trim")
+            c.create_line(outside,bend,outside,h-bend,fill=GREEN,width=1,tags="trim")
         self.paint()
         c.tag_raise("trim")
 
@@ -504,8 +507,13 @@ def smoke_cockpit(root,halt_button):
     chrome.show(halt_button)
     if chrome.help.get()!=HELPS["emergency halt"] or str(halt_button.cget("state"))!=original:
         raise RuntimeError("cockpit emergency help changed control state")
-    if ttk.Style(root).lookup("TButton","foreground")!=GREEN:
-        raise RuntimeError("cockpit global green theme missing")
+    style=ttk.Style(root)
+    if (style.lookup("TButton","foreground")!=GREEN
+            or style.lookup("Section.TLabel","foreground")!=GREEN
+            or style.lookup("Treeview","bordercolor")!=PURPLE
+            or style.lookup("TLabelframe","bordercolor")!=PURPLE
+            or style.lookup("TNotebook","bordercolor")!=PURPLE):
+        raise RuntimeError("cockpit high-contrast green/purple theme missing")
     child=tk.Toplevel(root)
     child.geometry("520x300")
     try:

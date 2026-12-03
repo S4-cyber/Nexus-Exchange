@@ -50,6 +50,63 @@ class SimulatedReceivablesTests(unittest.TestCase):
     def history(self,record):
         return self.guard.simulated_invoice_action("history",self.plan,invoice_id=record["invoice"]["invoice_id"])
 
+    def test_held_lifecycle_uses_exact_retained_history(self):
+        from nexus_exchange.finance_workspace import FinanceWorkspace
+        def inspect(**changes):
+            args=dict(obligation_id=self.obligation["obligation_id"],
+                      expected_obligation_head=self.obligation["head_sha256"],as_of=self.issue)
+            args.update(changes)
+            return self.guard.simulated_invoice_action("lifecycle",self.plan,**args)
+        empty=inspect()
+        self.assertEqual(empty["stages"]["acceptance"],"NO_LOCAL_CLAIM")
+        self.assertEqual(empty["stages"]["collection"],"NO_LOCAL_SIMULATION")
+        self.assertFalse(self.path.exists())
+        self.accept_note()
+        accepted=inspect()
+        self.assertEqual(accepted["stages"]["acceptance"],"ACCEPTANCE_CLAIM_UNVERIFIED")
+        record=self.create()
+        workspace=FinanceWorkspace(self.obligation,action=self.guard.simulated_invoice_action,
+                                   blocked_check=self.guard.is_set)
+        self.assertEqual(workspace.refresh(),record)
+        self.assertEqual(workspace.lifecycle(self.issue),inspect())
+        self.assertEqual(inspect()["stages"]["collection"],"MODEL_UNPAID")
+        partial=self.payment(record,"50","SIM-LIFECYCLE1")
+        self.assertEqual(inspect()["stages"]["collection"],"MODEL_PARTIAL")
+        with self.assertRaises(ValueError):
+            workspace.lifecycle(self.issue)
+        self.assertIsNone(workspace.record)
+        final=self.payment(partial,"150","SIM-LIFECYCLE2")
+        before=self.path.read_bytes()
+        report=inspect()
+        self.assertEqual(report["stages"]["collection"],"MODEL_SETTLED")
+        self.assertEqual(report["receipt_head_sha256"],final["head_sha256"])
+        self.assertEqual(report,inspect())
+        for flag in ("external_authority","payment_received","revenue_realized",
+                     "commercial_delivery_completed","funds_available"):
+            self.assertIs(report[flag],False)
+        self.assertEqual(self.path.read_bytes(),before)
+        self.fixture.evidence.write_bytes(b"synthetic revised requirements")
+        self.obligation=self.fixture.note(self.obligation,kind="revision_request_noted")
+        held=inspect()
+        self.assertEqual(held["stages"]["collection"],"HISTORICAL_MODEL_HELD")
+        with self.assertRaises(ValueError):
+            inspect(expected_obligation_head="0"*64)
+        self.guard.set()
+        with self.assertRaises(PermissionError):
+            inspect()
+
+    def test_held_lifecycle_rejects_changed_second_read(self):
+        self.accept_note()
+        original=self.create()
+        changed=copy.deepcopy(original)
+        changed["head_sha256"]="0"*64
+        args=dict(obligation_id=self.obligation["obligation_id"],
+                  expected_obligation_head=self.obligation["head_sha256"],as_of=self.issue)
+        with patch.object(InvoiceStore,"find",side_effect=[original,changed]):
+            with self.assertRaisesRegex(ValueError,"lifecycle history changed"):
+                self.guard.simulated_invoice_action("lifecycle",self.plan,**args)
+        self.assertEqual(self.history(original),original)
+
     def test_requires_acceptance_claim_but_never_verifies_buyer(self):
         with self.assertRaises(ValueError):
             self.preview()
@@ -77,6 +134,41 @@ class SimulatedReceivablesTests(unittest.TestCase):
         self.assertEqual(record["state"],"SIMULATED_UNPAID")
         with self.assertRaises(ValueError):
             self.guard.simulated_invoice_action("history","0"*64,invoice_id=invoice["invoice_id"])
+
+    def test_runtime_history_uses_read_only_finance_stores(self):
+        from nexus_exchange.operator_history_read import open_history
+        self.accept_note()
+        record=self.create()
+        before=self.path.read_bytes()
+        obligations=self.fixture.directory/"operator-obligations.sqlite3"
+        obligation_bytes=obligations.read_bytes()
+        with patch("nexus_exchange.operator_history_read.open_history", wraps=open_history) as opened:
+            self.assertEqual(self.history(record),record)
+            self.assertEqual(self.guard.simulated_invoice_action("find",self.plan),record)
+            self.assertEqual(self.guard.csv_obligation_action("history",self.plan,
+                obligation_id=self.obligation["obligation_id"]),self.obligation)
+            self.preview()
+        self.assertEqual({call.kwargs["table"] for call in opened.call_args_list},
+                         {"sim_invoices_v1","csv_obligations_v1"})
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(obligations.read_bytes(),obligation_bytes)
+
+    def test_finance_store_read_only_rejects_mutation_transactions(self):
+        from nexus_exchange.deliverable_obligations import ObligationStore
+        self.accept_note()
+        record=self.create()
+        obligations=self.fixture.directory/"operator-obligations.sqlite3"
+        for cls,path in ((InvoiceStore,self.path),(ObligationStore,obligations)):
+            with self.subTest(store=cls.__name__):
+                before=path.read_bytes()
+                with self.assertRaises(ValueError):
+                    cls(path,read_only=True)
+                with cls(path,existing_only=True,read_only=True) as store:
+                    with self.assertRaises(PermissionError):
+                        with store._transaction(write=True,halted=False,halt_check=None):
+                            self.fail("read-only mutation admitted")
+                self.assertEqual(path.read_bytes(),before)
+        self.assertEqual(self.history(record),record)
 
     def test_exact_partial_and_settled_balances(self):
         self.accept_note()
@@ -247,6 +339,34 @@ class SimulatedReceivablesTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.payment(record)
 
+
+
+    def test_duplicate_invoice_identity_in_damaged_archive(self):
+        import sqlite3
+        self.accept_note()
+        original=self.create()
+        key=original["invoice"]["invoice_id"]
+        # Owned fixture: intentionally omit unique constraints.
+        with sqlite3.connect(self.path) as db:
+            db.executescript("CREATE TABLE copied AS SELECT * FROM sim_invoices_v1;"
+                             "INSERT INTO copied SELECT * FROM sim_invoices_v1;"
+                             "DROP TABLE sim_invoices_v1;"
+                             "ALTER TABLE copied RENAME TO sim_invoices_v1;")
+        with InvoiceStore(self.path,existing_only=True,read_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.history(self.plan,key,now=self.now,halted=False)
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.find(self.plan,now=self.now,halted=False)
+        with InvoiceStore(self.path,existing_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.create(original["invoice"],now=self.now,confirmed=True,halted=False)
+        # A distinct invoice ID for the same plan must not make the original
+        # individually selectable. This is a corruption fixture, not a valid invoice.
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE sim_invoices_v1 SET invoice_id=? WHERE rowid=(SELECT MAX(rowid) FROM sim_invoices_v1)",("0"*64,))
+        with InvoiceStore(self.path,existing_only=True,read_only=True) as store:
+            with self.assertRaisesRegex(ValueError,"ambiguous"):
+                store.history(self.plan,key,now=self.now,halted=False)
 
 if __name__=="__main__":
     unittest.main()

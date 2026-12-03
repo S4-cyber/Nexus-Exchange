@@ -16,6 +16,7 @@ from .digital_deliverable import _permit
 from .deliverable_obligations import _FLAGS_EXTRA, _stored_stamp, _stamp
 from .lead_store import _digest, _json, _now
 from .obligation_workspace import validate_record
+from .operator_history_read import unique_history_row
 from .scenario_store import _inputs
 from .scout import _timestamp
 
@@ -145,7 +146,14 @@ def _decode(payload,digest):
 
 class InvoiceStore:
     """One simulated invoice per saved plan and obligation; no real balances."""
-    def __init__(self,path,*,existing_only=False):
+    def __init__(self,path,*,existing_only=False,read_only=False):
+        if type(read_only) is not bool or (read_only and existing_only is not True):
+            raise ValueError("read-only history requires existing-only mode")
+        self._read_only=read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db=open_history(path,table="sim_invoices_v1")
+            return
         if path!=":memory:":
             path=Path(path)
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
@@ -183,6 +191,8 @@ class InvoiceStore:
     @contextmanager
     def _transaction(self,*,write,halted,halt_check):
         _permit(halted,halt_check)
+        if write and self._read_only:
+            raise PermissionError("read-only Operator history")
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield
@@ -210,10 +220,15 @@ class InvoiceStore:
     def _read(self,plan_id,key,now):
         _hash(plan_id)
         _hash(key)
-        row=self.db.execute("""SELECT invoice_id,plan_id,obligation_id,created_at,payload,digest
-            FROM main.sim_invoices_v1 WHERE invoice_id=?""",(key,)).fetchone()
+        row=unique_history_row(self.db.execute("""SELECT invoice_id,plan_id,obligation_id,created_at,payload,digest
+            FROM main.sim_invoices_v1 WHERE invoice_id=? LIMIT 2""",(key,)))
         if row is None or row[1]!=plan_id:
             raise ValueError("simulated invoice unavailable or outside selected plan")
+        for column, identity in (("plan_id",plan_id),("obligation_id",row[2])):
+            match=unique_history_row(self.db.execute(
+                "SELECT invoice_id FROM main.sim_invoices_v1 WHERE "+column+"=? LIMIT 2",(identity,)))
+            if match!=(key,):
+                raise ValueError("simulated invoice identity mismatch")
         data=_decode(row[4],row[5])
         _shape(data,{"invoice","created_at"})
         invoice=_validate_invoice(data["invoice"])
@@ -268,7 +283,8 @@ class InvoiceStore:
         key,plan=invoice["invoice_id"],invoice["plan_id"]
         with self._transaction(write=True,halted=halted,halt_check=halt_check):
             self._guard_write()
-            prior=self.db.execute("SELECT invoice_id FROM main.sim_invoices_v1 WHERE plan_id=?",(plan,)).fetchone()
+            prior=unique_history_row(self.db.execute(
+                "SELECT invoice_id FROM main.sim_invoices_v1 WHERE plan_id=? LIMIT 2",(plan,)))
             if prior is not None:
                 if prior[0]!=key:
                     raise ValueError("one simulated invoice per saved plan; alternate issue requires review")
@@ -305,7 +321,8 @@ class InvoiceStore:
         _hash(plan_id)
         now=_now(now)
         with self._transaction(write=False,halted=halted,halt_check=halt_check):
-            row=self.db.execute("SELECT invoice_id FROM main.sim_invoices_v1 WHERE plan_id=?",(plan_id,)).fetchone()
+            row=unique_history_row(self.db.execute(
+                "SELECT invoice_id FROM main.sim_invoices_v1 WHERE plan_id=? LIMIT 2",(plan_id,)))
             return None if row is None else self._read(plan_id,row[0],now)
 
     def payment(self,plan_id,key,*,expected_head,sim_reference,amount,paid_on,now,

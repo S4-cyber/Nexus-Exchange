@@ -7,6 +7,7 @@ import sqlite3
 from .checklist_store import _context, context_for
 from .owner_profile import ProfileStore, PROFILE_SOURCES, profile_revision
 from .review_ranking import RankingStore
+from .ranking_scope import SourceScope
 from .operator_capabilities import detail_text
 from .scout_requirements_form import open_service_requirements_window
 from .scenario_workspace import open_scenario_window
@@ -160,12 +161,13 @@ def row_details(row,report):
 
 
 def open_ranking_window(parent,*,directory,halt_check,review_tasks=None,council_action=None,council_blocked=None,
-                        operator_action=None,operator_blocked=None,csv_action=None,smoke=False):
+                        operator_action=None,operator_blocked=None,csv_action=None,smoke=False,initial_source=None):
     """Explicit-refresh Matrix; only opens local, revalidated review workspaces."""
     import tkinter as tk
     from tkinter import ttk
     from tkinter.scrolledtext import ScrolledText
 
+    scope=SourceScope(PROFILE_SOURCES,initial_source)
     workspace=RankingWorkspace(directory,halt_check=halt_check)
     from .workspace_host import open_workspace
     window, content = open_workspace(parent, "Nexus Exchange | Scout opportunity Matrix", 1160, 760, minimum=(760, 540))
@@ -174,13 +176,14 @@ def open_ranking_window(parent,*,directory,halt_check,review_tasks=None,council_
               wraplength=1050).pack(padx=12,pady=4)
     filters=ttk.Frame(content)
     filters.pack(fill="x",padx=12,pady=6)
-    source=tk.StringVar(master=window,value="All")
+    source=tk.StringVar(master=window,value=scope.initial)
     query=tk.StringVar(master=window,value="")
     limit=tk.StringVar(master=window,value="25")
     operator_focus=tk.BooleanVar(master=window,value=False)
     ttk.Label(filters,text="Source").pack(side="left",padx=4)
-    ttk.Combobox(filters,textvariable=source,values=("All",)+PROFILE_SOURCES,
-        state="readonly",width=16).pack(side="left",padx=4)
+    source_picker=ttk.Combobox(filters,textvariable=source,values=scope.choices,
+        state="readonly",width=16)
+    source_picker.pack(side="left",padx=4)
     ttk.Label(filters,text="Search").pack(side="left",padx=4)
     ttk.Entry(filters,textvariable=query,width=32).pack(side="left",padx=4)
     ttk.Label(filters,text="Show").pack(side="left",padx=4)
@@ -233,14 +236,16 @@ def open_ranking_window(parent,*,directory,halt_check,review_tasks=None,council_
         nonlocal report
         clear("Evaluating local historical observations...")
         try:
-            result=workspace.refresh(source=None if source.get()=="All" else source.get(),
+            selection=source.get()
+            result=workspace.refresh(source=scope.resolve(selection),
                 query=query.get(),limit=int(limit.get()),operator_focus=operator_focus.get())
+            scope.check_rows(selection,result["rows"])
             for index,row in enumerate(result["rows"]):
                 key=str(index)
                 rows[key]=row
                 tree.insert("","end",iid=key,values=row_values(row))
             report=result
-            status.configure(text=report_summary(result))
+            status.configure(text=scope.label(selection)+" | "+report_summary(result))
             if rows:
                 tree.selection_set("0")
                 display()
@@ -255,7 +260,9 @@ def open_ranking_window(parent,*,directory,halt_check,review_tasks=None,council_
         items=tree.selection()
         if report is None or not items or items[0] not in rows:
             raise ValueError("Refresh and select an opportunity.")
-        return rows[items[0]]
+        row=rows[items[0]]
+        scope.check_rows(source.get(),[row])
+        return row
 
     def display(_event=None):
         if halt_check() is not False:
@@ -319,6 +326,18 @@ def open_ranking_window(parent,*,directory,halt_check,review_tasks=None,council_
     if smoke:
         if initial is None or not initial["rows"] or len(tree.get_children())!=initial["returned"]:
             raise RuntimeError("ranking GUI did not populate")
+        if initial_source is not None:
+            if tuple(source_picker.cget("values"))!=(initial_source,) or source.get()!=initial_source:
+                raise RuntimeError("ranking GUI lost locked source selector")
+            if not status.cget("text").startswith("Source: "+initial_source+" |"):
+                raise RuntimeError("ranking GUI missing scope disclosure")
+            source.set("All")
+            if refresh() is not None or tree.get_children():
+                raise RuntimeError("ranking GUI widened a locked source")
+            source.set(initial_source)
+            initial=refresh()
+            if initial is None or not initial["rows"]:
+                raise RuntimeError("ranking GUI could not restore locked source")
         first=initial["rows"][0]
         if first["plan_id"] is None or first["modeled_expected_net"]!=Decimal("120"):
             raise RuntimeError("ranking GUI did not load saved financial scenario")

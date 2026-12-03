@@ -233,7 +233,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                       scout_scope=None, archive_path=None, compiled_archive_path=None,
                       confirm_revoke=None, confirm_retention=None, confirm_sec=None,
                       dispatch_sec=None, confirm_sec_provider=None, ask_sec_requester=None,
-                      council_review=None, council_plans=None, council_inquiry=None):
+                      council_review=None, council_plans=None, council_inquiry=None,
+                      history_discovery=None, history_review=None):
     window, content = open_workspace(parent, "Nexus Exchange | Atlas counterparty review", 900, 720)
     ttk.Label(content, text="ATLAS — Counterparty declarations", font=("Segoe UI", 18)).pack(pady=8)
     instruction = ("Choose a party-only Atlas Scout declarations JSON file (up to 256 KiB). "
@@ -568,7 +569,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
                         review_selected_correlation(compiled, declarations,
                             compiled_archive_path=compiled_archive_path, **kwargs),
                     compiled_archive_path=compiled_archive_path, council_review=council_review,
-                    council_plans=council_plans, council_inquiry=council_inquiry)
+                    council_plans=council_plans, council_inquiry=council_inquiry,
+                    history_discovery=history_discovery, history_review=history_review)
                 sec_controls.candidate_controls = candidates
                 candidates.frame.pack(before=listing, fill="x", padx=12, pady=3)
     tree.bind("<<TreeviewSelect>>", display)

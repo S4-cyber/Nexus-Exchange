@@ -7,6 +7,7 @@ import sqlite3
 
 from .council_audit import scope_for, validate_snapshot
 from .context_packet import build_packet, packet_text, LEVELS
+from .council_overview import CouncilOverview
 
 CHECK_LABELS={
     "source_and_capability":"Source / declared capability",
@@ -242,7 +243,8 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     workspace=CouncilWorkspace(plan_id,action=action,blocked_check=blocked_check)
     from .workspace_host import open_workspace
     window, content = open_workspace(parent, "Nexus Exchange | Council review and audit", 1160, 810, minimum=(850, 650))
-    ttk.Label(content,text="COUNCIL — Local scenario review",font=("Segoe UI",18)).pack(pady=6)
+    from .neon_visuals import neon_heading
+    neon_heading(content, "COUNCIL — Local scenario review").pack(fill="x", padx=12, pady=6)
     ttk.Label(content,text="Saved plan: "+plan_id,wraplength=1080).pack(padx=12)
     ttk.Label(content,text="Explicit reviews consume one of three attempts. No independent factual verification or external authority.",
               wraplength=1050).pack(pady=5)
@@ -258,6 +260,7 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     tabs.add(past,text="Historical attempt audit")
     current=ScrolledText(local,wrap="word",state="disabled")
     current.pack(fill="both",expand=True,padx=8,pady=8)
+    overview=CouncilOverview(local, before=current)
     tree=ttk.Treeview(past,columns=("attempt","outcome","audit","time"),
                       show="headings",height=4,selectmode="browse")
     for key,label,width in (("attempt","Attempt",75),("outcome","Recorded outcome",180),
@@ -281,6 +284,7 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     def clear(message):
         nonlocal has_data
         has_data=False
+        overview.clear()
         records.clear()
         for key in tree.get_children():
             tree.delete(key)
@@ -298,10 +302,12 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
 
     def inspect():
         nonlocal has_data
+        overview.clear()
         write(current,"")
         try:
             result=workspace.inspect()
             write(current,snapshot_text(result))
+            overview.display(result)
             has_data=True
             tabs.select(local)
             return result
@@ -311,6 +317,7 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
 
     def show_context(level):
         nonlocal has_data
+        overview.clear()
         write(current,"")
         try:
             packet,snapshot=workspace.context(level)
@@ -382,6 +389,8 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
 
     def show_history(result):
         nonlocal has_data
+        overview.clear()
+        write(current,"")
         has_data=True
         records.clear()
         for key in tree.get_children():
@@ -415,6 +424,7 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
         try:
             result=workspace.run_once()
             write(current,snapshot_text(result["snapshot"])+"\nRecorded outcome: "+result["review"]["status"])
+            overview.display(result["snapshot"])
             has_data=True
             update_ledger(result["ledger"])
             tabs.select(local)
@@ -460,7 +470,11 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     if smoke:
         if initial is None or initial["independently_verified_count"]!=0:
             raise RuntimeError("Council GUI initial inspection failed")
+        if overview.values[2].cget("text")!="0 independently verified":
+            raise RuntimeError("Council GUI local overview missing")
         budget=show_advisory_status()
+        if any(label.cget("text") for label in overview.values):
+            raise RuntimeError("Council GUI advisory budget retained stale overview")
         if (budget is None or budget["state"]!="NOT_STARTED" or budget["attempts_used"]!=0
                 or "HISTORICAL BUDGET ONLY" not in current.get("1.0","end")):
             raise RuntimeError("Council GUI advisory budget inspection failed")
@@ -479,7 +493,11 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
         result=run_once()
         if result is None or result["ledger"]["attempts_used"]!=1 or result["external_authority"]:
             raise RuntimeError("Council GUI explicit review failed")
+        if overview.values[2].cget("text")!="0 independently verified":
+            raise RuntimeError("Council GUI reviewed overview missing")
         stored=history()
+        if any(label.cget("text") for label in overview.values):
+            raise RuntimeError("Council GUI historical view retained stale overview")
         window.update_idletasks()
         window.update()
         if (stored is None or len(tree.get_children())!=1
