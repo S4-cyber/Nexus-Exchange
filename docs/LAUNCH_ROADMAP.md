@@ -52,3 +52,7 @@ $p.ExitCode
 ```
 
 For the strengthened build once its own CI succeeds, replace the argument list with `@('--genesis-self-test', "--genesis-expected-sha256=$expected")`. Exit code zero means the owned fixture passed (and, when pinned, matches the source result); it does not validate live procurement or actual receipts. Do not bypass Windows trust warnings or install an untrusted unsigned executable.
+
+
+## Repeatable acceptance drill (L3/L4)
+See [LAUNCH_ACCEPTANCE.md](LAUNCH_ACCEPTANCE.md) for the test command and Windows verification instructions. Prior exact head 9e9af9804ae0976b9f2d3a31f8b1d985bee32960 passed both hosted workflows and executable/source Genesis parity. Added release-oriented integration checks for autonomous repeat cycles, source/dashboard/archive identity, actual work output, cancellation, local Genesis proof under a test-only network tripwire and exact settled lifecycle scope. Local tripwire controls passed; full new integration and independent QA remain outstanding. Do not claim live settlement or universal autonomy from these fixtures. Preserve L0 consolidation and E01–E42 acceptance register.

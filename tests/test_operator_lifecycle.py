@@ -82,6 +82,26 @@ class OperatorLifecycleTests(unittest.TestCase):
             paid_on=invoice["issue_date"],confirmed=True)
         self.assertEqual(settled["state"],"SIMULATED_SETTLED")
         self.assertEqual(settled["simulated_outstanding_cents"],0)
+        lifecycle_args=dict(obligation_id=noted["obligation_id"],
+            expected_obligation_head=noted["head_sha256"],as_of=invoice["issue_date"])
+        lifecycle=guard.simulated_invoice_action("lifecycle",plan,**lifecycle_args)
+        self.assertEqual(lifecycle["plan_id"],draft["request"]["plan_id"])
+        self.assertEqual(lifecycle["obligation_id"],noted["obligation_id"])
+        self.assertEqual(lifecycle["obligation_head_sha256"],noted["head_sha256"])
+        self.assertEqual(lifecycle["invoice_id"],invoice["invoice_id"])
+        self.assertEqual(lifecycle["artifact_sha256"],preview["report"]["artifact_sha256"])
+        self.assertEqual(lifecycle["qa_report_sha256"],preview["report"]["report_sha256"])
+        self.assertEqual(lifecycle["receipt_head_sha256"],settled["head_sha256"])
+        self.assertEqual(lifecycle["stages"]["collection"],"MODEL_SETTLED")
+        self.assertEqual(lifecycle["stages"]["acceptance"],"ACCEPTANCE_CLAIM_UNVERIFIED")
+        self.assertEqual(lifecycle["stages"]["real_revenue"],"NOT_ESTABLISHED")
+        for flag in ("external_authority","payment_received","revenue_realized",
+                     "commercial_delivery_completed","funds_available"):
+            self.assertIs(lifecycle[flag],False)
+        self.assertEqual(guard.simulated_invoice_action("lifecycle",plan,**lifecycle_args),lifecycle)
+        with self.assertRaises(ValueError):
+            guard.simulated_invoice_action("lifecycle",plan,
+                **dict(lifecycle_args,expected_obligation_head="0"*64))
         for flag in ("buyer_accepted","invoice_issued","real_receivable","payment_received",
                      "revenue_realized","funds_available","external_authority"):
             self.assertIs(settled[flag],False)
@@ -91,6 +111,8 @@ class OperatorLifecycleTests(unittest.TestCase):
         self.assertEqual(guard.operator_action("thread_history",plan,**scope),thread)
         self.assertEqual(guard.simulated_invoice_action("history",plan,invoice_id=invoice["invoice_id"]),settled)
         guard.set()
+        with self.assertRaises(PermissionError):
+            guard.simulated_invoice_action("lifecycle",plan,**lifecycle_args)
         with self.assertRaises(PermissionError):
             guard.operator_action("thread_history",plan,**scope)
         with self.assertRaises(PermissionError):
