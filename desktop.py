@@ -2731,8 +2731,19 @@ if __name__ == "__main__":
     freeze_support()
     if "--genesis-self-test" in sys.argv:
         from nexus_exchange.genesis_diagnostic import run_diagnostic
-        diagnostic=run_diagnostic(confirmed=True)
-        sys.exit(0 if diagnostic["mode"]=="OWNED_OFFLINE_FIXTURE_ONLY" and not diagnostic["external_authority"] else 1)
+        from nexus_exchange.preview_bundle import verify_genesis_self_test
+        args=sys.argv[1:]
+        prefix="--genesis-expected-sha256="
+        expected=None
+        if len(args)==2 and args[0]=="--genesis-self-test" and args[1].startswith(prefix):
+            expected=args[1][len(prefix):]
+        elif args!=["--genesis-self-test"]:
+            sys.exit(1)
+        try:
+            verify_genesis_self_test(run_diagnostic(confirmed=True),expected_sha=expected)
+        except ValueError:
+            sys.exit(1)
+        sys.exit(0)
     if "--fixture-process-self-test" in sys.argv:
         from nexus_exchange.browser_process import run_isolated_fixture
         for fixture_id in ("procurement","digital_services"):

@@ -39,3 +39,16 @@ Engage starts permitted local discovery, deduplication, ranking, evidence tasks 
 
 ## Owner-directed interface simplification (2026-12-02)
 L4/E33–E34: Home becomes a low-input cockpit: Engage and halt stay prominent, source tiles show bounded retained findings and recorded search state, one source-specific list and one selected detail pane replace the combined findings wall. Reports retains the full technical log. Keep USAspending historical awards distinct; never equate retained notices with authenticated open procurements. Source-specific saved history opens in the same native workspace; put advanced actions into menus. Next: compact status/approval cards for Council and Operator, source-filtered Matrix, persistent scope/selection and small-screen/keyboard acceptance. Continue L0 consolidation and L3 end-to-end synthetic transaction; do not mark release gates complete from UI work alone.
+
+## Genesis executable acceptance (2026-12-02 Pacific)
+E32/E38/E40 (L3/L4), H08, GRI-8/GRI-10. PR #115 head 4f0f9357efcda3eef07af27744baff63d22c9154 had successful Scout run 47042305274 (1,728 tests collected on each Linux Python 3.10 and 3.13, 34 skips each) and Windows run 47042305220 (1,728 collected; source and packaged GUI, fixture-process and Genesis smoke steps succeeded; tested merge checkout 7b92be2f684777d684adc7d9a937d9b40e46adb4). The 37 ordered synthetic checks include archived source provenance, Council review, local correspondence, exact CSV output, duplicate/overpayment denial, halt, restart, and simulated settlement. Artifact 15689326127 is an unsigned portable preview, not a release. Its source Genesis digest was 55e3ff06e12b0b5c9a5ab110e744c0cc9b7f28a371f14dc2d467d83420af9709. Previously the frozen CLI accepted only mode and authority flags; the strengthened CLI validates the whole diagnostic schema/check sequence and the Windows workflow additionally requires the packaged diagnostic digest to match the source bundle's digest before upload. New regression test covers missing steps, nonzero external requests, authority escalation, wrong financial result, malformed and mismatched digest. New head CI pending; local full execution blocked by GitHub DNS. No new dependency, provider, live action or spending. Independent QA, owner-machine test, one-Engage orchestration beyond the bounded fixture, and legal/live authorization remain outstanding. Formal accepted main gates 0/42.
+
+Owner preview instructions: download the artifact from the verified Windows workflow, extract it, verify its EXE SHA-256 against the trusted run metadata, and in PowerShell run:
+
+```powershell
+$expected = (Get-Content -Raw .\GENESIS.json | ConvertFrom-Json).report_sha256
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList '--genesis-self-test' -Wait -PassThru
+$p.ExitCode
+```
+
+For the strengthened build once its own CI succeeds, replace the argument list with `@('--genesis-self-test', "--genesis-expected-sha256=$expected")`. Exit code zero means the owned fixture passed (and, when pinned, matches the source result); it does not validate live procurement or actual receipts. Do not bypass Windows trust warnings or install an untrusted unsigned executable.

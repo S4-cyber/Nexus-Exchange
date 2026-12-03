@@ -210,6 +210,17 @@ def _diagnostic(raw):
     return claimed
 
 
+def verify_genesis_self_test(diagnostic, *, expected_sha=None):
+    """Validate every required fixture result; optionally pin a source-run digest.
+
+    This is consistency evidence only, not a signature or commercial authority.
+    """
+    actual=_diagnostic(_canonical(diagnostic))
+    if expected_sha is not None and actual!=_hex(expected_sha,64):
+        raise ValueError("packaged Genesis diagnostic differs from source")
+    return actual
+
+
 def _build_identity(commit,tree,run_id,attempt,event):
     if type(event) is not str or event not in _EVENTS:
         raise ValueError("unsupported CI event")

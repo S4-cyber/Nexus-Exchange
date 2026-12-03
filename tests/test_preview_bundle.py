@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from hashlib import sha256
 
 from nexus_exchange.preview_bundle import (
-    write_bundle,verify_bundle,EXE,CHECKSUM,GENESIS,MANIFEST,
+    write_bundle,verify_bundle,verify_genesis_self_test,EXE,CHECKSUM,GENESIS,MANIFEST,
     _canonical,_json,_DIAGNOSTIC_FLAGS,_REQUIRED_CHECKS,_DIAGNOSTIC_IDS,
 )
 
@@ -39,6 +39,20 @@ class PreviewBundleTests(unittest.TestCase):
         opts=dict(self.identity)
         opts.update(changes)
         return write_bundle(self.path,diagnostic=report() if diagnostic is None else diagnostic,**opts)
+
+    def test_packaged_genesis_requires_complete_report_and_exact_source_digest(self):
+        data=report()
+        self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
+        self.assertEqual(verify_genesis_self_test(data,expected_sha=data["report_sha256"]),
+                         data["report_sha256"])
+        for pin in ("0"*64,"",True,"A"*64,"short"):
+            with self.subTest(pin=pin),self.assertRaises(ValueError):
+                verify_genesis_self_test(data,expected_sha=pin)
+        for altered in (report(checks=[]),report(external_requests=1),
+                        report(payment_received=True),report(hypothetical_received_cents=1),
+                        dict(data,report_sha256="0"*64)):
+            with self.subTest(altered=altered),self.assertRaises(ValueError):
+                verify_genesis_self_test(altered)
 
     def test_consistent_bundle_and_explicit_external_build_pins(self):
         value=self.write()
