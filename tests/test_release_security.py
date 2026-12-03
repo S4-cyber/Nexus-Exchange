@@ -29,6 +29,15 @@ class SecurityInventoryTests(unittest.TestCase):
             self.codes("from urllib import request\n"))
         self.assertIn("NETWORK_IMPORT_OUTSIDE_REVIEWED_SURFACE",self.codes("import socket\n"))
 
+    def test_zoho_read_reviewed_origin_only(self):
+        path="nexus_exchange/zoho_read.py"
+        self.assertEqual(self.codes("import http.client\nhttp.client.HTTPSConnection(HOST,timeout=12)\n",path),set())
+        self.assertIn("HTTPS_ORIGIN_REVIEW_REQUIRED",
+            self.codes("import http.client\nhttp.client.HTTPSConnection(user_url)\n",path))
+        self.assertIn("NETWORK_IMPORT_OUTSIDE_REVIEWED_SURFACE",
+            self.codes("import http.client\nhttp.client.HTTPSConnection(HOST)\n",
+                       "nexus_exchange/unreviewed_mail.py"))
+
     def test_restricted_dynamic_calls_and_import_aliases(self):
         source="import subprocess as p\nfrom builtins import eval as e\nimport os as system\np.run('x',shell=True)\ne('x')\nsystem.system('x')\n"
         self.assertTrue({"RESTRICTED_IMPORT","RESTRICTED_DYNAMIC_OR_PROCESS_CALL","SHELL_TRUE"}<=self.codes(source))

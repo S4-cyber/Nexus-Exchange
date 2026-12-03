@@ -23,7 +23,7 @@ MAX_SOURCE_FILES=256
 MAX_DIST=128
 MAX_REPORT_BYTES=256*1024
 ADAPTERS={"sam_search","ted_search","fts_search","canada_search","usaspending_search",
-          "fx_reference","sec_company","cf_search"}
+          "fx_reference","sec_company","cf_search","zoho_read"}
 PACKAGER={"altgraph":"0.17.5","packaging":"26.3","pefile":"2023.2.7",
           "pyinstaller":"6.12.0","pyinstaller-hooks-contrib":"2026.10",
           "pywin32-ctypes":"0.2.3","setuptools":"84.2.1"}

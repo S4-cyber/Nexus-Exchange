@@ -1,0 +1,48 @@
+# Diplomat — local-first Zoho Mail adapter candidate
+
+## Scope and evidence
+
+The owner reported that a US Zoho Mail Free Self Client successfully issued access and refresh credentials, that account discovery returned HTTP 200 and one account, and that message listing and refresh succeeded. This is owner-reported prerequisite evidence, not a verified application integration. No actual addresses, credentials, account identifiers, message contents or account screenshots belong in this public repository.
+
+Official references reviewed 2026-12-03:
+- https://www.zoho.com/mail/help/api/get-all-users-accounts.html
+- https://www.zoho.com/mail/help/api/get-emails-list.html
+- https://www.zoho.com/developer/oauth/self-client/authorization-code-flow.html
+- https://www.zoho.com/mail/help/api/post-send-an-email.html (future gated design only)
+
+The current candidate implements only read_page(expected_email, access_token, approved=..., halt_check=..., limit=...). It is a library component, **not a native mailbox UI, token vault, polling service or sending feature**. No provider credentials are embedded. The caller must be a trusted local owner-side integration, not an agent or an untrusted document. Exact primary mailbox match; this conservative candidate does not support aliases, non-US data centers or every possible provider schema.
+
+## Read boundary
+
+- Exactly the fixed US host, HTTPS with standard certificate verification, two recognized GET routes, no redirects, no retries.
+- Explicit True consent and current halt callback returning exactly False; check before setup, before requesting, after response and before exposing results. A transmitted request cannot be undone.
+- Max 256 KiB per response, up to 32 account rows and 25 message-list rows, 12-second socket timeout (not a hard overall wall-clock budget). Validate numeric IDs, account availability, duplicate keys, duplicate account/message identities, JSON status and row types.
+- Raw responses can contain personal data, so keep them transient and do not log, archive or send them to agents. Return only account/message/folder references, count and fixed false authority flags. Identifiers are omitted from repr, but remain sensitive and must not be serialized into reports.
+- No fetching of bodies/attachments, remote images, HTML rendering, source-supplied URLs, receipt assertions, token renewal, posting, updating or deletion. No sender-authentication or complete mailbox claim.
+- Standard-library-only; explicit source tripwire review for zoho_read's fixed HOST. This static tripwire is not an OS sandbox or complete security audit.
+
+## Verification
+
+Run from the source checkout:
+    python -m unittest discover -s tests -p test_zoho_read.py -v
+    python -m unittest discover -s tests -v
+    python -m nexus_exchange.release_security source .
+
+The local isolated final run executed 13 mocked HTTPS tests with no failures. Private red/green included the initially absent module and two additional path/halt boundary issues. The two tested files were parsed with Python 3.10 grammar. Full checkout failed DNS; the complete source scanner test and all integrated tests await hosted CI. Windows, actual provider schema, native UI and independent QA are not yet accepted.
+
+## Release sequence
+
+| Subgate | Acceptance target | Status |
+| --- | --- | --- |
+| D01 | Owner-confirmed account and list API compatibility | Owner-reported only |
+| D02 | Owner-confirmed refresh-token issuance and renewal | Owner-reported only |
+| D03 | Narrow, validated Zoho record in existing DPAPI vault; revocation, corruption, path and secret-log tests | Pending |
+| D04 | Bounded read adapter, trusted runtime wiring, native inbox, live owner test | Library candidate; integration pending |
+| D05 | Exact send/attachment contract, verified identity, sandbox transport | Pending; disabled |
+| D06 | Encrypted local message and attachment archive, retention/deletion | Pending |
+| D07 | Council task-linked drafts and honest limitation notices | Pending |
+| D08 | Aegis validation, Governor permission and halt integration | Pending |
+| D09 | Explicitly authorized test-to-self with exact receipt evidence | Pending |
+| D10 | Narrow standing consent, outbox recovery, safe correspondence | Pending; disabled |
+
+Retain the E01–E42 denominator; no formal gate promoted by this increment. Local encryption is not end-to-end encryption or a certified government environment. No new credentials, domain, paid subscriptions or infrastructure are required now. No automatic sending, signatures, regulated brokerage, inventory, custody, payments or binding commitments. Use only authorized communication channels and independently validated recipient and contract scope.
