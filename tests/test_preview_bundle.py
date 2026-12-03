@@ -80,6 +80,26 @@ class PreviewBundleTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_bundle(self.path,**pins)
 
+    def test_independent_manifest_pin_rejects_self_consistent_replacement(self):
+        original=self.write()
+        pin=original["manifest_sha256"]
+        self.assertEqual(original,verify_bundle(self.path,expected_manifest_sha256=pin))
+        for invalid in ("",True,"A"*64,"0"*64,"short"):
+            with self.subTest(pin=invalid),self.assertRaises(ValueError):
+                verify_bundle(self.path,expected_manifest_sha256=invalid)
+        # A different owned synthetic executable can be bundled with the same
+        # asserted build identity and internally consistent checksums.
+        for name in (CHECKSUM,GENESIS,MANIFEST):
+            (self.path/name).unlink()
+        (self.path/EXE).write_bytes(self.exe+b"replacement")
+        replacement=self.write()
+        self.assertNotEqual(replacement["manifest_sha256"],pin)
+        self.assertEqual(replacement,verify_bundle(self.path,expected_commit="a"*40,
+                         expected_tree="b"*40,expected_run=123,expected_attempt=1,
+                         expected_event="pull_request"))
+        with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            verify_bundle(self.path,expected_manifest_sha256=pin)
+
     def test_executable_tamper_even_with_rewritten_checksum(self):
         self.write()
         altered=self.exe+b"changed"
@@ -201,8 +221,24 @@ class PreviewBundleTests(unittest.TestCase):
         for name in (BUILD_REPORT,SOURCE_REPORT):
             raw=(self.path/name).read_bytes()
             self.assertEqual(value["security_reports"][name]["sha256"],sha256(raw).hexdigest())
-        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True))
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+                         expected_manifest_sha256=value["manifest_sha256"]))
+        with self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            verify_bundle(self.path,require_security_reports=True,expected_manifest_sha256="0"*64)
         self.assertFalse(value["publisher_authenticated"])
+
+    def test_verify_cli_accepts_independent_manifest_pin(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from nexus_exchange.preview_bundle import main
+        value=self.write()
+        args=["preview_bundle","verify",str(self.path),"--manifest-sha256",value["manifest_sha256"]]
+        with patch("sys.argv",args),redirect_stdout(StringIO()) as output:
+            main()
+        self.assertEqual(json.loads(output.getvalue()),value)
+        with patch("sys.argv",args[:-1]+["0"*64]),self.assertRaisesRegex(ValueError,"manifest pin mismatch"):
+            main()
 
     def test_security_report_resealed_tamper_and_missing_file_denied(self):
         from nexus_exchange.preview_security import SOURCE_REPORT

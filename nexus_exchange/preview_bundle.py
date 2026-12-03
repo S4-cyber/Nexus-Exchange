@@ -273,8 +273,13 @@ def write_bundle(directory,*,commit,tree,run_id,attempt,event,diagnostic,require
 
 
 def verify_bundle(directory,*,expected_commit=None,expected_tree=None,expected_run=None,
-                  expected_attempt=None,expected_event=None,require_security_reports=False):
-    """Validate exact bundle content and optional externally supplied build pins."""
+                  expected_attempt=None,expected_event=None,expected_manifest_sha256=None,
+                  require_security_reports=False):
+    """Validate exact bundle content and optional independently supplied CI pins.
+
+    The manifest pin is the payload digest printed in trusted CI logs, not
+    a digest obtained solely from the bundle under inspection.
+    """
     path=_directory(directory)
     _,raw_manifest=_read(path/MANIFEST,MAX_JSON_BYTES,retain=True)
     actual=_decode(raw_manifest)
@@ -311,6 +316,8 @@ def verify_bundle(directory,*,expected_commit=None,expected_tree=None,expected_r
     expected=_manifest(identity,exe,genesis,report_sha,security)
     if _canonical(actual)!=_canonical(expected):
         raise ValueError("preview manifest mismatch")
+    if expected_manifest_sha256 is not None and expected["manifest_sha256"]!=_hex(expected_manifest_sha256,64):
+        raise ValueError("preview manifest pin mismatch")
     return expected
 
 
@@ -327,6 +334,7 @@ def main():
         command.add_argument("--attempt",type=int,required=command is create)
         command.add_argument("--event",choices=_EVENTS,required=command is create)
         command.add_argument("--require-security-reports",action="store_true")
+    verify.add_argument("--manifest-sha256",help="Independently obtained trusted CI manifest payload digest")
     args=parser.parse_args()
     if args.operation=="write":
         from .genesis_diagnostic import run_diagnostic
@@ -337,6 +345,7 @@ def main():
         result=verify_bundle(args.directory,expected_commit=args.commit,
                              expected_tree=args.tree,expected_run=args.run_id,
                              expected_attempt=args.attempt,expected_event=args.event,
+                             expected_manifest_sha256=args.manifest_sha256,
                              require_security_reports=args.require_security_reports)
     print(_json(result))
 

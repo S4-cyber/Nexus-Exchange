@@ -83,3 +83,39 @@ The digest remains a consistency check, not a signature or proof of authenticity
 The writer must reject an invalid report before creating bundle metadata.
 Private isolated tests reproduced the accepted-extra case and passed after
 the fix; actual integrated tests and packaged/source parity await candidate CI.
+
+
+## Independent CI manifest pin (E37/E39/E40)
+The verifier now accepts `--manifest-sha256` (Python API:
+`expected_manifest_sha256`). Obtain this digest independently from the successful
+trusted CI job output, not from the downloaded PREVIEW.json itself. A fully
+resealed replacement can otherwise remain internally consistent with copied
+commit/tree/run identifiers. The verifier reconstructs the exact manifest from
+the actual files, checks it against PREVIEW.json, then compares the reconstructed
+payload digest against the independently supplied pin. Both v1 and v2 support
+this optional check; require security reports for current previews. It is not a
+signature, trusted publisher proof or release approval.
+
+For the verified preceding PR head `a48e4568957c18524d22193425f8be2653b732be`, Windows run
+[47112285107](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47112285107) logged the
+following observed checkout **merge commit** (distinct from the PR head), tree and
+manifest payload digest. After updating to a verifier with the new flag, run
+from a trusted source checkout against the extracted previous preview:
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --commit 82260791071c0e06797c263bd1b8bcf7d811d9b0 --tree 36b32949bbcfb9711c790c1577be332b81faeac1 --run-id 47112285107 --attempt 1 --event pull_request --manifest-sha256 1f0d95a0d39c74c5d83eed09b6730b490fc0dc4bcbc08644d7395e65a66f8608
+```
+
+The previous run executed 1,763 tests successfully; artifact
+[15723517462](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47112285107/artifacts/15723517462)
+remains an unsigned preview. Its logged executable digest is
+`98319aebd12d40dcd280fd20f6a60c934ef00ab431ff97b7f3fbbd7e364c95e5`.
+These pins are observed CI metadata, not an independently downloaded or verified
+archive in this development environment.
+
+Local checkout DNS resolution failed. One isolated test with two subcases
+(v1/v2), using a transcribed exact verifier excerpt and synthetic dependency
+doubles, failed before the new argument existed and passed after adding it.
+Python 3.10 grammar parsing passed for that isolated harness. Full exact module,
+real file validation, CLI and security-report regressions are new hosted
+verification requirements; no claim of local full-suite or independent QA.
