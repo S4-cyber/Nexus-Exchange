@@ -78,6 +78,41 @@ class SimulatedReceivablesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.guard.simulated_invoice_action("history","0"*64,invoice_id=invoice["invoice_id"])
 
+    def test_runtime_history_uses_read_only_finance_stores(self):
+        from nexus_exchange.operator_history_read import open_history
+        self.accept_note()
+        record=self.create()
+        before=self.path.read_bytes()
+        obligations=self.fixture.directory/"operator-obligations.sqlite3"
+        obligation_bytes=obligations.read_bytes()
+        with patch("nexus_exchange.operator_history_read.open_history", wraps=open_history) as opened:
+            self.assertEqual(self.history(record),record)
+            self.assertEqual(self.guard.simulated_invoice_action("find",self.plan),record)
+            self.assertEqual(self.guard.csv_obligation_action("history",self.plan,
+                obligation_id=self.obligation["obligation_id"]),self.obligation)
+            self.preview()
+        self.assertEqual({call.kwargs["table"] for call in opened.call_args_list},
+                         {"sim_invoices_v1","csv_obligations_v1"})
+        self.assertEqual(self.path.read_bytes(),before)
+        self.assertEqual(obligations.read_bytes(),obligation_bytes)
+
+    def test_finance_store_read_only_rejects_mutation_transactions(self):
+        from nexus_exchange.deliverable_obligations import ObligationStore
+        self.accept_note()
+        record=self.create()
+        obligations=self.fixture.directory/"operator-obligations.sqlite3"
+        for cls,path in ((InvoiceStore,self.path),(ObligationStore,obligations)):
+            with self.subTest(store=cls.__name__):
+                before=path.read_bytes()
+                with self.assertRaises(ValueError):
+                    cls(path,read_only=True)
+                with cls(path,existing_only=True,read_only=True) as store:
+                    with self.assertRaises(PermissionError):
+                        with store._transaction(write=True,halted=False,halt_check=None):
+                            self.fail("read-only mutation admitted")
+                self.assertEqual(path.read_bytes(),before)
+        self.assertEqual(self.history(record),record)
+
     def test_exact_partial_and_settled_balances(self):
         self.accept_note()
         record=self.create()

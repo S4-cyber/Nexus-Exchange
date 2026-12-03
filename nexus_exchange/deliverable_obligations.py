@@ -142,7 +142,14 @@ def _note(row,record,previous,sequence,seen,now):
 
 class ObligationStore:
     """Bounded local append-only note rows; hashes are not digital signatures."""
-    def __init__(self,path,*,existing_only=False):
+    def __init__(self,path,*,existing_only=False,read_only=False):
+        if type(read_only) is not bool or (read_only and existing_only is not True):
+            raise ValueError("read-only history requires existing-only mode")
+        self._read_only=read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db=open_history(path,table="csv_obligations_v1")
+            return
         if path!=":memory:":
             path=Path(path)
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
@@ -181,6 +188,8 @@ class ObligationStore:
     @contextmanager
     def _transaction(self,*,write,halted,halt_check):
         _permit(halted,halt_check)
+        if write and self._read_only:
+            raise PermissionError("read-only Operator history")
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield

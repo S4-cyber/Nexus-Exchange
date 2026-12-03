@@ -145,7 +145,14 @@ def _decode(payload,digest):
 
 class InvoiceStore:
     """One simulated invoice per saved plan and obligation; no real balances."""
-    def __init__(self,path,*,existing_only=False):
+    def __init__(self,path,*,existing_only=False,read_only=False):
+        if type(read_only) is not bool or (read_only and existing_only is not True):
+            raise ValueError("read-only history requires existing-only mode")
+        self._read_only=read_only
+        if read_only:
+            from .operator_history_read import open_history
+            self.db=open_history(path,table="sim_invoices_v1")
+            return
         if path!=":memory:":
             path=Path(path)
             if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
@@ -183,6 +190,8 @@ class InvoiceStore:
     @contextmanager
     def _transaction(self,*,write,halted,halt_check):
         _permit(halted,halt_check)
+        if write and self._read_only:
+            raise PermissionError("read-only Operator history")
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield

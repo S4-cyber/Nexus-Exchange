@@ -1,4 +1,4 @@
-"""Read-only connection boundary for retained Operator correspondence history.
+"""Read-only connection boundary for retained Operator local history.
 
 This prevents main-database writes through these connections, not arbitrary
 filesystem access or writes through other connections. It never creates or
@@ -7,7 +7,13 @@ repairs an archive, and does not authenticate the records it reads.
 from pathlib import Path
 import sqlite3
 
-_TABLES = frozenset(('operator_drafts_v1', 'operator_recipients_v1', 'operator_threads_v1'))
+_TABLES = {
+    'operator_drafts_v1': ('operator_drafts_v1',),
+    'operator_recipients_v1': ('operator_recipients_v1',),
+    'operator_threads_v1': ('operator_threads_v1',),
+    'sim_invoices_v1': ('sim_invoices_v1', 'sim_receipts_v1'),
+    'csv_obligations_v1': ('csv_obligations_v1', 'csv_obligation_notes_v1'),
+}
 
 
 def open_history(path, *, table):
@@ -25,10 +31,11 @@ def open_history(path, *, table):
         if (db.execute('PRAGMA query_only').fetchone() != (1,)
                 or db.execute('PRAGMA trusted_schema').fetchone() != (0,)):
             raise ValueError('read-only history protection unavailable')
-        rows = db.execute('SELECT type FROM main.sqlite_master WHERE name=? LIMIT 2',
-                          (table,)).fetchall()
-        if rows != [('table',)]:
-            raise ValueError('existing Operator history schema missing or ambiguous')
+        for name in _TABLES[table]:
+            rows = db.execute('SELECT type FROM main.sqlite_master WHERE name=? LIMIT 2',
+                              (name,)).fetchall()
+            if rows != [('table',)]:
+                raise ValueError('existing Operator history schema missing or ambiguous')
         return db
     except BaseException:
         db.close()

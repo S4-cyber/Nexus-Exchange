@@ -1221,7 +1221,7 @@ class RuntimeGuard:
                 return ObligationStore.empty_list(plan_id,inputs["limit"])
             if not os.path.lexists(path):
                 raise ValueError("obligation history unavailable")
-            with ObligationStore(path,existing_only=True) as store:
+            with ObligationStore(path,existing_only=True,read_only=action!="note") as store:
                 kwargs=dict(now=self._clock(),halted=self.is_set(),halt_check=self.is_set)
                 if action=="list":
                     return store.list_plan(plan_id,limit=inputs["limit"],**kwargs)
@@ -1269,7 +1269,7 @@ class RuntimeGuard:
             def opts():
                 return dict(now=self._clock(),halted=self.is_set(),halt_check=self.is_set)
             def obligation(key):
-                with ObligationStore(obligations,existing_only=True) as store:
+                with ObligationStore(obligations,existing_only=True,read_only=True) as store:
                     return store.history(plan_id,key,**opts())
             if action in ("preview","create"):
                 record=obligation(inputs["obligation_id"])
@@ -1288,7 +1288,7 @@ class RuntimeGuard:
                     return store.create(invoice,confirmed=True,**opts())
             if action=="find" and not os.path.lexists(path):
                 return None
-            with InvoiceStore(path,existing_only=True) as store:
+            with InvoiceStore(path,existing_only=True,read_only=action!="payment") as store:
                 if action=="find":
                     return store.find(plan_id,**opts())
                 record=store.history(plan_id,inputs["invoice_id"],**opts())
