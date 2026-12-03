@@ -7,6 +7,7 @@ from hashlib import sha256
 import re
 
 from .neon_visuals import PURPLE, TILE_STYLE, install_source_style, neon_heading, source_icon
+from .tile_grid import AdaptiveTileGrid
 
 
 HOLD_KEY = "scout-activity-review-required"
@@ -75,14 +76,12 @@ class SourceDashboard:
         neon_heading(parent, "Opportunity sources").pack(fill="x")
         grid = ttk.Frame(parent)
         grid.pack(fill="x", pady=(2, 2))
-        for i in range(3):
-            grid.columnconfigure(i, weight=1, uniform="sources")
-        for i, source in enumerate(self.labels):
+        for source in self.labels:
             button = ttk.Button(grid, takefocus=True, style=TILE_STYLE,
                                 image=self.icons[source], compound="left",
                                 command=lambda s=source: self.select(s))
-            button.grid(row=i // 3, column=i % 3, sticky="ew", padx=2, pady=2)
             self.tiles[source] = button
+        self.tile_layout = AdaptiveTileGrid(grid, self.tiles.values())
         self.hint = ttk.Label(parent, justify="left", wraplength=450)
         self.hint.pack(fill="x", pady=(0, 2))
         parent.bind("<Configure>", lambda event: self.hint.configure(wraplength=max(160, event.width - 20)), add="+")
@@ -127,6 +126,7 @@ class SourceDashboard:
                 value = "— · Unavailable"
             button.configure(text=name + "\n" + value)
             button.state(["selected"] if source == self.selected_source else ["!selected"])
+        self.tile_layout.refresh()
         message = "Counts are retained findings, not verified open jobs. Select a source to inspect its list."
         if not self.available:
             message = "Source activity unavailable — no counts inferred. Review Reports or local storage."
