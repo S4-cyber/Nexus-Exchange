@@ -6,6 +6,7 @@ repairs an archive, and does not authenticate the records it reads.
 """
 from pathlib import Path
 import sqlite3
+import stat
 
 _TABLES = {
     'operator_drafts_v1': ('operator_drafts_v1',),
@@ -16,16 +17,37 @@ _TABLES = {
 }
 
 
+def _history_identity(path):
+    """Check the final path entry without following a symlink or reparse point."""
+    try:
+        info = path.lstat()
+    except OSError:
+        raise ValueError('existing Operator history database required') from None
+    if (not stat.S_ISREG(info.st_mode) or
+            getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError('existing Operator history database required')
+    return info.st_dev, info.st_ino
+
+
+def _check_history_identity(path, resolved, expected):
+    # This compares path entries, not SQLite's underlying open file handle.
+    # A filesystem without file IDs cannot establish replacement detection.
+    if _history_identity(path) != expected or _history_identity(resolved) != expected:
+        raise ValueError('Operator history database changed')
+
+
 def open_history(path, *, table):
     """Open one existing local history with SQLite read-only enforcement."""
     if type(table) is not str or table not in _TABLES:
         raise ValueError('unsupported Operator history table')
     path = Path(path)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError('existing Operator history database required')
-    db = sqlite3.connect(path.resolve(strict=True).as_uri() + '?mode=ro', uri=True,
+    identity = _history_identity(path)
+    resolved = path.resolve(strict=True)
+    _check_history_identity(path, resolved, identity)
+    db = sqlite3.connect(resolved.as_uri() + '?mode=ro', uri=True,
                          timeout=5, isolation_level=None)
     try:
+        _check_history_identity(path, resolved, identity)
         db.execute('PRAGMA trusted_schema=OFF')
         db.execute('PRAGMA query_only=ON')
         if (db.execute('PRAGMA query_only').fetchone() != (1,)
@@ -36,6 +58,7 @@ def open_history(path, *, table):
                               (name,)).fetchall()
             if rows != [('table',)]:
                 raise ValueError('existing Operator history schema missing or ambiguous')
+        _check_history_identity(path, resolved, identity)
         return db
     except BaseException:
         db.close()

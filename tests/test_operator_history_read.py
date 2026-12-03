@@ -1,7 +1,10 @@
 import sqlite3
+import stat
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from nexus_exchange.operator_history_read import open_history
 
@@ -68,3 +71,43 @@ class ReadOnlyHistoryTests(unittest.TestCase):
             self.skipTest('symlink creation unavailable on this host')
         with self.assertRaises(ValueError):
             open_history(link, table='operator_drafts_v1')
+
+    def test_regular_looking_reparse_file_rejected_without_open(self):
+        self.seed('CREATE TABLE operator_drafts_v1(value TEXT);')
+        info = self.path.stat()
+        reparse = SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev,
+                                  st_ino=info.st_ino, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(Path, 'lstat', return_value=reparse), \
+                patch('nexus_exchange.operator_history_read.sqlite3.connect') as connect:
+            with self.assertRaises(ValueError):
+                open_history(self.path, table='operator_drafts_v1')
+            connect.assert_not_called()
+
+    def test_replacement_during_connection_rejected_and_closed(self):
+        self.seed('CREATE TABLE operator_drafts_v1(value TEXT);')
+        original = self.path.with_name('original.sqlite3')
+        replacement = self.path.with_name('replacement.sqlite3')
+        with sqlite3.connect(replacement) as db:
+            db.execute('CREATE TABLE operator_drafts_v1(value TEXT)')
+            db.execute("INSERT INTO operator_drafts_v1 VALUES ('replacement')")
+        db.close()
+        if not self.path.stat().st_ino or not replacement.stat().st_ino:
+            self.skipTest('filesystem file identity unavailable')
+        connect = sqlite3.connect
+        opened = []
+        def swap(*args, **kwargs):
+            self.path.rename(original)
+            replacement.rename(self.path)
+            result = connect(*args, **kwargs)
+            opened.append(result)
+            return result
+        try:
+            with patch('nexus_exchange.operator_history_read.sqlite3.connect', side_effect=swap):
+                with self.assertRaisesRegex(ValueError, 'history database changed'):
+                    open_history(self.path, table='operator_drafts_v1')
+            self.assertEqual(len(opened), 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                opened[0].execute('SELECT 1')
+        finally:
+            for db in opened:
+                db.close()
