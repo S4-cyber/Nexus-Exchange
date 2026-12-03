@@ -71,3 +71,15 @@ runtime; the complete new integration scenarios and changed same-plan test have 
 been run locally because repository checkout is blocked by DNS. New tests require
 full exact-head hosted regression and independent QA before acceptance. No production
 code or workflow changes are included in this patch.
+
+
+## Exact v1 diagnostic schema
+The verifier now rejects unknown or missing fields even if a report has been
+resealed with a matching SHA-256. In particular, a contradictory extra
+production/delivery claim cannot ride alongside the fixed false authority
+flags. The producer and its 37-check sequence are unchanged. Future schema
+extensions require an explicitly reviewed version and validator update.
+The digest remains a consistency check, not a signature or proof of authenticity.
+The writer must reject an invalid report before creating bundle metadata.
+Private isolated tests reproduced the accepted-extra case and passed after
+the fix; actual integrated tests and packaged/source parity await candidate CI.

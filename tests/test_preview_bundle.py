@@ -54,6 +54,19 @@ class PreviewBundleTests(unittest.TestCase):
             with self.subTest(altered=altered),self.assertRaises(ValueError):
                 verify_genesis_self_test(altered)
 
+    def test_exact_v1_schema(self):
+        data=report()
+        self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
+        for changes in (dict(production_ready=True),dict(send_enabled=True),dict(extra=False),
+                        dict(metadata={"external_authority": True})):
+            with self.subTest(changes=changes),self.assertRaisesRegex(ValueError,"schema"):
+                verify_genesis_self_test(report(**changes))
+        for key in ("restored_database_count","mode","hypothetical_gross_cents","external_authority"):
+            altered={k:v for k,v in data.items() if k not in (key,"report_sha256")}
+            altered["report_sha256"]=sha256(_json(altered).encode("ascii")).hexdigest()
+            with self.subTest(missing=key),self.assertRaisesRegex(ValueError,"schema"):
+                verify_genesis_self_test(altered)
+
     def test_consistent_bundle_and_explicit_external_build_pins(self):
         value=self.write()
         self.assertEqual(value,verify_bundle(self.path,expected_commit="a"*40,
@@ -126,7 +139,8 @@ class PreviewBundleTests(unittest.TestCase):
 
     def test_invalid_diagnostic_precedes_metadata_writes(self):
         for data in (report(external_requests=1),report(checks=[]),report(funds_available=True),
-                     report(hypothetical_reinvestment_cents=15001),dict(report(),report_sha256="0"*64)):
+                     report(hypothetical_reinvestment_cents=15001),report(production_ready=True),
+                     dict(report(),report_sha256="0"*64)):
             with self.assertRaises(ValueError):
                 self.write(data)
         for name in (CHECKSUM,GENESIS,MANIFEST):

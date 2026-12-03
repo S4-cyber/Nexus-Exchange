@@ -181,6 +181,16 @@ def _directory(value):
 
 def _diagnostic(raw):
     data=_decode(raw)
+    expected={"external_requests":0,"fixture_transport_calls":1,"council_attempts":2,
+        "correspondence_event_count":1,
+        "assumption_references":17,"independently_verified_assumptions":0,
+        "modeled_pre_payment_exposure_cents":0,"modeled_probability_adjusted_net_cents":12000,
+        "hypothetical_gross_cents":20000,"hypothetical_received_cents":20000,
+        "hypothetical_outstanding_cents":0,"hypothetical_protected_reserve_cents":5000,
+        "hypothetical_reinvestment_cents":15000}
+    if set(data)!={"format","mode","checks","report_sha256","restored_database_count",
+                  *_DIAGNOSTIC_FLAGS,*_DIAGNOSTIC_IDS,*expected}:
+        raise ValueError("invalid owned Genesis diagnostic schema")
     claimed=data.get("report_sha256")
     _hex(claimed,64)
     if (_digest(_json({k:v for k,v in data.items() if k!="report_sha256"}).encode("ascii"))!=claimed
@@ -198,13 +208,6 @@ def _diagnostic(raw):
     restored=data.get("restored_database_count")
     if type(restored) is not int or not 1<=restored<=64:
         raise ValueError("invalid restored database count")
-    expected={"external_requests":0,"fixture_transport_calls":1,"council_attempts":2,
-        "correspondence_event_count":1,
-        "assumption_references":17,"independently_verified_assumptions":0,
-        "modeled_pre_payment_exposure_cents":0,"modeled_probability_adjusted_net_cents":12000,
-        "hypothetical_gross_cents":20000,"hypothetical_received_cents":20000,
-        "hypothetical_outstanding_cents":0,"hypothetical_protected_reserve_cents":5000,
-        "hypothetical_reinvestment_cents":15000}
     if any(type(data.get(k)) is not int or data[k]!=v for k,v in expected.items()):
         raise ValueError("unexpected owned Genesis diagnostic results")
     return claimed
