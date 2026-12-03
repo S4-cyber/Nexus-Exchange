@@ -230,7 +230,7 @@ def main(*, data_directory=None, gui_smoke=False):
     home, research, reports, accounts, settings, help_page = pages.values()
 
     def heading(parent, text):
-        ttk.Label(parent, text=text, font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(5, 3))
+        ttk.Label(parent, text=text, style="Section.TLabel", font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(5, 3))
 
     def action_row(parent):
         row = ttk.Frame(parent)
@@ -1820,7 +1820,7 @@ def main(*, data_directory=None, gui_smoke=False):
 
     safety_buttons = ttk.Frame(chrome.safety)
     safety_buttons.pack(fill="x")
-    ttk.Label(safety_buttons, image=logo, compound="left", text=" Nexus Exchange", font=("Segoe UI", 15, "bold")).pack(side="left")
+    ttk.Label(safety_buttons, image=logo, compound="left", text=" Nexus Exchange", style="Header.TLabel", font=("Segoe UI", 15, "bold")).pack(side="left")
     halt_button = ttk.Button(safety_buttons, text="Emergency halt", command=halt, style="Halt.TButton")
     halt_button.pack(side="right")
     resume_button = ttk.Button(settings, text="Resume offline", command=resume)
