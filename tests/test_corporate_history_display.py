@@ -31,9 +31,11 @@ def link(**changes):
 class HistoryDisplayTests(unittest.TestCase):
     def test_empty_and_explicit_choices(self):
         self.assertEqual(history_choices((), plan_id=PLAN, supplier_key=SUPPLIER), ((), ()))
-        rows, labels = history_choices((link(), link(recipient_id='6'*64, thread_id=link()['thread_id'])),
+        rows, labels = history_choices((link(), link(recipient_id='6'*64)),
                                       plan_id=PLAN, supplier_key=SUPPLIER)
         self.assertEqual(len(rows), 2)
+        self.assertNotEqual(rows[0]['thread_id'], rows[1]['thread_id'])
+        self.assertNotEqual(rows[0]['recipient_id'], rows[1]['recipient_id'])
         self.assertNotEqual(labels[0], labels[1])
         self.assertIn('unverified', labels[0])
         self.assertNotIn(PLAN, labels[0])
@@ -47,9 +49,10 @@ class HistoryDisplayTests(unittest.TestCase):
 
     def test_ambiguous_or_incomplete_candidates(self):
         for rows in ([link()], (link(), link()), (link(),)*101,
-                     (link(), link(recipient_id='6'*64)),
+                     (link(), link(thread_created_at='2026-12-02T00:00:01.000000+00:00')),
+                     (link(), link(recipient_id='6'*64, thread_id=link()['thread_id'])),
                      (link(), link(recipient_id='6'*64, profile_revision='0'*64))):
-            with self.assertRaises(ValueError):
+            with self.subTest(rows=rows[:2], count=len(rows)), self.assertRaises(ValueError):
                 history_choices(rows, plan_id=PLAN, supplier_key=SUPPLIER)
 
     def test_revalidation_can_detect_thread_drift(self):
