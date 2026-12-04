@@ -1,7 +1,7 @@
 """Owner-side composite inspection for one declared CPU reasoning workload.
 
 No execution, model loading, resource reservation or authority. Child inspections
-are not an atomic snapshot; referenced evidence and loader behavior remain
+are not an atomic snapshot; evidence authenticity and loader behavior remain
 unverified. The owner controls local directories, pins and report callback.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ from time import monotonic
 from .model_pack import PackInspection, inspect_pack
 from .runtime_bundle import RuntimeInspection, inspect_runtime
 from .dependency_review import DependencyReview, review_dependencies
+from .dependency_evidence import DependencyEvidenceInspection, inspect_dependency_evidence
 from .hardware_capacity import CapacityAssessment, assess_capacity
 
 
@@ -25,6 +26,7 @@ class OperatorInspection:
     pack: PackInspection
     runtime: RuntimeInspection
     dependency_review: DependencyReview
+    dependency_evidence: DependencyEvidenceInspection
     capacity: CapacityAssessment
     requirements_pin: str
     state: str
@@ -65,12 +67,14 @@ def _requirements(raw, model_pin, runtime_pin):
 
 def inspect_operator(*, model_directory, runtime_directory, model_manifest, model_pin,
                      runtime_manifest, runtime_pin, dependency_policy, dependency_pin,
-                     requirements_raw, requirements_pin, host_report, model_budget,
+                     windows_build, evidence_records, requirements_raw, requirements_pin,
+                     host_report, model_budget,
                      runtime_budget, timeout_seconds, approved=None, halt_check=None):
     """Run all read-only checks in order, with one cooperative time budget.
 
     host_report is trusted owner-side code returning recent report bytes, called
     once after expensive file inspection. No callback or input from model output.
+    Windows build and evidence records are mandatory owner-supplied declarations.
     Even a FIT_ESTIMATE cannot authorize execution. Blocking IO or a blocking
     report callback is not forcibly interrupted; containment is a separate gate.
     """
@@ -137,10 +141,20 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
     if (review.policy_sha256, review.runtime_sha256, review.model_manifest_sha256) != (
             dependency_pin, runtime_pin, model_pin):
         raise ValueError('OPERATOR_PREFLIGHT_REVIEW_SCOPE')
+    evidence = inspect_dependency_evidence(dependency_policy, expected_sha256=dependency_pin,
+        runtime_sha256=runtime.runtime_sha256, model_manifest_sha256=pack.manifest_sha256,
+        revision=runtime.revision, windows_build=windows_build, records=evidence_records,
+        **common)
+    check()
+    if (evidence.policy_sha256, evidence.runtime_sha256, evidence.model_manifest_sha256,
+            evidence.revision, evidence.windows_build, evidence.record_count) != (
+            dependency_pin, runtime_pin, model_pin, runtime.revision, windows_build,
+            review.external_count):
+        raise ValueError('OPERATOR_PREFLIGHT_EVIDENCE_SCOPE')
     raw = host_report()
     check()
     capacity = assess_capacity(raw, pack, requirements, now=datetime.now(timezone.utc), **common)
     check()
     if (capacity.manifest_sha256, capacity.runtime_sha256) != (model_pin, runtime_pin):
         raise ValueError('OPERATOR_PREFLIGHT_CAPACITY_SCOPE')
-    return OperatorInspection(pack, runtime, review, capacity, requirements_pin, capacity.state)
+    return OperatorInspection(pack, runtime, review, evidence, capacity, requirements_pin, capacity.state)

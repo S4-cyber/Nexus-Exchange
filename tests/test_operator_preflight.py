@@ -20,7 +20,9 @@ class OperatorPreflightTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.model = b'model'
         self.runtime = b'runtime'
-        self.policy = b'policy'
+        self.policy = json.dumps(dict(schema=1, runtime_sha256=digest(self.runtime),
+            model_manifest_sha256=digest(self.model), revision='a'*40, platform='windows-x64',
+            imports=[dict(binary='llama-cli.exe', dlls=[])], external=[])).encode()
         self.requirements = json.dumps(dict(manifest_sha256=digest(self.model),
             runtime_sha256=digest(self.runtime), compute='cpu', cpu_threads=2,
             ram_mib=4096, disk_mib=1024, vram_mib=0)).encode()
@@ -31,7 +33,8 @@ class OperatorPreflightTests(unittest.TestCase):
             platform='windows-x64', static_imports=(('llama-cli.exe', ()),),
             unbundled_imports=())
         self.review = SimpleNamespace(policy_sha256=digest(self.policy),
-            runtime_sha256=digest(self.runtime), model_manifest_sha256=digest(self.model))
+            runtime_sha256=digest(self.runtime), model_manifest_sha256=digest(self.model),
+            external_count=0)
         self.capacity = SimpleNamespace(manifest_sha256=digest(self.model),
             runtime_sha256=digest(self.runtime), state='FIT_ESTIMATE')
         self.calls = Mock()
@@ -50,6 +53,7 @@ class OperatorPreflightTests(unittest.TestCase):
             runtime_manifest=self.runtime, runtime_pin=digest(self.runtime),
             dependency_policy=self.policy, dependency_pin=digest(self.policy),
             requirements_raw=self.requirements, requirements_pin=digest(self.requirements),
+            windows_build='10.0.26100.1234', evidence_records={},
             host_report=self.calls.report, model_budget=4096, runtime_budget=4096,
             timeout_seconds=30, approved=True, halt_check=lambda: False)
         args.update(updates)
@@ -60,6 +64,8 @@ class OperatorPreflightTests(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls.mock_calls], ['inspect_pack',
             'inspect_runtime', 'review_dependencies', 'report', 'assess_capacity'])
         self.assertIs(result.capacity, self.capacity)
+        self.assertEqual(result.dependency_evidence.record_count, 0)
+        self.assertFalse(result.dependency_evidence.binary_bytes_verified)
         self.assertEqual(result.state, 'FIT_ESTIMATE')
         self.assertFalse(result.execution_authority)
         self.assertFalse(result.external_authority)
@@ -134,6 +140,7 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
     def test_real_fixture_files_and_fresh_capacity(self):
         from datetime import datetime, timezone
         from test_pe_preflight import fixture_pe
+        from test_pe_imports import import_fixture
         from test_runtime_build_lock import fixture_lock, encode
 
         with tempfile.TemporaryDirectory() as directory:
@@ -145,7 +152,7 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
             (model_dir / 'weights.gguf').write_bytes(weights)
             model = encode(dict(schema=1, capability='reasoning', backend='llama_cpp',
                 revision='b'*40, files=[dict(name='weights.gguf', size=len(weights), sha256=digest(weights))]))
-            files = {'llama-cli.exe': fixture_pe(), 'ggml.dll': fixture_pe(True),
+            files = {'llama-cli.exe': import_fixture((b'kernel32.dll',)), 'ggml.dll': fixture_pe(True),
                      'LICENSE.txt': b'fixture license'}
             def rows():
                 return [dict(name=n, size=len(d), sha256=digest(d)) for n, d in files.items()]
@@ -154,9 +161,15 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
                 (runtime_dir / name).write_bytes(data)
             runtime = encode(dict(schema=1, backend='llama_cpp', platform='windows-x64',
                 revision='a'*40, model_manifest_sha256=digest(model), files=rows()))
-            policy = encode(dict(schema=1, runtime_sha256=digest(runtime),
-                model_manifest_sha256=digest(model), revision='a'*40, platform='windows-x64',
-                imports=[dict(binary=n, dlls=[]) for n in ('ggml.dll', 'llama-cli.exe')], external=[]))
+            scope = dict(runtime_sha256=digest(runtime), model_manifest_sha256=digest(model),
+                revision='a'*40, platform='windows-x64')
+            build = '10.0.26100.1234'
+            record = encode(dict(schema=1, **scope, name='kernel32.dll', windows_build=build,
+                resolved_name='kernel32.dll', resolved_sha256='d'*64))
+            policy = encode(dict(schema=1, **scope,
+                imports=[dict(binary='ggml.dll', dlls=[]),
+                         dict(binary='llama-cli.exe', dlls=['kernel32.dll'])],
+                external=[dict(name='kernel32.dll', evidence_sha256=digest(record))]))
             requirements = encode(dict(manifest_sha256=digest(model), runtime_sha256=digest(runtime),
                 compute='cpu', cpu_threads=2, ram_mib=4096, disk_mib=1024, vram_mib=0))
             def report():
@@ -168,7 +181,8 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
                 model_manifest=model, model_pin=digest(model), runtime_manifest=runtime,
                 runtime_pin=digest(runtime), dependency_policy=policy, dependency_pin=digest(policy),
                 requirements_raw=requirements, requirements_pin=digest(requirements),
-                host_report=callback, model_budget=4096, runtime_budget=8192,
+                windows_build=build, evidence_records={'kernel32.dll': record},
+                host_report=callback, model_budget=4096, runtime_budget=65536,
                 timeout_seconds=30, approved=True, halt_check=lambda: False)
             result = inspect_operator(**args)
             self.assertEqual(result.state, 'FIT_ESTIMATE')
@@ -176,7 +190,13 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
             self.assertFalse(result.runtime.runtime_validated)
             self.assertFalse(result.pack.model_validated)
             self.assertFalse(result.dependency_review.loader_verified)
+            self.assertEqual(result.dependency_evidence.record_count, 1)
+            self.assertFalse(result.dependency_evidence.evidence_authenticated)
             callback.assert_called_once_with()
+            callback.reset_mock()
+            with self.assertRaises(ValueError):
+                inspect_operator(**dict(args, evidence_records={}))
+            callback.assert_not_called()
             callback.reset_mock()
             (model_dir / 'weights.gguf').write_bytes(weights[:-1] + b'x')
             with self.assertRaises(ValueError):
