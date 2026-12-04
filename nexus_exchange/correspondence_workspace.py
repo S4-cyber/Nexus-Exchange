@@ -186,6 +186,25 @@ class CorrespondenceWorkspace:
                     historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
 
 
+    def retain_followup(self, record, archive, expected, *, now, confirmed=None):
+        """Bind a protected local snapshot to the exact reviewed thread.
+
+        Trusted caller owns the archive, clock and writer serialization.
+        No thread event is registered and no message is transmitted.
+        """
+        from .diplomat_followup import retain_reviewed_followup
+        return retain_reviewed_followup(archive, expected,
+            preview=lambda:self.preview_followup(record), permit=self.workspace._permit,
+            now=now, confirmed=confirmed)
+
+    def recall_followup(self, record, archive, expected, *, now, confirmed=None):
+        """Recall only a snapshot matching the current canonical local preview."""
+        from .diplomat_followup import recall_reviewed_followup
+        return recall_reviewed_followup(archive, expected,
+            preview=lambda:self.preview_followup(record), permit=self.workspace._permit,
+            now=now, confirmed=confirmed)
+
+
     def export_followup(self, record, path, expected, *, confirmed=None):
         """Export exact reviewed bytes; return a separate local event preview."""
         self.workspace._permit()
