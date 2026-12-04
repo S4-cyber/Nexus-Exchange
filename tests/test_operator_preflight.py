@@ -38,6 +38,9 @@ class OperatorPreflightTests(unittest.TestCase):
         self.capacity = SimpleNamespace(manifest_sha256=digest(self.model),
             runtime_sha256=digest(self.runtime), state='FIT_ESTIMATE')
         self.calls = Mock()
+        observer = patch('nexus_exchange.windows_build._observe', return_value='10.0.26100.1234')
+        self.observe = observer.start()
+        self.addCleanup(observer.stop)
         for name, result in [('inspect_pack', self.pack), ('inspect_runtime', self.bundle),
                              ('review_dependencies', self.review), ('assess_capacity', self.capacity)]:
             child = Mock(return_value=result)
@@ -65,6 +68,9 @@ class OperatorPreflightTests(unittest.TestCase):
         self.assertEqual([c[0] for c in self.calls.mock_calls], ['inspect_pack',
             'inspect_runtime', 'review_dependencies', 'report', 'assess_capacity'])
         self.assertIs(result.capacity, self.capacity)
+        self.assertEqual(self.observe.call_count, 4)
+        self.assertEqual(result.windows_build_observation.windows_build, '10.0.26100.1234')
+        self.assertFalse(result.windows_build_observation.os_attested)
         self.assertEqual(result.dependency_evidence.record_count, 0)
         self.assertEqual(result.dependency_binding.measurement.file_count, 0)
         self.assertIs(result.dependency_binding.evidence, result.dependency_evidence)
@@ -89,6 +95,7 @@ class OperatorPreflightTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(error):
                 self.run_preflight(**changes)
         self.assertEqual(self.calls.mock_calls, [])
+        self.observe.assert_not_called()
 
     def test_cpu_scope_and_duplicate_fields(self):
         for raw in (self.requirements.replace(b'"cpu"', b'"cuda"'),
@@ -122,10 +129,34 @@ class OperatorPreflightTests(unittest.TestCase):
         self.calls.inspect_runtime.assert_not_called()
 
     def test_shared_deadline_expires_between_stages(self):
-        with patch('nexus_exchange.operator_preflight.monotonic', side_effect=[0, 0, 0, 31]):
+        clock = Mock(return_value=0)
+        def inspect(*args, **kwargs):
+            clock.return_value = 31
+            return self.pack
+        self.calls.inspect_pack.side_effect = inspect
+        with patch('nexus_exchange.operator_preflight.monotonic', clock):
             with self.assertRaises(TimeoutError):
                 self.run_preflight()
         self.calls.inspect_runtime.assert_not_called()
+
+    def test_wrong_initial_build_stops_before_file_inspection(self):
+        self.observe.return_value = '10.0.26000.1'
+        with self.assertRaisesRegex(ValueError, 'WINDOWS_BUILD_MISMATCH'):
+            self.run_preflight()
+        self.assertEqual(self.calls.mock_calls, [])
+
+    def test_changed_build_after_capacity_prevents_receipt(self):
+        self.observe.side_effect = ['10.0.26100.1234'] * 3 + ['10.0.26100.1235']
+        with self.assertRaisesRegex(ValueError, 'WINDOWS_BUILD_MISMATCH'):
+            self.run_preflight()
+        self.calls.assess_capacity.assert_called_once()
+        self.assertEqual(self.observe.call_count, 4)
+
+    def test_unsupported_os_stops_before_file_inspection(self):
+        self.observe.side_effect = ValueError('WINDOWS_BUILD_UNSUPPORTED')
+        with self.assertRaisesRegex(ValueError, 'WINDOWS_BUILD_UNSUPPORTED'):
+            self.run_preflight()
+        self.assertEqual(self.calls.mock_calls, [])
 
     def test_insufficient_capacity_is_not_a_fit(self):
         self.capacity.state = 'INSUFFICIENT'
@@ -141,7 +172,8 @@ class OperatorPreflightTests(unittest.TestCase):
 
 
 class OperatorPreflightIntegrationTests(unittest.TestCase):
-    def test_real_fixture_files_and_fresh_capacity(self):
+    @patch('nexus_exchange.windows_build._observe', return_value='10.0.26100.1234')
+    def test_real_fixture_files_and_fresh_capacity(self, observe):
         from datetime import datetime, timezone
         from test_pe_preflight import fixture_pe
         from test_pe_imports import import_fixture
@@ -204,6 +236,9 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
             self.assertEqual(result.dependency_binding.measurement.files,
                              (('kernel32.dll', digest(dll_bytes)),))
             self.assertFalse(result.dependency_binding.os_build_verified)
+            self.assertEqual(result.windows_build_observation.windows_build, build)
+            self.assertFalse(result.windows_build_observation.loader_verified)
+            self.assertEqual(observe.call_count, 4)
             callback.assert_called_once_with()
             callback.reset_mock()
             with self.assertRaises(ValueError):

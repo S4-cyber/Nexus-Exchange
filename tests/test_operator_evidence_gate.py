@@ -13,6 +13,7 @@ class GateTests(unittest.TestCase):
         self.root=Path(tmp.name); self.model=b'model'; self.runtime=b'runtime'
         self.scope=dict(runtime_sha256=pin(self.runtime),model_manifest_sha256=pin(self.model),revision='a'*40,platform='windows-x64')
         self.build='10.0.26100.1234'; self.name='kernel32.dll'
+        observer=patch('nexus_exchange.windows_build._observe',return_value=self.build); observer.start(); self.addCleanup(observer.stop)
         self.dll=b'synthetic dependency bytes'; (self.root/self.name).write_bytes(self.dll)
         self.record=enc(dict(schema=1,**self.scope,name=self.name,windows_build=self.build,resolved_name=self.name,resolved_sha256=pin(self.dll)))
         self.policy=enc(dict(schema=1,**self.scope,imports=[dict(binary='llama-cli.exe',dlls=[self.name])],external=[dict(name=self.name,evidence_sha256=pin(self.record))]))

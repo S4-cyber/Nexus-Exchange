@@ -20,6 +20,7 @@ from .dependency_review import DependencyReview, review_dependencies
 from .dependency_evidence import DependencyEvidenceInspection
 from .dependency_binding import DependencyBindingInspection, inspect_dependency_binding
 from .hardware_capacity import CapacityAssessment, assess_capacity
+from .windows_build import WindowsBuildObservation, inspect_windows_build
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +31,7 @@ class OperatorInspection:
     dependency_evidence: DependencyEvidenceInspection
     dependency_binding: DependencyBindingInspection
     capacity: CapacityAssessment
+    windows_build_observation: WindowsBuildObservation
     requirements_pin: str
     state: str
     launch_ready: bool = field(default=False, init=False)
@@ -77,7 +79,9 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
 
     host_report is trusted owner-side code returning recent report bytes, called
     once after expensive file inspection. No callback or input from model output.
-    Windows build and evidence records are mandatory owner-supplied declarations.
+    Windows build is an owner-supplied expectation, checked against two stable
+    local observations before file inspection and again before returning.
+    Evidence records remain mandatory owner-supplied declarations.
     The dependency directory is an owner-selected local root; its measured files
     need not be the files the OS loader would resolve. No OS attestation.
     Even a FIT_ESTIMATE cannot authorize execution. Blocking IO or a blocking
@@ -126,6 +130,8 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
     if not callable(host_report):
         raise ValueError('OPERATOR_PREFLIGHT_REPORT_CALLBACK')
     common = dict(approved=True, halt_check=child_halt)
+    initial_build = inspect_windows_build(windows_build, **common)
+    check()
     pack = inspect_pack(model_directory, model_manifest, expected_sha256=model_pin,
                         byte_budget=model_budget, timeout_seconds=remaining(), **common)
     check()
@@ -167,5 +173,9 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
     check()
     if (capacity.manifest_sha256, capacity.runtime_sha256) != (model_pin, runtime_pin):
         raise ValueError('OPERATOR_PREFLIGHT_CAPACITY_SCOPE')
+    final_build = inspect_windows_build(windows_build, **common)
+    check()
+    if initial_build != final_build or final_build.windows_build != evidence.windows_build:
+        raise ValueError('OPERATOR_PREFLIGHT_WINDOWS_BUILD_SCOPE')
     return OperatorInspection(pack, runtime, review, evidence, binding, capacity,
-                              requirements_pin, capacity.state)
+                              final_build, requirements_pin, capacity.state)
