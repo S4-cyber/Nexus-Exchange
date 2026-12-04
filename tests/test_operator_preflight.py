@@ -54,6 +54,7 @@ class OperatorPreflightTests(unittest.TestCase):
             dependency_policy=self.policy, dependency_pin=digest(self.policy),
             requirements_raw=self.requirements, requirements_pin=digest(self.requirements),
             windows_build='10.0.26100.1234', evidence_records={},
+            dependency_directory=self.root, dependency_budget=4096,
             host_report=self.calls.report, model_budget=4096, runtime_budget=4096,
             timeout_seconds=30, approved=True, halt_check=lambda: False)
         args.update(updates)
@@ -65,6 +66,9 @@ class OperatorPreflightTests(unittest.TestCase):
             'inspect_runtime', 'review_dependencies', 'report', 'assess_capacity'])
         self.assertIs(result.capacity, self.capacity)
         self.assertEqual(result.dependency_evidence.record_count, 0)
+        self.assertEqual(result.dependency_binding.measurement.file_count, 0)
+        self.assertIs(result.dependency_binding.evidence, result.dependency_evidence)
+        self.assertFalse(result.dependency_binding.loader_verified)
         self.assertFalse(result.dependency_evidence.binary_bytes_verified)
         self.assertEqual(result.state, 'FIT_ESTIMATE')
         self.assertFalse(result.execution_authority)
@@ -148,6 +152,10 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
             model_dir, runtime_dir = root / 'model', root / 'runtime'
             model_dir.mkdir()
             runtime_dir.mkdir()
+            dependency_dir = root / 'dependencies'
+            dependency_dir.mkdir()
+            dll_bytes = b'synthetic external dependency, never loaded'
+            (dependency_dir / 'kernel32.dll').write_bytes(dll_bytes)
             weights = b'GGUF\x03\x00\x00\x00' + b'synthetic weights, not a usable model'
             (model_dir / 'weights.gguf').write_bytes(weights)
             model = encode(dict(schema=1, capability='reasoning', backend='llama_cpp',
@@ -165,7 +173,7 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
                 revision='a'*40, platform='windows-x64')
             build = '10.0.26100.1234'
             record = encode(dict(schema=1, **scope, name='kernel32.dll', windows_build=build,
-                resolved_name='kernel32.dll', resolved_sha256='d'*64))
+                resolved_name='kernel32.dll', resolved_sha256=digest(dll_bytes)))
             policy = encode(dict(schema=1, **scope,
                 imports=[dict(binary='ggml.dll', dlls=[]),
                          dict(binary='llama-cli.exe', dlls=['kernel32.dll'])],
@@ -182,6 +190,7 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
                 runtime_pin=digest(runtime), dependency_policy=policy, dependency_pin=digest(policy),
                 requirements_raw=requirements, requirements_pin=digest(requirements),
                 windows_build=build, evidence_records={'kernel32.dll': record},
+                dependency_directory=dependency_dir, dependency_budget=4096,
                 host_report=callback, model_budget=4096, runtime_budget=65536,
                 timeout_seconds=30, approved=True, halt_check=lambda: False)
             result = inspect_operator(**args)
@@ -192,12 +201,20 @@ class OperatorPreflightIntegrationTests(unittest.TestCase):
             self.assertFalse(result.dependency_review.loader_verified)
             self.assertEqual(result.dependency_evidence.record_count, 1)
             self.assertFalse(result.dependency_evidence.evidence_authenticated)
+            self.assertEqual(result.dependency_binding.measurement.files,
+                             (('kernel32.dll', digest(dll_bytes)),))
+            self.assertFalse(result.dependency_binding.os_build_verified)
             callback.assert_called_once_with()
             callback.reset_mock()
             with self.assertRaises(ValueError):
                 inspect_operator(**dict(args, evidence_records={}))
             callback.assert_not_called()
             callback.reset_mock()
+            (dependency_dir / 'kernel32.dll').write_bytes(b'changed dependency')
+            with self.assertRaises(ValueError):
+                inspect_operator(**args)
+            callback.assert_not_called()
+            (dependency_dir / 'kernel32.dll').write_bytes(dll_bytes)
             (model_dir / 'weights.gguf').write_bytes(weights[:-1] + b'x')
             with self.assertRaises(ValueError):
                 inspect_operator(**args)

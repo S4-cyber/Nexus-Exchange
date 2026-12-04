@@ -17,7 +17,8 @@ from time import monotonic
 from .model_pack import PackInspection, inspect_pack
 from .runtime_bundle import RuntimeInspection, inspect_runtime
 from .dependency_review import DependencyReview, review_dependencies
-from .dependency_evidence import DependencyEvidenceInspection, inspect_dependency_evidence
+from .dependency_evidence import DependencyEvidenceInspection
+from .dependency_binding import DependencyBindingInspection, inspect_dependency_binding
 from .hardware_capacity import CapacityAssessment, assess_capacity
 
 
@@ -27,6 +28,7 @@ class OperatorInspection:
     runtime: RuntimeInspection
     dependency_review: DependencyReview
     dependency_evidence: DependencyEvidenceInspection
+    dependency_binding: DependencyBindingInspection
     capacity: CapacityAssessment
     requirements_pin: str
     state: str
@@ -67,7 +69,8 @@ def _requirements(raw, model_pin, runtime_pin):
 
 def inspect_operator(*, model_directory, runtime_directory, model_manifest, model_pin,
                      runtime_manifest, runtime_pin, dependency_policy, dependency_pin,
-                     windows_build, evidence_records, requirements_raw, requirements_pin,
+                     windows_build, evidence_records, dependency_directory, dependency_budget,
+                     requirements_raw, requirements_pin,
                      host_report, model_budget,
                      runtime_budget, timeout_seconds, approved=None, halt_check=None):
     """Run all read-only checks in order, with one cooperative time budget.
@@ -75,12 +78,15 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
     host_report is trusted owner-side code returning recent report bytes, called
     once after expensive file inspection. No callback or input from model output.
     Windows build and evidence records are mandatory owner-supplied declarations.
+    The dependency directory is an owner-selected local root; its measured files
+    need not be the files the OS loader would resolve. No OS attestation.
     Even a FIT_ESTIMATE cannot authorize execution. Blocking IO or a blocking
     report callback is not forcibly interrupted; containment is a separate gate.
     """
     if (type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 1800 or
             type(model_budget) is not int or not 1 <= model_budget <= 256*1024**3 or
-            type(runtime_budget) is not int or not 1 <= runtime_budget <= 8*1024**3):
+            type(runtime_budget) is not int or not 1 <= runtime_budget <= 8*1024**3 or
+            type(dependency_budget) is not int or not 1 <= dependency_budget <= 8*1024**3):
         raise ValueError('OPERATOR_PREFLIGHT_BUDGET')
     deadline = monotonic() + timeout_seconds
 
@@ -113,7 +119,7 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
                             (requirements_raw, requirements_pin, 4096)):
         _pin(raw, pin, limit)
     requirements = _requirements(requirements_raw, model_pin, runtime_pin)
-    for directory in (model_directory, runtime_directory):
+    for directory in (model_directory, runtime_directory, dependency_directory):
         path = Path(directory)
         if not path.is_absolute() or str(path).startswith(('//', '\\\\')):
             raise ValueError('OPERATOR_PREFLIGHT_LOCAL_DIRECTORY')
@@ -141,20 +147,25 @@ def inspect_operator(*, model_directory, runtime_directory, model_manifest, mode
     if (review.policy_sha256, review.runtime_sha256, review.model_manifest_sha256) != (
             dependency_pin, runtime_pin, model_pin):
         raise ValueError('OPERATOR_PREFLIGHT_REVIEW_SCOPE')
-    evidence = inspect_dependency_evidence(dependency_policy, expected_sha256=dependency_pin,
-        runtime_sha256=runtime.runtime_sha256, model_manifest_sha256=pack.manifest_sha256,
-        revision=runtime.revision, windows_build=windows_build, records=evidence_records,
-        **common)
+    binding = inspect_dependency_binding(dependency_directory, dependency_policy,
+        expected_sha256=dependency_pin, runtime_sha256=runtime.runtime_sha256,
+        model_manifest_sha256=pack.manifest_sha256, revision=runtime.revision,
+        windows_build=windows_build, records=evidence_records, byte_budget=dependency_budget,
+        timeout_seconds=remaining(), **common)
     check()
+    evidence = binding.evidence
     if (evidence.policy_sha256, evidence.runtime_sha256, evidence.model_manifest_sha256,
             evidence.revision, evidence.windows_build, evidence.record_count) != (
             dependency_pin, runtime_pin, model_pin, runtime.revision, windows_build,
             review.external_count):
         raise ValueError('OPERATOR_PREFLIGHT_EVIDENCE_SCOPE')
+    if tuple(name for name, _, _ in binding.bindings) != runtime.unbundled_imports:
+        raise ValueError('OPERATOR_PREFLIGHT_BINDING_SCOPE')
     raw = host_report()
     check()
     capacity = assess_capacity(raw, pack, requirements, now=datetime.now(timezone.utc), **common)
     check()
     if (capacity.manifest_sha256, capacity.runtime_sha256) != (model_pin, runtime_pin):
         raise ValueError('OPERATOR_PREFLIGHT_CAPACITY_SCOPE')
-    return OperatorInspection(pack, runtime, review, evidence, capacity, requirements_pin, capacity.state)
+    return OperatorInspection(pack, runtime, review, evidence, binding, capacity,
+                              requirements_pin, capacity.state)
