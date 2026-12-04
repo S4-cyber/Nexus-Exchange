@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from nexus_exchange.runtime_bundle import inspect_runtime
+from test_pe_preflight import fixture_pe, changed
 
 
 def digest(data):
@@ -18,8 +19,8 @@ class RuntimeBundleTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.files = {'llama-cli.exe': b'MZ' + b'\0' * 62,
-                      'ggml.dll': b'MZ' + b'\0' * 62,
+        self.files = {'llama-cli.exe': fixture_pe(),
+                      'ggml.dll': fixture_pe(True),
                       'LICENSE.txt': b'fixture license',
                       'build-lock.json': b'{}'}
         for name, data in self.files.items():
@@ -34,7 +35,7 @@ class RuntimeBundleTests(unittest.TestCase):
             raw = json.dumps(self.manifest).encode()
         args = dict(expected_sha256=digest(raw), model_manifest_sha256='b'*64,
                     approved=True, halt_check=lambda: False,
-                    byte_budget=1024, timeout_seconds=10)
+                    byte_budget=4096, timeout_seconds=10)
         args.update(kwargs)
         return inspect_runtime(self.root, raw, **args)
 
@@ -94,7 +95,7 @@ class RuntimeBundleTests(unittest.TestCase):
                 self.manifest['files'] = rows
 
     def test_same_size_mutation_rejected(self):
-        (self.root / 'ggml.dll').write_bytes(b'MZ' + b'x'*62)
+        (self.root / 'ggml.dll').write_bytes(self.files['ggml.dll'][:-1] + b'x')
         with self.assertRaises(ValueError):
             self.inspect()
 
@@ -108,11 +109,25 @@ class RuntimeBundleTests(unittest.TestCase):
                 self.inspect()
 
     def test_bad_native_magic_even_when_hash_matches(self):
-        bad = b'XX' + b'\0'*62
+        bad = b'XX' + self.files['llama-cli.exe'][2:]
         (self.root / 'llama-cli.exe').write_bytes(bad)
         self.manifest['files'][0]['sha256'] = digest(bad)
         with self.assertRaises(ValueError):
             self.inspect()
+
+    def test_matching_hash_cannot_admit_wrong_native_architecture(self):
+        for name, offset, value in (('llama-cli.exe', 132, 0xaa64),
+                                    ('ggml.dll', 150, 0x22)):
+            with self.subTest(name=name):
+                bad = changed(self.files[name], offset, '<H', value)
+                path = self.root / name
+                row = next(row for row in self.manifest['files'] if row['name'] == name)
+                path.write_bytes(bad)
+                row['sha256'] = digest(bad)
+                with self.assertRaises(ValueError):
+                    self.inspect()
+                path.write_bytes(self.files[name])
+                row['sha256'] = digest(self.files[name])
 
     def test_consent_and_halt_precede_filesystem(self):
         with patch('nexus_exchange.runtime_bundle.os.scandir') as scan:
@@ -130,7 +145,7 @@ class RuntimeBundleTests(unittest.TestCase):
             result = real(root, row, check)
             if row['name'] == 'ggml.dll' and not changed:
                 changed = True
-                (root / 'llama-cli.exe').write_bytes(b'MZ' + b'z'*62)
+                (root / 'llama-cli.exe').write_bytes(self.files['llama-cli.exe'][:-1] + b'z')
             return result
         with patch.object(runtime_bundle, '_read', side_effect=read):
             with self.assertRaises(ValueError):

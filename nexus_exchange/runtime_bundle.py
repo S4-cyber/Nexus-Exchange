@@ -13,6 +13,8 @@ import re
 import stat
 from time import monotonic
 
+from .pe_preflight import PREFIX_LIMIT, check_native_header
+
 MAX_BYTES = 8 * 1024**3
 MAX_FILES = 64
 MAX_MANIFEST = 32768
@@ -127,19 +129,20 @@ def _read(root, row, check):
             raise ValueError('RUNTIME_FILE_CHANGED')
         remaining = row['size']
         digest = sha256()
-        prefix = b''
+        prefix = bytearray()
+        native = row['name'].endswith(('.exe', '.dll'))
         while remaining:
             check()
             block = os.read(fd, min(remaining, 1024**2))
             check()
             if not block:
                 raise ValueError('RUNTIME_SIZE')
-            if len(prefix) < 2:
-                prefix = (prefix + block)[:2]
+            if native and len(prefix) < PREFIX_LIMIT:
+                prefix.extend(block[:PREFIX_LIMIT-len(prefix)])
             remaining -= len(block)
             digest.update(block)
-        if row['name'].endswith(('.exe', '.dll')) and prefix != b'MZ':
-            raise ValueError('RUNTIME_NATIVE_MAGIC')
+        if native:
+            check_native_header(bytes(prefix), row['size'], dll=row['name'].endswith('.dll'))
         if (digest.hexdigest() != row['sha256'] or _stamp(_plain(os.fstat(fd))) != _stamp(opened) or
                 _stamp(_plain(path.lstat())) != _stamp(before)):
             raise ValueError('RUNTIME_HASH_OR_CHANGE')
