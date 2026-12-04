@@ -13,7 +13,8 @@ import re
 import stat
 from time import monotonic
 
-from .pe_preflight import PREFIX_LIMIT, check_native_header
+from .pe_preflight import PREFIX_LIMIT
+from .pe_imports import inspect_imports
 from .runtime_build_lock import MAX_LOCK_BYTES, check_build_lock
 
 MAX_BYTES = 8 * 1024**3
@@ -34,6 +35,8 @@ class RuntimeInspection:
     platform: str
     file_count: int
     total_bytes: int
+    static_imports: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    unbundled_imports: tuple[str, ...] = ()
     runtime_validated: bool = field(default=False, init=False)
     execution_authority: bool = field(default=False, init=False)
     external_authority: bool = field(default=False, init=False)
@@ -149,8 +152,17 @@ def _read(root, row, check, *, build_context):
                 prefix.extend(block)
             remaining -= len(block)
             digest.update(block)
+        imports = ()
         if native:
-            check_native_header(bytes(prefix), row['size'], dll=row['name'].endswith('.dll'))
+            def read_at(offset, length):
+                check()
+                os.lseek(fd, offset, os.SEEK_SET)
+                data = os.read(fd, length)
+                check()
+                return data
+
+            imports = inspect_imports(bytes(prefix), row['size'],
+                                      dll=row['name'].endswith('.dll'), read_at=read_at)
         if (digest.hexdigest() != row['sha256'] or _stamp(_plain(os.fstat(fd))) != _stamp(opened) or
                 _stamp(_plain(path.lstat())) != _stamp(before)):
             raise ValueError('RUNTIME_HASH_OR_CHANGE')
@@ -158,14 +170,14 @@ def _read(root, row, check, *, build_context):
             check_build_lock(bytes(prefix), **build_context)
     finally:
         os.close(fd)
-    return _stamp(before)
+    return _stamp(before), imports
 
 
 def inspect_runtime(directory, raw_manifest, *, expected_sha256, model_manifest_sha256,
                     approved=None, halt_check=None, byte_budget, timeout_seconds):
     """Check a closed flat bundle against an independently reviewed manifest.
 
-    Two read passes, at most twice the unique byte budget. Deadline is cooperative
+    Two full hash passes plus bounded normal-import reads. Deadline is cooperative
     between I/O calls. Not an immutable snapshot or complete OS loader inventory.
     The model pin is a declared binding, not proof of model inspection.
     """
@@ -198,12 +210,18 @@ def inspect_runtime(directory, raw_manifest, *, expected_sha256, model_manifest_
         if _read(root, row, check, build_context=build_context) != stamp:
             raise ValueError('RUNTIME_FILE_CHANGED')
     _inventory(root, names, check)
-    for row, stamp in checked:
+    for row, (stamp, _imports) in checked:
         check()
         if _stamp(_plain((root / row['name']).lstat())) != stamp:
             raise ValueError('RUNTIME_FILE_CHANGED')
     if _stamp(_plain(root.lstat(), directory=True)) != before:
         raise ValueError('RUNTIME_DIRECTORY_CHANGED')
     check()
+    static_imports = tuple(sorted((row['name'], imports)
+                                  for row, (_stamp_value, imports) in checked
+                                  if row['name'].endswith(('.exe', '.dll'))))
+    bundled = {name.lower() for name in names if name.endswith('.dll')}
+    unbundled = tuple(sorted({name for _, imports in static_imports for name in imports}
+                             - bundled))
     return RuntimeInspection(expected_sha256, model_manifest_sha256, data['revision'],
-                             data['platform'], len(names), total)
+                             data['platform'], len(names), total, static_imports, unbundled)
