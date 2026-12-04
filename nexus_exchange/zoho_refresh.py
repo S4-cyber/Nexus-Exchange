@@ -81,6 +81,14 @@ def renew_access(*, client_id, client_secret, refresh_token, approved=None, halt
         raise ValueError('ZOHO_REFRESH_TRANSPORT_FAILED') from None
     try:
         _permit(approved, halt_check)
+        # Establish TLS before sending credentials; revalidate consent after
+        # DNS/TCP/TLS setup and forbid implicit reconnection on request().
+        try:
+            conn.connect()
+        except (OSError, http.client.HTTPException):
+            raise ValueError('ZOHO_REFRESH_TRANSPORT_FAILED') from None
+        conn.auto_open = 0
+        _permit(approved, halt_check)
         try:
             conn.request('POST', '/oauth/v2/token', body=body, headers={
                 'Content-Type': 'application/x-www-form-urlencoded',

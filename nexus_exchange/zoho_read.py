@@ -99,6 +99,14 @@ def _get(path, token, approved, halt_check):
         raise ValueError('ZOHO_TRANSPORT_FAILED') from None
     try:
         _permit(approved, halt_check)
+        # Establish TLS before sending credentials; revalidate consent after
+        # DNS/TCP/TLS setup and forbid implicit reconnection on request().
+        try:
+            conn.connect()
+        except (OSError, http.client.HTTPException):
+            raise ValueError('ZOHO_TRANSPORT_FAILED') from None
+        conn.auto_open = 0
+        _permit(approved, halt_check)
         try:
             conn.request('GET', path, headers={'Authorization': 'Zoho-oauthtoken ' + token,
                                               'Accept': 'application/json',
