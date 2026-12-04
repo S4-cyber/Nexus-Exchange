@@ -62,6 +62,41 @@ class RuntimeGuardTests(unittest.TestCase):
             self.assertFalse((self.directory / "scout-leads.sqlite3").exists())
             self.assertFalse(guard._council_active)
 
+    def test_followup_archive_runtime_owner_boundary(self):
+        draft_id='a'*64
+        recipient_id='b'*64
+        inputs=dict(draft_id=draft_id,recipient_id=recipient_id,expected=None,confirmed=True)
+        with self.guard() as guard:
+            with patch("nexus_exchange.runtime_followup.run_followup_action") as run:
+                with self.assertRaises(PermissionError):
+                    guard.operator_action("followup_forget","unused",**inputs)
+                guard.resume()
+                for declined in (False,1,None):
+                    with self.assertRaises(PermissionError):
+                        guard.operator_action("followup_forget","unused",**dict(inputs,confirmed=declined))
+                run.assert_not_called()
+                with patch("nexus_exchange.operator_scenarios.OperatorScenario") as adapter:
+                    adapter.return_value._thread_scope.return_value=(
+                        {"draft_id":draft_id},{"recipient_id":recipient_id})
+                    def local(archive, action, draft, recipient, **kw):
+                        self.assertTrue(guard._operator_active)
+                        self.assertEqual(archive.path,self.directory.resolve()/"diplomat-drafts.dpapi")
+                        self.assertEqual((action,draft,recipient),("forget",draft_id,recipient_id))
+                        self.assertEqual(kw["scope"](),(draft_id,recipient_id))
+                        kw["permit"]()
+                        with self.assertRaises(PermissionError):
+                            guard.operator_action("followup_forget","unused",**inputs)
+                        return {"state":"ABSENT","historical_only":True,
+                                "external_authority":False,"send_enabled":False}
+                    run.side_effect=local
+                    result=guard.operator_action("followup_forget","unused",**inputs)
+                    self.assertEqual(result["state"],"ABSENT")
+                    self.assertFalse(guard._operator_active)
+                    run.side_effect=ValueError("synthetic rejection")
+                    with self.assertRaises(ValueError):
+                        guard.operator_action("followup_forget","unused",**inputs)
+                    self.assertFalse(guard._operator_active)
+
     def test_new_session_halted_and_resume_is_local_only(self):
         with self.guard() as guard:
             self.assertTrue(guard.is_set())

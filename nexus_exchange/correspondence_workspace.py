@@ -24,6 +24,43 @@ def _recipient_history_review(candidate, history):
                 conflicting_ids=tuple(conflicts),truncated=history['truncated'])
 
 
+def preview_followup_snapshot(draft, candidate, current):
+    """Canonical historical preview from a fresh exact local snapshot."""
+    scope=_scope(draft)
+    candidate=_for_draft(draft,candidate)
+    if current is not None:
+        current=validate_thread(draft,candidate,current,halted=False)
+    if current is None:
+        raise ValueError('saved local thread required')
+    reply=next((event for event in reversed(current['events'])
+                if event['kind']=='SIMULATED_REPLY'),None)
+    if reply is None:
+        raise ValueError('simulated reply evidence required')
+    if any(event['kind']=='LOCAL_FOLLOWUP_DRAFT' and event['sequence']>reply['sequence']
+           for event in current['events']):
+        raise ValueError('a local follow-up is already recorded after this simulated reply')
+    body='\n'.join((
+        'LOCAL FOLLOW-UP DRAFT — DO NOT SEND',
+        'Declared role mailbox (unverified): '+candidate['recipient']['email'],
+        'Subject: Request for clarification (nonbinding draft)',
+        '',
+        'Reference: '+scope['draft_id'],
+        'Please clarify current availability, indicative pricing, delivery timing,',
+        'applicable requirements and any limitations for the referenced request.',
+        'Any information would be for evaluation only. No order, acceptance,',
+        'payment, agreement or authority to proceed is conveyed by this draft.',
+        '',
+        'Local context only: simulated reply evidence exists; its content was not read.',
+        'No external message, recipient identity or permission to contact is verified.'))
+    return dict(draft_id=scope['draft_id'],recipient_id=candidate['recipient_id'],
+                thread_id=current['thread_id'],head=current['head_sha256'],
+                reply_event_sha256=reply['event_sha256'],
+                evidence_reference=reply['evidence_reference'],body=body,
+                historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
+
+
+
+
 class CorrespondenceWorkspace:
     def __init__(self, workspace, draft, fields):
         self.workspace=workspace
@@ -156,34 +193,9 @@ class CorrespondenceWorkspace:
         self.workspace._permit()
         candidate=self._record(record)['candidate']
         current=self.thread(record)
-        if current is None:
-            raise ValueError('saved local thread required')
-        reply=next((event for event in reversed(current['events'])
-                    if event['kind']=='SIMULATED_REPLY'),None)
-        if reply is None:
-            raise ValueError('simulated reply evidence required')
-        if any(event['kind']=='LOCAL_FOLLOWUP_DRAFT' and event['sequence']>reply['sequence']
-               for event in current['events']):
-            raise ValueError('a local follow-up is already recorded after this simulated reply')
-        body='\n'.join((
-            'LOCAL FOLLOW-UP DRAFT — DO NOT SEND',
-            'Declared role mailbox (unverified): '+candidate['recipient']['email'],
-            'Subject: Request for clarification (nonbinding draft)',
-            '',
-            'Reference: '+self.scope['draft_id'],
-            'Please clarify current availability, indicative pricing, delivery timing,',
-            'applicable requirements and any limitations for the referenced request.',
-            'Any information would be for evaluation only. No order, acceptance,',
-            'payment, agreement or authority to proceed is conveyed by this draft.',
-            '',
-            'Local context only: simulated reply evidence exists; its content was not read.',
-            'No external message, recipient identity or permission to contact is verified.'))
+        result=preview_followup_snapshot(self.draft,candidate,current)
         self.workspace._permit()
-        return dict(draft_id=self.scope['draft_id'],recipient_id=candidate['recipient_id'],
-                    thread_id=current['thread_id'],head=current['head_sha256'],
-                    reply_event_sha256=reply['event_sha256'],
-                    evidence_reference=reply['evidence_reference'],body=body,
-                    historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
+        return result
 
 
     def retain_followup(self, record, archive, expected, *, now, confirmed=None):
