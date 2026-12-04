@@ -14,6 +14,7 @@ import stat
 from time import monotonic
 
 from .pe_preflight import PREFIX_LIMIT, check_native_header
+from .runtime_build_lock import MAX_LOCK_BYTES, check_build_lock
 
 MAX_BYTES = 8 * 1024**3
 MAX_FILES = 64
@@ -78,6 +79,8 @@ def _manifest(raw, expected, model_pin, budget):
                 type(row['size']) is not int or not 1 <= row['size'] <= budget or
                 not _pin(row['sha256'])):
             raise ValueError('RUNTIME_FILE_INVALID')
+        if name == 'build-lock.json' and row['size'] > MAX_LOCK_BYTES:
+            raise ValueError('BUILD_LOCK_SIZE')
         names.add(name)
         folded.add(name.lower())
         total += row['size']
@@ -114,7 +117,7 @@ def _inventory(root, names, check):
         raise ValueError('RUNTIME_MISSING_ENTRY')
 
 
-def _read(root, row, check):
+def _read(root, row, check, *, build_context):
     check()
     path = root / row['name']
     before = _plain(path.lstat())
@@ -131,6 +134,9 @@ def _read(root, row, check):
         digest = sha256()
         prefix = bytearray()
         native = row['name'].endswith(('.exe', '.dll'))
+        is_lock = row['name'] == 'build-lock.json'
+        if is_lock and remaining > MAX_LOCK_BYTES:
+            raise ValueError('BUILD_LOCK_SIZE')
         while remaining:
             check()
             block = os.read(fd, min(remaining, 1024**2))
@@ -139,6 +145,8 @@ def _read(root, row, check):
                 raise ValueError('RUNTIME_SIZE')
             if native and len(prefix) < PREFIX_LIMIT:
                 prefix.extend(block[:PREFIX_LIMIT-len(prefix)])
+            if is_lock:
+                prefix.extend(block)
             remaining -= len(block)
             digest.update(block)
         if native:
@@ -146,6 +154,8 @@ def _read(root, row, check):
         if (digest.hexdigest() != row['sha256'] or _stamp(_plain(os.fstat(fd))) != _stamp(opened) or
                 _stamp(_plain(path.lstat())) != _stamp(before)):
             raise ValueError('RUNTIME_HASH_OR_CHANGE')
+        if is_lock:
+            check_build_lock(bytes(prefix), **build_context)
     finally:
         os.close(fd)
     return _stamp(before)
@@ -181,9 +191,11 @@ def inspect_runtime(directory, raw_manifest, *, expected_sha256, model_manifest_
         raise ValueError('RUNTIME_LOCAL_DIRECTORY_REQUIRED')
     before = _stamp(_plain(root.lstat(), directory=True))
     _inventory(root, names, check)
-    checked = [(row, _read(root, row, check)) for row in data['files']]
+    build_context = dict(revision=data['revision'],
+                         files=[row for row in data['files'] if row['name'] != 'build-lock.json'])
+    checked = [(row, _read(root, row, check, build_context=build_context)) for row in data['files']]
     for row, stamp in reversed(checked):
-        if _read(root, row, check) != stamp:
+        if _read(root, row, check, build_context=build_context) != stamp:
             raise ValueError('RUNTIME_FILE_CHANGED')
     _inventory(root, names, check)
     for row, stamp in checked:

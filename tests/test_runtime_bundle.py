@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from nexus_exchange.runtime_bundle import inspect_runtime
 from test_pe_preflight import fixture_pe, changed
+from test_runtime_build_lock import fixture_lock, encode
 
 
 def digest(data):
@@ -21,8 +22,10 @@ class RuntimeBundleTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.files = {'llama-cli.exe': fixture_pe(),
                       'ggml.dll': fixture_pe(True),
-                      'LICENSE.txt': b'fixture license',
-                      'build-lock.json': b'{}'}
+                      'LICENSE.txt': b'fixture license'}
+        outputs = [dict(name=n, size=len(d), sha256=digest(d))
+                   for n, d in self.files.items()]
+        self.files['build-lock.json'] = encode(fixture_lock(files=outputs))
         for name, data in self.files.items():
             (self.root / name).write_bytes(data)
         self.manifest = dict(schema=1, backend='llama_cpp', platform='windows-x64',
@@ -129,6 +132,22 @@ class RuntimeBundleTests(unittest.TestCase):
                 path.write_bytes(self.files[name])
                 row['sha256'] = digest(self.files[name])
 
+    def test_matching_hash_cannot_admit_inconsistent_build_lock(self):
+        lock = json.loads(self.files['build-lock.json'])
+        lock['outputs'][0]['sha256'] = 'f'*64
+        raw = encode(lock)
+        (self.root / 'build-lock.json').write_bytes(raw)
+        self.manifest['files'][-1].update(size=len(raw), sha256=digest(raw))
+        with self.assertRaisesRegex(ValueError, 'BUILD_LOCK_OUTPUT_MISMATCH'):
+            self.inspect()
+
+    def test_build_lock_cap_before_filesystem(self):
+        self.manifest['files'][-1]['size'] = 32769
+        with patch('nexus_exchange.runtime_bundle.os.scandir') as scan:
+            with self.assertRaisesRegex(ValueError, 'BUILD_LOCK_SIZE'):
+                self.inspect(byte_budget=65536)
+            scan.assert_not_called()
+
     def test_consent_and_halt_precede_filesystem(self):
         with patch('nexus_exchange.runtime_bundle.os.scandir') as scan:
             for args in (dict(approved=False), dict(halt_check=lambda: True), dict(approved=1)):
@@ -140,9 +159,9 @@ class RuntimeBundleTests(unittest.TestCase):
         from nexus_exchange import runtime_bundle
         real = runtime_bundle._read
         changed = False
-        def read(root, row, check):
+        def read(root, row, check, **kwargs):
             nonlocal changed
-            result = real(root, row, check)
+            result = real(root, row, check, **kwargs)
             if row['name'] == 'ggml.dll' and not changed:
                 changed = True
                 (root / 'llama-cli.exe').write_bytes(self.files['llama-cli.exe'][:-1] + b'z')
