@@ -923,6 +923,33 @@ class RuntimeGuard:
         finally:
             self._operator_active=False
 
+    def knowledge_action(self,action,plan_id,*,role,confirmed=None,**inputs):
+        """Trusted owner-only candidate memory for a current saved plan.
+
+        Role is a declared workflow, not authenticated agent identity. The
+        desktop must also exclude unjournaled worker futures. This is not a
+        model tool; no automatic training or external authority is granted.
+        """
+        self._require_idle()
+        if self._faulted or self.is_set() or confirmed is not True:
+            raise PermissionError("Knowledge unavailable or unconfirmed")
+        from .knowledge_broker import run_knowledge_action
+        from .shared_knowledge import KnowledgeVault
+        self._operator_active=True
+        try:
+            def permit():
+                self._require_owner()
+                if self._faulted or self.is_set() or not self._operator_active:
+                    raise PermissionError("Knowledge halted or faulted")
+            adapter=ScenarioCouncil(self._directory,halt_check=self.is_set,clock=self._clock)
+            def current_scope():
+                return adapter.inspect_read_only(plan_id)["plan_id"]
+            return run_knowledge_action(KnowledgeVault(self._directory),action,plan_id,
+                role=role,confirmed=confirmed,permit=permit,current_scope=current_scope,
+                now=self._clock(),**inputs)
+        finally:
+            self._operator_active=False
+
     def quote_history_action(self,action,plan_id,**inputs):
         """Owner-thread historical memory only; never current commercial authority.
 
