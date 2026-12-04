@@ -39,9 +39,9 @@ References reviewed 2026-12-03:
 
 | ID | Target | Status |
 | --- | --- | --- |
-| AI01 | Shared protected candidate memory and exact-scope retrieval | Initial library; local fixtures passed, Windows and integration pending |
+| AI01 | Shared protected candidate memory and exact-scope retrieval | Initial library; Windows DPAPI roundtrip passed; runtime integration pending |
 | AI02 | RuntimeGuard single-writer knowledge broker, existing Scout/Council/Operator adapters and verified outcome promotion | Pending |
-| AI03 | Hardware inventory, pinned safe model-pack admission, limits and offline worker supervisor | Pending |
+| AI03 | Hardware inventory, pinned safe model-pack admission, limits and offline worker supervisor | Read-only weight-byte inspection candidate; hardware/runtime admission pending |
 | AI04 | Real local reasoning/vision inference with exact model receipts and benchmark | Pending |
 | AI05 | Local image generation, encrypted artifacts and reproducible QA | Pending |
 | AI06 | Local video generation, editing/encoding, cancellation and VRAM budget | Pending |
@@ -56,3 +56,13 @@ Order is dependency-driven: AI02 and AI03 next, scalable encryption before bulk 
 ## Test evidence
 
 Private missing-module red, then 11 focused unittest methods run on Python 3.13.5/Linux: 10 passed, one actual-Windows DPAPI test skipped. Exact existing account_vault Git blob eaa64cb136a0f8978f8855a97dac6b9c35922b4d verified, real temporary files used with reversible fixture protection replacing only _crypt. This is not encryption proof. Python 3.10 grammar parsed for both new files. Full git checkout remains DNS-blocked, no independent QA, no full regression, model download, real inference or deployment in this increment. Source/test Git blobs f359506b3c755eed9ee975ab291dc451267b9a7c / c2c499cdb1b91c1b736a932e063b7a742878ba45. Hosted checks pending at publication.
+
+## 2026-12-03 — AI03 weight inspection preflight
+
+The new model_pack.inspect_pack performs read-only inspection against an independently supplied SHA-256 pin of the exact manifest bytes. Schema 1 binds capability, backend, 40-character revision, flat filenames, sizes and exact SHA-256 for up to 32 listed weights. Reasoning/vision allow GGUF v3 with llama_cpp; image/video allow safetensors with diffusers. Fixed 256 GiB hard aggregate cap and caller-selected smaller budget, cooperative 1–1800 second deadline, 1 MiB streaming reads, explicit trusted confirmation and halt checks. Reject duplicate JSON keys, unknown fields, unsupported combinations, traversal, Windows device names, alternate streams, executable formats, case collisions, symlinks/reparse points, incorrect sizes/hashes and observed changes to earlier files during later reads. Lightweight magic/header checks do not validate model tensors. Extra directory entries are not inspected or admitted. Receipt explicitly denies model validity, execution authority and external authority. No downloads, model parser, dependency, executable, provider request or runtime launch.
+
+The directory and ancestors must be owner-controlled; no guarantee against hostile filesystems, privileged concurrent modification, hard blocking I/O or inspection-to-load substitution. Future worker admission must separately pin audited runtime/config/tokenizer/projector and model provenance/license, consume exact immutable reviewed artifacts, enforce OS containment and hard cancellation, and benchmark available RAM/VRAM. This increment is not an executable pack admission system. AI02 scoped runtime memory broker remains next; AI03 was chosen as an independently testable preparatory component while avoiding changes to the guarded runtime. No gates accepted.
+
+Reviewed upstream GGUF magic/version at llama.cpp 59b716523f1ba73be12a9f0f51eb4c072b7fa523 in gguf-py/gguf/constants.py and gguf-py/pyproject.toml (MIT, Python >=3.10, NumPy/PyYAML/tqdm/requests dependencies). Clean-room stdlib preflight only, no imported code or library; safetensors parsing deliberately not implemented. Prior agency-adaptation PRs Exchange #2 and Operative #116 remain open; docs/AGENCY_AGENTS_ADAPTATION.md and docs/AGENT_ENGINEERING_ADOPTION.md consulted. No Operative modifications.
+
+Test evidence: private missing-module red, 11 initial focused passes, additional multi-file mutation regression failed before fix, then 12/12 passed under Python 3.13.5/Linux; Python 3.10 grammar parsed. Source/test blobs f6afa0c1b5b05d388b11990ccd13876b1236362b / 1db202dd4a03aac2a025a29013e3be35800d55e6. Full checkout DNS blocked; hosted new-head tests, actual model benchmarks and independent review pending. Previous exact head c55afe741e71149a817a80bc2f12e29d69f7e338 passed Linux 3.10/3.13 (1914 tests each, 46 skipped), Windows (1914 tests, 1 skipped, actual new DPAPI roundtrip passed), native/frozen preview and source security checks. Evidence: https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47262991893 and https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47262991889.
