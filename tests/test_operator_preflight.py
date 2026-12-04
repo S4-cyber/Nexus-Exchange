@@ -1,0 +1,184 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from nexus_exchange.operator_preflight import inspect_operator
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+class OperatorPreflightTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.model = b'model'
+        self.runtime = b'runtime'
+        self.policy = b'policy'
+        self.requirements = json.dumps(dict(manifest_sha256=digest(self.model),
+            runtime_sha256=digest(self.runtime), compute='cpu', cpu_threads=2,
+            ram_mib=4096, disk_mib=1024, vram_mib=0)).encode()
+        self.pack = SimpleNamespace(manifest_sha256=digest(self.model),
+            capability='reasoning', backend='llama_cpp', file_count=1)
+        self.bundle = SimpleNamespace(runtime_sha256=digest(self.runtime),
+            model_manifest_sha256=digest(self.model), revision='a'*40,
+            platform='windows-x64', static_imports=(('llama-cli.exe', ()),),
+            unbundled_imports=())
+        self.review = SimpleNamespace(policy_sha256=digest(self.policy),
+            runtime_sha256=digest(self.runtime), model_manifest_sha256=digest(self.model))
+        self.capacity = SimpleNamespace(manifest_sha256=digest(self.model),
+            runtime_sha256=digest(self.runtime), state='FIT_ESTIMATE')
+        self.calls = Mock()
+        for name, result in [('inspect_pack', self.pack), ('inspect_runtime', self.bundle),
+                             ('review_dependencies', self.review), ('assess_capacity', self.capacity)]:
+            child = Mock(return_value=result)
+            self.calls.attach_mock(child, name)
+            p = patch('nexus_exchange.operator_preflight.' + name, child)
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls.attach_mock(Mock(return_value=b'fresh report'), 'report')
+
+    def run_preflight(self, **updates):
+        args = dict(model_directory=self.root, runtime_directory=self.root,
+            model_manifest=self.model, model_pin=digest(self.model),
+            runtime_manifest=self.runtime, runtime_pin=digest(self.runtime),
+            dependency_policy=self.policy, dependency_pin=digest(self.policy),
+            requirements_raw=self.requirements, requirements_pin=digest(self.requirements),
+            host_report=self.calls.report, model_budget=4096, runtime_budget=4096,
+            timeout_seconds=30, approved=True, halt_check=lambda: False)
+        args.update(updates)
+        return inspect_operator(**args)
+
+    def test_sequence_and_non_authority(self):
+        result = self.run_preflight()
+        self.assertEqual([c[0] for c in self.calls.mock_calls], ['inspect_pack',
+            'inspect_runtime', 'review_dependencies', 'report', 'assess_capacity'])
+        self.assertIs(result.capacity, self.capacity)
+        self.assertEqual(result.state, 'FIT_ESTIMATE')
+        self.assertFalse(result.execution_authority)
+        self.assertFalse(result.external_authority)
+        self.assertFalse(result.launch_ready)
+        self.assertEqual(self.calls.review_dependencies.call_args.kwargs['static_imports'],
+                         self.bundle.static_imports)
+        self.assertIs(self.calls.assess_capacity.call_args.args[1], self.pack)
+
+    def test_decline_and_invalid_pins_stop_before_io(self):
+        for changes, error in [(dict(approved=False), PermissionError),
+                               (dict(halt_check=lambda: None), PermissionError),
+                               (dict(model_pin='f'*64), ValueError),
+                               (dict(runtime_pin='f'*64), ValueError),
+                               (dict(dependency_pin='f'*64), ValueError),
+                               (dict(requirements_pin='f'*64), ValueError),
+                               (dict(timeout_seconds=True), ValueError)]:
+            with self.subTest(changes=changes), self.assertRaises(error):
+                self.run_preflight(**changes)
+        self.assertEqual(self.calls.mock_calls, [])
+
+    def test_cpu_scope_and_duplicate_fields(self):
+        for raw in (self.requirements.replace(b'"cpu"', b'"cuda"'),
+                    self.requirements.replace(b'"cpu_threads": 2', b'"cpu_threads": 2, "cpu_threads": 2'),
+                    self.requirements.replace(digest(self.model).encode(), b'f'*64)):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                self.run_preflight(requirements_raw=raw, requirements_pin=digest(raw))
+        self.assertEqual(self.calls.mock_calls, [])
+
+    def test_unsupported_pack_never_inspects_runtime(self):
+        self.pack.capability = 'vision'
+        with self.assertRaises(ValueError):
+            self.run_preflight()
+        self.assertEqual([c[0] for c in self.calls.mock_calls], ['inspect_pack'])
+
+    def test_dependency_failure_prevents_hardware_read(self):
+        self.calls.review_dependencies.side_effect = ValueError('policy mismatch')
+        with self.assertRaises(ValueError):
+            self.run_preflight()
+        self.calls.report.assert_not_called()
+
+    def test_halt_between_stages(self):
+        stopped = False
+        def inspect(*args, **kwargs):
+            nonlocal stopped
+            stopped = True
+            return self.pack
+        self.calls.inspect_pack.side_effect = inspect
+        with self.assertRaises(PermissionError):
+            self.run_preflight(halt_check=lambda: stopped)
+        self.calls.inspect_runtime.assert_not_called()
+
+    def test_shared_deadline_expires_between_stages(self):
+        with patch('nexus_exchange.operator_preflight.monotonic', side_effect=[0, 0, 0, 31]):
+            with self.assertRaises(TimeoutError):
+                self.run_preflight()
+        self.calls.inspect_runtime.assert_not_called()
+
+    def test_insufficient_capacity_is_not_a_fit(self):
+        self.capacity.state = 'INSUFFICIENT'
+        result = self.run_preflight()
+        self.assertEqual(result.state, 'INSUFFICIENT')
+        self.assertFalse(result.launch_ready)
+
+    def test_mismatched_runtime_receipt_stops_review(self):
+        self.bundle.model_manifest_sha256 = 'f'*64
+        with self.assertRaises(ValueError):
+            self.run_preflight()
+        self.calls.review_dependencies.assert_not_called()
+
+
+class OperatorPreflightIntegrationTests(unittest.TestCase):
+    def test_real_fixture_files_and_fresh_capacity(self):
+        from datetime import datetime, timezone
+        from test_pe_preflight import fixture_pe
+        from test_runtime_build_lock import fixture_lock, encode
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model_dir, runtime_dir = root / 'model', root / 'runtime'
+            model_dir.mkdir()
+            runtime_dir.mkdir()
+            weights = b'GGUF\x03\x00\x00\x00' + b'synthetic weights, not a usable model'
+            (model_dir / 'weights.gguf').write_bytes(weights)
+            model = encode(dict(schema=1, capability='reasoning', backend='llama_cpp',
+                revision='b'*40, files=[dict(name='weights.gguf', size=len(weights), sha256=digest(weights))]))
+            files = {'llama-cli.exe': fixture_pe(), 'ggml.dll': fixture_pe(True),
+                     'LICENSE.txt': b'fixture license'}
+            def rows():
+                return [dict(name=n, size=len(d), sha256=digest(d)) for n, d in files.items()]
+            files['build-lock.json'] = encode(fixture_lock(files=rows()))
+            for name, data in files.items():
+                (runtime_dir / name).write_bytes(data)
+            runtime = encode(dict(schema=1, backend='llama_cpp', platform='windows-x64',
+                revision='a'*40, model_manifest_sha256=digest(model), files=rows()))
+            policy = encode(dict(schema=1, runtime_sha256=digest(runtime),
+                model_manifest_sha256=digest(model), revision='a'*40, platform='windows-x64',
+                imports=[dict(binary=n, dlls=[]) for n in ('ggml.dll', 'llama-cli.exe')], external=[]))
+            requirements = encode(dict(manifest_sha256=digest(model), runtime_sha256=digest(runtime),
+                compute='cpu', cpu_threads=2, ram_mib=4096, disk_mib=1024, vram_mib=0))
+            def report():
+                return encode(dict(schema=1, captured_at=datetime.now(timezone.utc).isoformat(),
+                    logical_cpus=8, ram_total_mib=32768, ram_free_mib=16384,
+                    disk_free_mib=20000, accelerators=None))
+            callback = Mock(side_effect=report)
+            args = dict(model_directory=model_dir, runtime_directory=runtime_dir,
+                model_manifest=model, model_pin=digest(model), runtime_manifest=runtime,
+                runtime_pin=digest(runtime), dependency_policy=policy, dependency_pin=digest(policy),
+                requirements_raw=requirements, requirements_pin=digest(requirements),
+                host_report=callback, model_budget=4096, runtime_budget=8192,
+                timeout_seconds=30, approved=True, halt_check=lambda: False)
+            result = inspect_operator(**args)
+            self.assertEqual(result.state, 'FIT_ESTIMATE')
+            self.assertFalse(result.launch_ready)
+            self.assertFalse(result.runtime.runtime_validated)
+            self.assertFalse(result.pack.model_validated)
+            self.assertFalse(result.dependency_review.loader_verified)
+            callback.assert_called_once_with()
+            callback.reset_mock()
+            (model_dir / 'weights.gguf').write_bytes(weights[:-1] + b'x')
+            with self.assertRaises(ValueError):
+                inspect_operator(**args)
+            callback.assert_not_called()
