@@ -123,6 +123,45 @@ class ModelPackTests(unittest.TestCase):
         with patch('nexus_exchange.model_pack.os.read', side_effect=reading), self.assertRaises(ValueError):
             self.check()
 
+    def test_same_size_rewrite_with_unchanged_stat_stamp(self):
+        """Coarse or unchanged timestamps cannot certify earlier weight bytes."""
+        from nexus_exchange import model_pack
+        (self.root/'second.gguf').write_bytes(self.weights)
+        self.manifest['files'].append(dict(self.manifest['files'][0], name='second.gguf'))
+        original = model_pack.os.read
+        reads = 0
+        def reading(fd, length):
+            nonlocal reads
+            data = original(fd, length)
+            reads += 1
+            if reads == 2:
+                changed = self.weights[:-1] + b'!'
+                (self.root/'weights.gguf').write_bytes(changed)
+            return data
+        # Model a filesystem whose path and handle metadata do not reveal
+        # the same-size rewrite. Real file reads and hashes remain active.
+        def coarse_stamp(info):
+            return info.st_dev, info.st_ino, info.st_size
+        with patch.object(model_pack, '_stamp', side_effect=coarse_stamp), \
+                patch.object(model_pack.os, 'read', side_effect=reading), \
+                self.assertRaisesRegex(ValueError, 'MODEL_PACK_FILE_CHANGED_OR_HASH'):
+            self.check()
+
+    def test_revalidation_reads_remain_halt_gated(self):
+        from nexus_exchange import model_pack
+        original = model_pack.os.read
+        reads = 0
+        def reading(fd, length):
+            nonlocal reads
+            data = original(fd, length)
+            reads += 1
+            if reads == 2:
+                self.halted = True
+            return data
+        with patch.object(model_pack.os, 'read', side_effect=reading), \
+                self.assertRaises(PermissionError):
+            self.check()
+
     def test_deadline_is_cooperative_and_checked(self):
         with patch('nexus_exchange.model_pack.monotonic', side_effect=[0, 0, 11]), self.assertRaises(TimeoutError):
             self.check()

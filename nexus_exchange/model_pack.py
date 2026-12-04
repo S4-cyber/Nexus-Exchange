@@ -155,7 +155,10 @@ def inspect_pack(directory, raw_manifest, *, expected_sha256, approved=None,
 
     Extra directory entries are never inspected or approved. A future worker must
     consume exact reviewed artifacts only, and repeat admission at load time.
+    Two streaming passes read at most twice the admitted weight bytes; the
+    byte budget bounds unique listed bytes, and one deadline covers both passes.
     Deadline is cooperative between I/O calls, not a hard process deadline.
+    Rechecking bytes does not create an atomic snapshot or authorize later use.
     """
     if (type(byte_budget) is not int or not 1 <= byte_budget <= MAX_BYTES or
             type(timeout_seconds) is not int or not 1 <= timeout_seconds <= MAX_SECONDS):
@@ -180,8 +183,15 @@ def inspect_pack(directory, raw_manifest, *, expected_sha256, approved=None,
     inspected = []
     for item in m['files']:
         path = root / item['name']
-        inspected.append((path, _inspect_file(path, item, check)))
-    for path, stamp in inspected:
+        inspected.append((path, item, _inspect_file(path, item, check)))
+    # File timestamps can be coarse or stale (including on Windows). A second
+    # digest pass, in reverse order, rechecks earlier weights after later reads.
+    # This is still best-effort inspection, not an immutable load-time snapshot.
+    for path, item, stamp in reversed(inspected):
+        check()
+        if _inspect_file(path, item, check) != stamp:
+            raise ValueError('MODEL_PACK_FILE_CHANGED')
+    for path, _, stamp in inspected:
         check()
         if _stamp(_plain(path.lstat())) != stamp:
             raise ValueError('MODEL_PACK_FILE_CHANGED')
