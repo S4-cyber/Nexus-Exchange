@@ -1,10 +1,13 @@
 import hashlib
 from pathlib import Path
 import tempfile
+import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from nexus_exchange.dependency_files import inspect_dependency_files
+from nexus_exchange import dependency_files as module
 
 
 def digest(data):
@@ -109,6 +112,32 @@ class DependencyFilesTests(unittest.TestCase):
         with patch('nexus_exchange.dependency_files.monotonic', side_effect=[0, 31]):
             with self.assertRaises(TimeoutError):
                 self.inspect()
+
+
+class FileAttributeTests(unittest.TestCase):
+    def test_unavailable_and_invalid_attributes_rejected(self):
+        for value in (None, -1, False, '0', 0x400):
+            info = SimpleNamespace(st_mode=0o100644, st_nlink=1,
+                                   st_file_attributes=value)
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'DEPENDENCY_FILE_UNSAFE_PATH'):
+                module._plain(info)
+
+    def test_missing_windows_attributes_rejected_for_file_and_directory(self):
+        for directory, mode in ((False, 0o100644), (True, 0o40755)):
+            info = SimpleNamespace(st_mode=mode, st_nlink=1)
+            with self.subTest(directory=directory), patch.object(sys, 'platform', 'win32'):
+                with self.assertRaisesRegex(ValueError, 'DEPENDENCY_FILE_UNSAFE_PATH'):
+                    module._plain(info, directory=directory)
+            with patch.object(sys, 'platform', 'linux'):
+                self.assertIs(module._plain(info, directory=directory), info)
+
+    def test_valid_attributes_do_not_relax_hardlink_rejection(self):
+        info = SimpleNamespace(st_mode=0o100644, st_nlink=1,
+                               st_file_attributes=0x20)
+        self.assertIs(module._plain(info), info)
+        info.st_nlink = 2
+        with self.assertRaisesRegex(ValueError, 'DEPENDENCY_FILE_UNSAFE_PATH'):
+            module._plain(info)
 
 
 if __name__ == '__main__':

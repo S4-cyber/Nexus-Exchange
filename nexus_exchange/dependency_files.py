@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 from time import monotonic
 
 MAX_BYTES = 8 * 1024**3
@@ -32,7 +33,10 @@ class DependencyFileInspection:
 
 def _plain(info, *, directory=False):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
-    if (not kind(info.st_mode) or getattr(info, 'st_file_attributes', 0) &
+    # Missing Windows file attributes are not evidence of a plain path.
+    attributes = getattr(info, 'st_file_attributes', None if sys.platform == 'win32' else 0)
+    if (not kind(info.st_mode) or type(attributes) is not int or attributes < 0 or
+            attributes &
             getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400) or
             (not directory and info.st_nlink != 1)):
         raise ValueError('DEPENDENCY_FILE_UNSAFE_PATH')
