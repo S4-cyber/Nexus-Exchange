@@ -59,8 +59,11 @@ def _system_directory():
 
 def _identity(info, directory=False):
     kind = stat.S_ISDIR if directory else stat.S_ISREG
-    if (not kind(info.st_mode) or getattr(info, 'st_file_attributes', 0) &
-            getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400) or
+    # Windows stat_result may expose the attribute field as None rather
+    # than omit it. Unknown Windows metadata is not proof of a plain file.
+    attributes = getattr(info, 'st_file_attributes', None if sys.platform == 'win32' else 0)
+    if (not kind(info.st_mode) or type(attributes) is not int or attributes < 0 or
+            attributes & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400) or
             not info.st_ino or (not directory and info.st_nlink < 1)):
         raise ValueError('SYSTEM32_UNSAFE_OR_UNAVAILABLE_IDENTITY')
     return info.st_dev, info.st_ino

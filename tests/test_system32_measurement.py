@@ -3,6 +3,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -140,6 +141,28 @@ class System32MeasurementTests(unittest.TestCase):
                 self.inspect()
         self.classify.assert_not_called()
         self.directory.assert_not_called()
+
+
+class FileAttributeTests(unittest.TestCase):
+    def test_unavailable_and_invalid_windows_attributes_rejected(self):
+        for value in (None, -1, False, '0', 0x400):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'SYSTEM32_UNSAFE_OR_UNAVAILABLE_IDENTITY'):
+                m._identity(SimpleNamespace(st_mode=0o100644, st_ino=2,
+                    st_dev=1, st_nlink=1, st_file_attributes=value))
+
+    def test_missing_windows_attributes_rejected(self):
+        info = SimpleNamespace(st_mode=0o100644, st_ino=2, st_dev=1, st_nlink=1)
+        with patch.object(m.sys, 'platform', 'win32'):
+            with self.assertRaisesRegex(ValueError, 'SYSTEM32_UNSAFE_OR_UNAVAILABLE_IDENTITY'):
+                m._identity(info)
+        with patch.object(m.sys, 'platform', 'linux'):
+            self.assertEqual(m._identity(info), (1, 2))
+
+    def test_valid_windows_attributes_preserve_identity(self):
+        info = SimpleNamespace(st_mode=0o100644, st_ino=2, st_dev=1,
+                               st_nlink=2, st_file_attributes=0x20)
+        with patch.object(m.sys, 'platform', 'win32'):
+            self.assertEqual(m._identity(info), (1, 2))
 
 
 class NativeRootTests(unittest.TestCase):
