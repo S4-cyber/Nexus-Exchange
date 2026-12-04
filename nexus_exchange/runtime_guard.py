@@ -862,10 +862,17 @@ class RuntimeGuard:
                 "recipient_history":{"draft_id","limit"},
                 "thread_history":{"draft_id","recipient_id"},
                 "quote_compare":{"entries","confirmed"},
+                "followup_retain":{"draft_id","recipient_id","expected","confirmed"},
+                "followup_recall":{"draft_id","recipient_id","expected","confirmed"},
+                "followup_forget":{"draft_id","recipient_id","expected","confirmed"},
                 "thread_open":{"draft_id","recipient_id","supplier","confirmed"},
                 "thread_append":{"draft_id","recipient_id","supplier","kind","evidence_path","expected_head","expected_evidence","confirmed"}}
         if type(action) is not str or action not in fields or set(inputs)!=fields[action]:
             raise ValueError("unsupported Operator action or inputs")
+        if action in ("followup_retain","followup_recall","followup_forget"):
+            if inputs["confirmed"] is not True:
+                raise PermissionError("explicit local archive confirmation required")
+            return self._followup_archive_action(action.removeprefix("followup_"),plan_id,**inputs)
         from .operator_scenarios import OperatorScenario
         self._operator_active=True
         try:
@@ -882,6 +889,64 @@ class RuntimeGuard:
             if self.is_set():
                 raise PermissionError("Operator result withheld after halt")
             return result
+        finally:
+            self._operator_active=False
+
+    def _followup_archive_action(self,action,plan_id,*,draft_id,recipient_id,expected,confirmed):
+        """Owner-thread serialized retention with fresh saved correspondence scope."""
+        self._require_idle()
+        if self._faulted or self.is_set() or confirmed is not True:
+            raise PermissionError("Operator archive unavailable or unconfirmed")
+        from .operator_scenarios import OperatorScenario
+        from .correspondence_workspace import preview_followup_snapshot
+        from .diplomat_archive import DraftArchive
+        from .runtime_followup import run_followup_action
+        self._operator_active=True
+        try:
+            def permit():
+                self._require_owner()
+                if self._faulted or self.is_set() or not self._operator_active:
+                    raise PermissionError("Operator archive halted or faulted")
+            adapter=OperatorScenario(self._directory,halt_check=self.is_set,clock=self._clock)
+            def scope():
+                draft,recipient=adapter._thread_scope(plan_id,draft_id,recipient_id)
+                return draft["draft_id"],recipient["recipient_id"]
+            def preview():
+                value=adapter.correspondence_snapshot(plan_id,draft_id,recipient_id)
+                return preview_followup_snapshot(value["draft"],value["recipient"],value["thread"])
+            permit()
+            result=run_followup_action(DraftArchive(self._directory),action,draft_id,recipient_id,
+                expected=expected,confirmed=confirmed,preview=preview,scope=scope,permit=permit,
+                now=self._clock())
+            permit()
+            return result
+        finally:
+            self._operator_active=False
+
+    def knowledge_action(self,action,plan_id,*,role,confirmed=None,**inputs):
+        """Trusted owner-only candidate memory for a current saved plan.
+
+        Role is a declared workflow, not authenticated agent identity. The
+        desktop must also exclude unjournaled worker futures. This is not a
+        model tool; no automatic training or external authority is granted.
+        """
+        self._require_idle()
+        if self._faulted or self.is_set() or confirmed is not True:
+            raise PermissionError("Knowledge unavailable or unconfirmed")
+        from .knowledge_broker import run_knowledge_action
+        from .shared_knowledge import KnowledgeVault
+        self._operator_active=True
+        try:
+            def permit():
+                self._require_owner()
+                if self._faulted or self.is_set() or not self._operator_active:
+                    raise PermissionError("Knowledge halted or faulted")
+            adapter=ScenarioCouncil(self._directory,halt_check=self.is_set,clock=self._clock)
+            def current_scope():
+                return adapter.inspect_read_only(plan_id)["plan_id"]
+            return run_knowledge_action(KnowledgeVault(self._directory),action,plan_id,
+                role=role,confirmed=confirmed,permit=permit,current_scope=current_scope,
+                now=self._clock(),**inputs)
         finally:
             self._operator_active=False
 

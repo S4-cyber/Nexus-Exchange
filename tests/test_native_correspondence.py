@@ -230,6 +230,49 @@ class NativeCorrespondenceTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.controller.preview_followup(self.record)
 
+    def test_followup_protected_retention_exact_scope_and_no_thread_mutation(self):
+        from unittest.mock import patch
+        from nexus_exchange import account_vault
+        from nexus_exchange.diplomat_archive import DraftArchive
+        thread=self._reply_thread()
+        self.action.return_value=thread
+        preview=self.controller.preview_followup(self.record)
+
+        def fixture_crypt(data, encrypt):
+            return b'fixture:'+data[::-1] if encrypt else data[8:][::-1]
+
+        with TemporaryDirectory() as temp, patch.object(account_vault,'_crypt',side_effect=fixture_crypt):
+            archive=DraftArchive(temp)
+            with self.assertRaises(PermissionError):
+                self.controller.retain_followup(self.record,archive,preview,now=NOW,confirmed=1)
+            self.assertFalse(archive.path.exists())
+            self.controller.retain_followup(self.record,archive,preview,now=NOW,confirmed=True)
+            original=archive.path.read_bytes()
+            retained=self.controller.recall_followup(self.record,archive,preview,now=NOW,confirmed=True)
+            self.assertEqual(retained.draft_id,preview['draft_id'])
+            self.assertEqual(retained.recipient_id,preview['recipient_id'])
+            self.assertIn(preview['body'],retained.body)
+            self.assertIn(preview['head'],retained.body)
+            self.assertIn(preview['reply_event_sha256'],retained.body)
+            self.assertFalse(retained.external_authority)
+            self.assertFalse(retained.delivery_verified)
+            with self.assertRaises(ValueError):
+                self.controller.retain_followup(self.record,archive,preview,now=NOW,confirmed=True)
+            completed=append_event(self.rfq,self.candidate,thread,kind='LOCAL_FOLLOWUP_DRAFT',
+                evidence_reference='sha256:'+'b'*64+';bytes:12',expected_head=thread['head_sha256'],
+                now=NOW,confirmed=True,halted=False)
+            latest=append_event(self.rfq,self.candidate,completed,kind='SIMULATED_REPLY',
+                evidence_reference='sha256:'+'c'*64+';bytes:12',expected_head=completed['head_sha256'],
+                now=NOW,confirmed=True,halted=False)
+            self.action.return_value=latest
+            with self.assertRaises(ValueError):
+                self.controller.recall_followup(self.record,archive,preview,now=NOW,confirmed=True)
+            new_preview=self.controller.preview_followup(self.record)
+            with self.assertRaises(ValueError):
+                self.controller.recall_followup(self.record,archive,new_preview,now=NOW,confirmed=True)
+            self.assertEqual(archive.path.read_bytes(),original)
+            self.assertTrue(all(call.args[0]=='thread_history' for call in self.action.call_args_list))
+
     def test_followup_export_is_exact_and_registration_separate(self):
         thread=self._reply_thread()
         self.action.return_value=thread

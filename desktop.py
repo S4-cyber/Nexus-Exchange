@@ -1788,12 +1788,13 @@ def main(*, data_directory=None, gui_smoke=False):
         cycle_status.configure(text="Starting baseline research…")
         start_cycle()
 
-    def account_task(work, done):
+    def account_task(work, done, *, resume_allowed=True):
         nonlocal future
         if busy():
             done("A task is running. Try again after it finishes.")
             return False
-        resume()
+        if resume_allowed:
+            resume()
         if stop.is_set():
             done("Account setup is paused pending runtime recovery.")
             return False
