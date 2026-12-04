@@ -240,7 +240,10 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     from tkinter.scrolledtext import ScrolledText
+    import sys
+    from .followup_controls import request_archive_action
     from .workspace_host import open_workspace
+    archive_supported = sys.platform == 'win32'
     window, content = open_workspace(parent, 'Operator | Local correspondence', 900, 720)
     ttk.Label(content,text='LOCAL CORRESPONDENCE — DO NOT SEND',font=('Segoe UI',16)).pack(pady=5)
     ttk.Label(content,text='Fixed RFQ: '+controller.scope['draft_id'],wraplength=850).pack()
@@ -254,6 +257,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         ttk.Entry(form,textvariable=fields[key]).grid(row=row,column=1,sticky='ew',padx=5,pady=2)
     form.columnconfigure(1,weight=1)
     path=None; prepared=None; prepared_review=None; pending_event=None; pending_followup=None; records={}; timer=None; closed=False
+    selection_revision=0
     status=ttk.Label(content,text='Choose evidence and preview before saving.',wraplength=850)
     status.pack(fill='x',padx=10,pady=3)
     selected=tk.StringVar(master=window)
@@ -264,9 +268,11 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         output.configure(state='normal'); output.delete('1.0','end')
         output.insert('end',value); output.configure(state='disabled')
     def invalidate(*_):
-        nonlocal prepared,prepared_review,pending_event,pending_followup
+        nonlocal prepared,prepared_review,pending_event,pending_followup,selection_revision
+        selection_revision+=1
         prepared=None; prepared_review=None; pending_event=None; pending_followup=None; write('')
         overview.clear()
+        status.configure(text='Selection or preview cleared; review exact local history again.')
     def clear():
         nonlocal path
         path=None; invalidate(); records.clear(); selected.set(''); picker.configure(values=())
@@ -349,6 +355,61 @@ def open_correspondence_window(parent, controller, *, smoke=False):
               +'\nEvidence: '+result['evidence_reference'])
         status.configure(text='Historical local preview only; no saved draft, message or authority.')
         return result
+    def archive_operation(action,auto=False):
+        if not archive_supported:
+            raise PermissionError('protected archive requires Windows')
+        controller.workspace._permit()
+        key=selected.get()
+        if key not in records:
+            raise ValueError('select exact saved recipient')
+        record=records[key]
+        candidate=controller._record(record)['candidate']
+        if candidate['recipient_id']!=key:
+            raise ValueError('recipient selection changed')
+        original=pending_followup
+        if action!='forget' and (original is None or original[0]!=key):
+            raise ValueError('preview local follow-up first')
+        expected=None if action=='forget' else original[1]
+        revision=selection_revision
+        draft_id=controller.scope['draft_id']
+
+        def still_current():
+            return (not closed and selection_revision==revision and selected.get()==key
+                    and records.get(key) is record
+                    and (action=='forget' or pending_followup is original))
+
+        def confirm():
+            if smoke and auto:
+                return True
+            description={
+                'retain':'Encrypt and retain this exact unsent local draft (30-day recall limit)?',
+                'recall':'Check whether the retained draft matches this exact reviewed preview?',
+                'forget':'Remove the retained draft for this exact historical selection? This is not secure disk erasure.',
+            }[action]
+            detail='\nDraft: '+draft_id+'\nRecipient: '+key
+            if expected is not None:
+                detail+='\nReviewed head: '+expected['head']
+            return messagebox.askyesno('Protected local draft only',
+                description+'\nNo transmission or contact authority.'+detail,parent=window)
+
+        state=request_archive_action(action,draft_id,key,expected=expected,
+            permit=controller.workspace._permit,still_current=still_current,confirm=confirm,
+            dispatch=lambda operation,**inputs:controller.workspace.action(
+                operation,controller.workspace.plan_id,**inputs))
+        if state is None:
+            return None
+        if action=='forget':
+            invalidate()
+        messages={
+            'RETAINED':'Encrypted local draft retained; no event recorded or message sent.',
+            'MATCHED':'Retained draft matches the reviewed local preview; no external authority.',
+            'FORGOTTEN':'Retained local draft removed; secure erasure is not guaranteed.',
+            'ABSENT':('No retained draft for this exact selection.' if action=='forget'
+                      else 'No unexpired retained draft for this exact preview.'),
+        }
+        status.configure(text=messages[state])
+        return state
+
     def export_followup(file=None,auto=False):
         nonlocal pending_event
         if pending_followup is None:
@@ -432,6 +493,13 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     ttk.Button(event_controls,text='Record local event',command=guarded(commit_event)).pack(side='left',padx=3)
     ttk.Button(controls,text='Preview local follow-up',command=guarded(followup)).pack(side='left',padx=3)
     ttk.Button(controls,text='Export local follow-up',command=guarded(export_followup)).pack(side='left',padx=3)
+    archive_controls=ttk.Frame(content); archive_controls.pack(before=form,pady=3)
+    ttk.Label(archive_controls,text='Protected local drafts' if archive_supported else
+              'Protected local drafts (Windows only)').pack(side='left',padx=3)
+    for label,action in (('Retain','retain'),('Check retained','recall'),('Forget','forget')):
+        ttk.Button(archive_controls,text=label,
+                   state='normal' if archive_supported else 'disabled',
+                   command=guarded(lambda action=action:archive_operation(action))).pack(side='left',padx=3)
     event_kind.trace_add('write',invalidate)
     output.pack(fill='both',expand=True,padx=10,pady=4)
     for var in fields.values(): var.trace_add('write',invalidate)
@@ -486,6 +554,21 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                     or inspect()!=updated):
                 raise RuntimeError('correspondence GUI follow-up preview failed')
             draft_preview=followup()
+            if archive_supported:
+                if archive_operation('retain',auto=True)!='RETAINED':
+                    raise RuntimeError('correspondence GUI protected retention failed')
+                if archive_operation('recall',auto=True)!='MATCHED':
+                    raise RuntimeError('correspondence GUI protected matching failed')
+                if inspect()!=updated:
+                    raise RuntimeError('archive operation changed local thread')
+                if archive_operation('forget',auto=True)!='FORGOTTEN':
+                    raise RuntimeError('correspondence GUI protected deletion failed')
+                draft_preview=followup()
+                if archive_operation('recall',auto=True)!='ABSENT':
+                    raise RuntimeError('forgotten draft unexpectedly recalled')
+                if inspect()!=updated:
+                    raise RuntimeError('archive deletion changed local thread')
+                draft_preview=followup()
             exported=Path(temp).resolve()/'owned-followup.txt'
             export_event=export_followup(str(exported),auto=True)
             if (export_event['head']!=draft_preview['head'] or
