@@ -2265,3 +2265,6 @@ Require actual local Windows build consistency checks before expensive file insp
 
 
 - 2026-12-04 IM04/IM05 (E06/E07/E16/E18/E22/E23/E27/E33/E38; H01/H03/H04/H05/H06 partial): exact predecessor 24b221c passed all three hosted workflows (2,143 passing Windows tests, 2 skips). Add separate historical proposal demand and no-current-owner-reviewed-match counts with exact entity scope and dynamic licensing categories. Nine isolated tests including three actual registry integration regressions passed after private red/green; new native UI and full hosted CI pending. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal accepted gates remain 0/42. Next official issuer/current-source verification, fee/cost scenarios and Governor enforcement; no live actions.
+
+
+- 2026-12-04 IM04/E12 (E06/E07/E16/E18/E23/E27/E33/E38 partial): predecessor e79335a passed all three hosted workflows (2,152 passing Windows tests, 2 skips). Added exact retained Scout source/key archive audit with match/change/missing states, source holds, no-write and halt checks; 8 focused tests and 9 predecessor tests passed locally, real SQLite test and native panel pending hosted CI. See [commercial authority](COMMERCIAL_AUTHORITY.md). Formal accepted gates 0/42. Next exact proposal refresh and independent current-source/issuer verification; no live authority.

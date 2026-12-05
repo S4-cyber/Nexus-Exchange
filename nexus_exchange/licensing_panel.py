@@ -9,6 +9,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from .account_vault import _unique_pairs, _invalid_constant
 from .licensing import MAX_BYTES, import_candidates, project, review, deactivate, stage_scout, declare_scout
 from .licensing_vault import LicensingVault
+from .licensing_audit import audit_retained
 from .licensing_scout import read_queue
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
 
@@ -316,6 +317,26 @@ def install(parent, directory, blocked, halt_check):
         except (OSError, ValueError, TypeError, KeyError, StopIteration, RecursionError, sqlite3.Error):
             feedback.configure(text='Declaration not saved. Check selected scope, proposal, evidence and archive.')
 
+    def check_retained_archive():
+        identifier = selected(leads, 'o:')
+        if not identifier or not allowed():
+            feedback.configure(text='Select a retained Scout lead while idle and resumed.')
+            return
+        try:
+            current = vault.load()
+            result = audit_retained(current, identifier, Path(directory) / 'scout-leads.sqlite3',
+                                    now=datetime.now(timezone.utc), halt_check=lambda: not allowed())
+            if not allowed() or vault.load() != current or selected(leads, 'o:') != identifier:
+                raise PermissionError
+            labels = {'ARCHIVE_MATCH': 'Exact historical archive match',
+                      'ARCHIVE_CHANGED': 'Archive observation or metadata changed; refresh candidate',
+                      'ARCHIVE_NOT_FOUND': 'Retained identity not found in local archive'}
+            feedback.configure(text=labels[result['status']] + '\nChecked lead: ' + identifier
+                               + '\nHolds: ' + ', '.join(result['blockers'])
+                               + '\nLocal history only; no current source or issuer verification.')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+            feedback.configure(text='Archive check unavailable or paused. No current status or authority inferred.')
+
     def confirm(kind, tree, prefix):
         identifier = selected(tree, prefix)
         if not identifier or not allowed():
@@ -383,6 +404,7 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Refresh', command=lambda: render(True)).pack(side='right')
     ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
     ttk.Button(controls, text='Propose requirements', command=declare_selected).pack(side='left')
+    ttk.Button(parent, text='Check retained archive', command=check_retained_archive).pack(anchor='w', before=registry_controls)
     scout_tree.bind('<<TreeviewSelect>>', describe_scout)
     ttk.Button(scout_actions, text='Retain selected candidate', command=stage_selected_scout).pack(side='left')
     ttk.Button(registry_controls, text='Confirm selected', command=lambda: confirm('credentials', registry, 'c:')).pack(side='right')
