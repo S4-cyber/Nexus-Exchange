@@ -1,9 +1,12 @@
 import sqlite3
 import unittest
+from threading import get_ident
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from nexus_exchange.sam_registration_budget import RegistrationBudget
 
@@ -14,6 +17,36 @@ class BudgetTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
+        # Retain every fixture-thread connection until cleanup so refcounting
+        # cannot mask a missing close on POSIX. Windows refuses to unlink an
+        # open database; assert the same lifetime contract on every platform.
+        connections = []
+        real_connect = sqlite3.connect
+        fixture_thread = get_ident()
+
+        def track_connect(*args, **kwargs):
+            db = real_connect(*args, **kwargs)
+            if get_ident() == fixture_thread:
+                connections.append(db)
+            return db
+
+        def check_closed():
+            leaked = 0
+            for db in connections:
+                try:
+                    db.execute('SELECT 1')
+                except sqlite3.ProgrammingError:
+                    pass  # Closed connection.
+                else:
+                    leaked += 1
+                finally:
+                    db.close()
+            self.assertEqual(leaked, 0, 'SQLite connections leaked before fixture cleanup')
+
+        self.addCleanup(check_closed)
+        patcher = patch('sqlite3.connect', side_effect=track_connect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.path = Path(self.temp.name) / 'sam-budget.sqlite3'
         self.budget = RegistrationBudget(self.path)
         self.budget.initialize()
@@ -88,11 +121,11 @@ class BudgetTests(unittest.TestCase):
     def test_schema_drift_and_invalid_history_fail_closed(self):
         token = self.reserve()
         self.budget.finish(token, NOW, 'FAILED')
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE reservations SET outcome='APPROVED'")
         with self.assertRaises(ValueError):
             self.reserve(NOW + timedelta(minutes=1))
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE reservations SET outcome='FAILED'")
             db.execute('CREATE TABLE unexpected (value TEXT)')
         with self.assertRaises(ValueError):
@@ -101,7 +134,7 @@ class BudgetTests(unittest.TestCase):
     def test_no_identifiers_or_raw_provider_content_in_ledger(self):
         token = self.reserve()
         self.budget.finish(token, NOW, 'REVIEW_REQUIRED')
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             row = db.execute('SELECT * FROM reservations').fetchone()
         self.assertEqual(row, (1, token, int(NOW.timestamp()), int(NOW.timestamp()), 'REVIEW_REQUIRED'))
 
