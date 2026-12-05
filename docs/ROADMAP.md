@@ -2262,3 +2262,6 @@ Require actual local Windows build consistency checks before expensive file insp
 
 
 - IM04/E06/E07/E16/E18/E23/E27/E33/E38: 7a7a132 all hosted checks passed (2,135 Windows passing, 2 skipped). New pending qualification declaration bound to exact historical observation and selected evidence digest; 5 focused local tests passed, 3 registry tests and UI integration await hosted CI. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal accepted 0/42; no execution authority.
+
+
+- 2026-12-04 IM04/IM05 (E06/E07/E16/E18/E22/E23/E27/E33/E38; H01/H03/H04/H05/H06 partial): exact predecessor 24b221c passed all three hosted workflows (2,143 passing Windows tests, 2 skips). Add separate historical proposal demand and no-current-owner-reviewed-match counts with exact entity scope and dynamic licensing categories. Nine isolated tests including three actual registry integration regressions passed after private red/green; new native UI and full hosted CI pending. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal accepted gates remain 0/42. Next official issuer/current-source verification, fee/cost scenarios and Governor enforcement; no live actions.

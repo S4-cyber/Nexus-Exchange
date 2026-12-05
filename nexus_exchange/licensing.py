@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from .licensing_binding import build_candidate, validate_binding
 from .licensing_declaration import build_declaration
+from .licensing_demand import summarize_proposals
 
 MAX_ROWS = 24
 MAX_BYTES = 32768
@@ -234,6 +235,8 @@ def project(current, today, *, halted=False):
                               if status == 'OWNER_REVIEW_CURRENT' else 0)
         credentials.append(dict(id=row['id'], requirement=key, expires=row['expires'], status=status,
                                 days_until_expiry=days_until_expiry, days_until_recheck=days_until_recheck))
+    proposals = summarize_proposals(current['opportunities'], active)
+    categories.update(proposals['categories'])
     for row in current['opportunities']:
         keys = [_requirement(req) for req in (row['requirements'] or [])]
         categories.update(key[0] for key in keys)
@@ -254,10 +257,12 @@ def project(current, today, *, halted=False):
             projected['scout'] = deepcopy(row['scout'])
             if 'declaration' in row:
                 projected['declaration'] = deepcopy(row['declaration'])
+                projected.update(proposals['by_lead'][row['id']])
         opportunities.append(projected)
     order = {'NO_REVIEWED_REQUIREMENT': 0, 'CURRENT_REVIEWED_LICENSE': 1,
              'LICENSE_HOLD': 2, 'REVIEW_REQUIRED': 3, 'PAUSED': 4}
     opportunities.sort(key=lambda row: (order[row['status']], row['title'].casefold(), row['id']))
     credentials.sort(key=lambda row: (row['requirement'], row['id']))
     return dict(categories=sorted(categories), opportunities=opportunities,
-                credentials=credentials, external_authority=False)
+                credentials=credentials, proposal_demand=proposals['groups'],
+                external_authority=False)

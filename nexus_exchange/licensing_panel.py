@@ -46,7 +46,7 @@ def install(parent, directory, blocked, halt_check):
     scout_rows = {}
     ttk.Label(parent, text='Licensing & commercial authority',
               font=('Segoe UI', 13, 'bold')).pack(anchor='w')
-    ttk.Label(parent, text='Owner-reviewed research priority only. No independent issuer verification or execution authority.',
+    ttk.Label(parent, text='Research priority only. Historical proposals remain unverified. No match means no current owner-reviewed record for the exact entity and scope.',
               wraplength=640).pack(anchor='w')
     feedback = ttk.Label(parent, wraplength=640)
     feedback.pack(anchor='w')
@@ -175,7 +175,8 @@ def install(parent, directory, blocked, halt_check):
                         '\nObservation: ' + pin['observation_sha256'])
                 if 'declaration' in row:
                     declaration = row['declaration']
-                    reqs += '\nProposed only: ' + '; '.join(' / '.join(v[k] for k in ('category', 'jurisdiction', 'qualification')) for v in declaration['requirements']) + '\nDeclared source: ' + declaration['source']
+                    reqs += '\nProposed only: ' + '; '.join(' / '.join(key) for key in row['proposed_requirements']) + '\nDeclared source: ' + declaration['source']
+                    reqs += '\nNo current owner-reviewed match: ' + ('; '.join(' / '.join(key) for key in row['proposed_uncovered']) or 'None among proposals; issuer verification still required.')
             lead_detail.configure(text=reqs)
 
     def render(force=False):
@@ -198,19 +199,29 @@ def install(parent, directory, blocked, halt_check):
             tree.delete(*tree.get_children())
         last = view
         for row in view['opportunities']:
+            count = (f'{len(row["proposed_requirements"])} proposed' if 'proposed_requirements' in row
+                     else str(len(row['requirements'])))
             leads.insert('', 'end', iid='o:' + row['id'], text=row['title'],
-                         values=(_STATUS[row['status']], str(len(row['requirements']))))
+                         values=(_STATUS[row['status']], count))
         for category in view['categories']:
             registry.insert('', 'end', iid='cat:' + category, text=category.replace('-', ' ').title(), open=True)
         requirements = {tuple(key) for row in view['opportunities'] for key in row['requirements']}
         requirements.update(tuple(row['requirement']) for row in view['credentials'])
-        for category, jurisdiction, qualification in sorted(requirements):
+        demand = {tuple(row['requirement']): row for row in view['proposal_demand']}
+        requirements.update(demand)
+        def group_order(key):
+            summary = demand.get(key, {})
+            return (key[0], -summary.get('uncovered_scopes', 0), -summary.get('proposed_scopes', 0), key)
+        for category, jurisdiction, qualification in sorted(requirements, key=group_order):
             key = (category, jurisdiction, qualification)
             group = 'q:' + ':'.join(key)
             rows = [row for row in view['credentials'] if row['requirement'] == key]
+            summary = demand.get(key)
+            status = (f'{summary["proposed_scopes"]} proposed · {summary["uncovered_scopes"]} no match'
+                      if summary is not None else ('No credential on file' if not rows else 'See records below'))
             registry.insert('cat:' + category, 'end', iid=group,
                             text=jurisdiction.upper() + ' · ' + qualification.replace('-', ' '), open=True,
-                            values=('No credential on file' if not rows else 'See records below', '', ''))
+                            values=(status, '', ''))
             for row in rows:
                 registry.insert(group, 'end', iid='c:' + row['id'], text='Record ' + row['id'],
                                 values=(_STATUS[row['status']], row['expires'], row['days_until_recheck']))
