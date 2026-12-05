@@ -9,7 +9,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from .account_vault import _unique_pairs, _invalid_constant
 from .licensing import MAX_BYTES, import_candidates, project, review, deactivate, stage_scout, declare_scout
 from .licensing_vault import LicensingVault
-from .licensing_audit import audit_retained
+from .licensing_audit import audit_retained, prepare_retained_refresh
 from .licensing_scout import read_queue
 from .licensing_scenario import MAX_SCENARIO_BYTES, evaluate_current_scenario
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
@@ -338,6 +338,47 @@ def install(parent, directory, blocked, halt_check):
         except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
             feedback.configure(text='Archive check unavailable or paused. No current status or authority inferred.')
 
+    def refresh_retained_archive():
+        identifier = selected(leads, 'o:')
+        if not identifier or not allowed():
+            feedback.configure(text='Select a retained Scout lead while idle and resumed.')
+            return
+        try:
+            current = vault.load()
+            path = Path(directory) / 'scout-leads.sqlite3'
+
+            def unchanged():
+                return (allowed() and selected(leads, 'o:') == identifier
+                        and vault.load() == current)
+
+            def prepare():
+                if not unchanged():
+                    raise PermissionError
+                return prepare_retained_refresh(current, identifier, path,
+                    now=datetime.now(timezone.utc), halt_check=lambda: not allowed())
+
+            preview = prepare()
+            previous = next(row for row in current['opportunities'] if row['id'] == identifier)
+            replacement = next(row for row in preview['opportunities'] if row['id'] == identifier)
+            if not unchanged() or not messagebox.askyesno('Refresh exact retained candidate',
+                    'Previous: ' + previous['title'] + '\n' + previous['source'] + '\n'
+                    + previous['scout']['retrieved_at'] + '\n' + previous['scout']['observation_sha256']
+                    + '\n\nNew historical observation: ' + replacement['title'] + '\n'
+                    + replacement['source'] + '\n' + replacement['scout']['retrieved_at'] + '\n'
+                    + replacement['scout']['observation_sha256']
+                    + '\n\nReplace this pending observation and invalidate its old requirement proposal, '
+                      'if any? This is local history, not current source or issuer verification.',
+                    parent=parent):
+                return
+            fresh = prepare()
+            if fresh != preview or not unchanged():
+                raise PermissionError
+            vault.save(fresh)
+            render(True)
+            feedback.configure(text='Newer historical observation retained. Old proposal invalidated; review required.')
+        except (OSError, ValueError, TypeError, KeyError, StopIteration, RecursionError, sqlite3.Error):
+            feedback.configure(text='Refresh not completed. Select a strictly newer exact archived observation while idle.')
+
     def confirm(kind, tree, prefix):
         identifier = selected(tree, prefix)
         if not identifier or not allowed():
@@ -438,6 +479,7 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
     ttk.Button(controls, text='Propose requirements', command=declare_selected).pack(side='left')
     ttk.Button(parent, text='Check retained archive', command=check_retained_archive).pack(anchor='w', before=registry_controls)
+    ttk.Button(parent, text='Refresh retained archive', command=refresh_retained_archive).pack(anchor='w', before=registry_controls)
     ttk.Button(parent, text='Estimate qualification costs', command=estimate_costs).pack(anchor='w', before=registry_controls)
     scout_tree.bind('<<TreeviewSelect>>', describe_scout)
     ttk.Button(scout_actions, text='Retain selected candidate', command=stage_selected_scout).pack(side='left')
