@@ -2,13 +2,12 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
-import os
-import stat
 from tkinter import ttk, filedialog, messagebox
 
 from .account_vault import _unique_pairs, _invalid_constant
 from .licensing import MAX_BYTES, import_candidates, project, review, deactivate
 from .licensing_vault import LicensingVault
+from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
 
 _STATUS = {
     'NO_REVIEWED_REQUIREMENT': 'Priority · owner reviewed: none required',
@@ -18,18 +17,6 @@ _STATUS = {
     'OWNER_REVIEW_CURRENT': 'Current · owner reviewed', 'INACTIVE': 'Inactive',
     'OUTSIDE_VALIDITY': 'Not yet valid / expired',
 }
-
-
-def _read_local(path, limit):
-    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
-    with os.fdopen(os.open(path, flags), 'rb') as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
-            raise ValueError('Invalid selected file.')
-        data = handle.read(limit + 1)
-        if not 0 < len(data) <= limit or len(data) != info.st_size:
-            raise ValueError('Invalid selected file.')
-        return data
 
 
 def _tree(parent, headings, height):
@@ -139,7 +126,9 @@ def install(parent, directory, blocked, halt_check):
         if not path:
             return
         try:
-            incoming = json.loads(_read_local(path, MAX_BYTES).decode('utf-8'),
+            raw = _read_local(path, MAX_BYTES)
+            manifest_digest = sha256(raw).hexdigest()
+            incoming = json.loads(raw.decode('utf-8'),
                                   object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
             current = vault.load()
             candidate = import_candidates(current, incoming)
@@ -147,6 +136,9 @@ def install(parent, directory, blocked, halt_check):
                     'Save candidate metadata locally? New or changed records require review. '
                     'No license or opportunity will be independently verified.', parent=parent):
                 return
+            if not allowed():
+                raise PermissionError
+            require_digest(path, MAX_BYTES, manifest_digest)
             if not allowed() or vault.load() != current:
                 raise PermissionError
             vault.save(candidate)
@@ -165,7 +157,7 @@ def install(parent, directory, blocked, halt_check):
             path = filedialog.askopenfilename(parent=parent, title='Select reviewed evidence file (not copied)')
             if not path:
                 return
-            digest = sha256(_read_local(path, 8 * 1024 * 1024)).hexdigest()
+            digest = sha256(_read_local(path, MAX_EVIDENCE_BYTES)).hexdigest()
             if kind == 'credentials':
                 scope = (f'Entity: {row["entity"]}\nQualification: {row["jurisdiction"]} / {row["qualification"]}'
                          f'\nValidity: {row["starts"]} to {row["expires"]} (exclusive)\nReference: {row["reference"]}')
@@ -177,6 +169,9 @@ def install(parent, directory, blocked, halt_check):
                     'requirements against authoritative evidence. The selected file is hashed, not independently '
                     'authenticated. This is research prioritization, not permission to transact.', parent=parent):
                 return
+            if not allowed():
+                raise PermissionError
+            require_digest(path, MAX_EVIDENCE_BYTES, digest)
             if not allowed() or vault.load() != current:
                 raise PermissionError
             vault.save(review(current, kind, identifier, today(), digest, confirmed=True))
