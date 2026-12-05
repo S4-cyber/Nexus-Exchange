@@ -2242,3 +2242,29 @@ Require actual local Windows build consistency checks before expensive file insp
 
 
 - 2026-12-04 AI03 / GRI-7, GRI-10 (E16/E27/E37/E38, H06/H07 partial): corrective predecessor 869b65d passed Python push/PR and Windows CI (2,086 passed, 1 skipped), packaging restored. Harden generic dependency metadata validation; 13 focused local tests passed, hosted regression pending. See [local intelligence roadmap](LOCAL_OPERATOR_INTELLIGENCE.md). Formal E01–E42 acceptance 0/42. Loader resolution, protected staging and containment remain pending.
+
+
+## 2026-12-04 — commercial intermediary intelligence / qualification workspace
+
+- IM04 (E16/E23/E33/E36/E37/E38/E41, H03/H04/H05/H06 partial): native Licensing tab, owner-local protected metadata, exact entity/jurisdiction/qualification matching, reviewed-first research ranking, expiry/staleness/inactivity holds and dynamic categories; owner-reviewed records only, not issuer verification or transactional authority. See [commercial authority roadmap and schema](COMMERCIAL_AUTHORITY.md) for IM01–IM12 and next steps. Eleven isolated tests passed, one native Windows test skipped; fixture native Tk rendering and refresh passed; full checkout DNS-blocked, hosted integration and independent review pending. No new dependencies, external actions or spending. Formal E01–E42 acceptance remains 0/42. Next integrate immutable Scout provenance, trusted issuer verification, licensing-rule review, runtime enforcement and scalable protected documents.
+
+
+- 2026-12-04 IM04/E16/E23/E27/E37/E38: initial licensing preview 0982d05 passed both Python workflows and Windows (2,100 passed, 2 skipped; actual DPAPI licensing roundtrip). New bounded two-observation evidence reader and post-consent digest recheck; 11 focused local tests passed, exact tested blobs verified; new integrated CI pending. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal release acceptance 0/42. Next Scout provenance binding and issuer verification.
+
+
+- 2026-12-04 AI03 / GRI-7, GRI-10 (E16/E27/E37/E38, H06/H07 partial): f0764fd Python CI passed; Windows failed 2 pre-existing System32 fixture tests (2,113 total, 2 errors, 2 skips). All 11 licensing evidence tests and native licensing DPAPI passed. Corrective candidate compares Windows path and handle timestamps within their own views while retaining strict identity, size, link count and digest, and checks both stamps across passes. 6 focused local tests passed; native regression pending. See [local intelligence roadmap](LOCAL_OPERATOR_INTELLIGENCE.md). Formal acceptance 0/42; no new permissions. Next exact-head Windows packaging, then Scout provenance.
+
+
+- 2026-12-04 IM04/E06/E07/E16/E18/E23/E27/E33/E38: b242ad8 full Windows preview restored, 2,117 passed/2 skipped; both Python workflows green. Added read-only historical Scout licensing review queue (exact observation pins; unknown requirements; no eligibility or writes), 7 isolated tests passed; 2 real-archive tests and UI await hosted CI. See [commercial authority](COMMERCIAL_AUTHORITY.md). Formal acceptance 0/42; next exact persistent owner review binding and issuer verification.
+
+
+- 2026-12-04 IM04/E06/E07/E16/E18/E23/E27/E33/E38: 5ebb777 all three hosted workflows green (2,126 passed, 2 skipped). Pending-only exact Scout observation binding in existing local DPAPI registry, owner consent and fresh archive comparison; six isolated tests passed, integrated hosted verification pending. See [commercial authority](COMMERCIAL_AUTHORITY.md). 0/42 formal acceptance; next source revalidation and typed requirement declaration.
+
+
+- IM04/E06/E07/E16/E18/E23/E27/E33/E38: 7a7a132 all hosted checks passed (2,135 Windows passing, 2 skipped). New pending qualification declaration bound to exact historical observation and selected evidence digest; 5 focused local tests passed, 3 registry tests and UI integration await hosted CI. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal accepted 0/42; no execution authority.
+
+
+- 2026-12-04 IM04/IM05 (E06/E07/E16/E18/E22/E23/E27/E33/E38; H01/H03/H04/H05/H06 partial): exact predecessor 24b221c passed all three hosted workflows (2,143 passing Windows tests, 2 skips). Add separate historical proposal demand and no-current-owner-reviewed-match counts with exact entity scope and dynamic licensing categories. Nine isolated tests including three actual registry integration regressions passed after private red/green; new native UI and full hosted CI pending. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal accepted gates remain 0/42. Next official issuer/current-source verification, fee/cost scenarios and Governor enforcement; no live actions.
+
+
+- 2026-12-04 IM04/E12 (E06/E07/E16/E18/E23/E27/E33/E38 partial): predecessor e79335a passed all three hosted workflows (2,152 passing Windows tests, 2 skips). Added exact retained Scout source/key archive audit with match/change/missing states, source holds, no-write and halt checks; 8 focused tests and 9 predecessor tests passed locally, real SQLite test and native panel pending hosted CI. See [commercial authority](COMMERCIAL_AUTHORITY.md). Formal accepted gates 0/42. Next exact proposal refresh and independent current-source/issuer verification; no live authority.

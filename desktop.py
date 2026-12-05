@@ -14,6 +14,7 @@ from nexus_exchange.activity_panel import ActivityPanel
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
+from nexus_exchange.licensing_panel import install as install_licensing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import partial
@@ -222,12 +223,13 @@ def main(*, data_directory=None, gui_smoke=False):
     tabs = ttk.Notebook(chrome.content)
     tabs.pack(fill="both", expand=True, padx=6, pady=(0, 5))
     pages = {}
-    for name in ("Home", "Research", "Reports", "Accounts", "Settings", "Help"):
+    for name in ("Home", "Research", "Reports", "Accounts", "Licensing", "Settings", "Help"):
         pages[name] = ttk.Frame(tabs, padding=(14, 10))
         tabs.add(pages[name], text=name)
     tabs.enable_traversal()
     tools_host = WorkspaceHost(tabs)
-    home, research, reports, accounts, settings, help_page = pages.values()
+    home, research, reports, accounts, licensing, settings, help_page = pages.values()
+    refresh_licensing = lambda: None  # Installed after runtime controls exist.
 
     def heading(parent, text):
         ttk.Label(parent, text=text, style="Section.TLabel", font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(5, 3))
@@ -397,6 +399,7 @@ def main(*, data_directory=None, gui_smoke=False):
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         halt_status.configure(text=message)
+        refresh_licensing()
     def halt():
         message="HALTED — new tasks blocked"
         try:
@@ -608,6 +611,7 @@ def main(*, data_directory=None, gui_smoke=False):
         for button in diagnostic_buttons:
             button.configure(state="normal")
         halt_status.configure(text="Offline ready — commercial actions disabled")
+        refresh_licensing()
     def import_file():
         if stop.is_set() or busy():
             return
@@ -1854,6 +1858,7 @@ def main(*, data_directory=None, gui_smoke=False):
         review.update_cycles(None, error="Select Engage to rebuild the latest brief from the lead archive.")
         cycle_status.configure(text="Select Engage to rebuild the latest brief.")
     refresh_accounts = install_accounts(accounts, directory, account_task, busy, webbrowser.open)
+    refresh_licensing = install_licensing(licensing, directory, busy, stop.is_set)
     heading(research, "Find opportunities")
     find_actions = action_row(research)
     tools_host.button(find_actions, "Explore sources", revenue_workspace).pack(side="left")
