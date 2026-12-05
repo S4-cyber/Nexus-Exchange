@@ -13,6 +13,7 @@ import stat
 from .sam_registration_binding import BoundRegistrationBudget, _SCHEMA, _DIGEST
 from .sam_registration_budget import COOLDOWN, MAX_ROWS, WINDOW, _stamp
 from .sam_registration_key import RegistrationKeyVault, _exists
+from .sam_registration_preflight import check_scope_history
 
 _SEAL_SCHEMA = 'CREATE TABLE ledger_seal (id INTEGER PRIMARY KEY, mac TEXT NOT NULL)'
 _DOMAIN = b'nexus.sam-registration-ledger.v1\0'
@@ -61,10 +62,15 @@ class SealedRegistrationBudget(BoundRegistrationBudget):
 
     @contextmanager
     def _transaction(self, *, initial=False):
+        with self._authenticated_transaction(initial=initial) as (db, _):
+            yield db
+
+    @contextmanager
+    def _authenticated_transaction(self, *, initial=False):
         secret = self._vault.load()
         with super()._transaction(initial=initial) as db:
             if initial:
-                yield db
+                yield db, secret
                 db.execute(_SEAL_SCHEMA)
                 db.execute('INSERT INTO main.ledger_seal VALUES (1,?)',
                            (_seal(secret, self._history(db)),))
@@ -75,10 +81,23 @@ class SealedRegistrationBudget(BoundRegistrationBudget):
                 raise ValueError('SAM_SEAL_RECORD_INVALID')
             if not hmac.compare_digest(rows[0][1], _seal(secret, self._history(db))):
                 raise ValueError('SAM_SEAL_MISMATCH')
-            yield db
+            yield db, secret
             updated = _seal(secret, self._history(db))
             if not hmac.compare_digest(rows[0][1], updated):
                 db.execute('UPDATE main.ledger_seal SET mac=? WHERE id=1', (updated,))
+
+    def preview_scope(self, uei, api_key):
+        """Derive scope with the same key that authenticates existing history.
+
+        No provisioning, reservation, migration or external authority. Block
+        known recovery sidecars; trusted directory assumption still applies.
+        Only empty or entirely matching retryable history is supported.
+        """
+        if any(_exists(self.path.with_name(self.path.name + suffix))
+               for suffix in ('-journal', '-wal', '-shm')):
+            raise PermissionError('SAM_SCOPE_HISTORY_REVIEW_REQUIRED')
+        with self._authenticated_transaction() as (db, secret):
+            return check_scope_history(secret, uei, api_key, self._history(db))
 
     def inspect(self, now):
         """Return redacted authenticated accounting at an explicit UTC instant.

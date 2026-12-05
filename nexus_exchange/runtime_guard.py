@@ -132,6 +132,23 @@ class RuntimeGuard:
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
         return status['revision']
 
+    def preview_sam_registration_scope(self, uei, api_key):
+        """Owner-only offline derivation against existing authenticated history.
+
+        This is not consent, quota admission or a dispatch permit. The opaque
+        result stays in trusted coordinator memory and must never be logged.
+        Revalidate before any future reservation; no scope is persisted here.
+        """
+        revision = self._sam_consent_revision()
+        from .sam_registration_seal import SealedRegistrationBudget
+        try:
+            scope = SealedRegistrationBudget(self._directory).preview_scope(uei, api_key)
+        except (OSError, ValueError):
+            raise PermissionError('SAM_SCOPE_NOT_AVAILABLE') from None
+        if self._sam_consent_revision() != revision:
+            raise PermissionError('SAM_SCOPE_NOT_AVAILABLE')
+        return dict(scope, external_authority=False, dispatch_enabled=False)
+
     def prepare_sam_registration_consent(self, task, binding):
         """Offline owner preview for an opaque task and binding; no dispatch."""
         self._require_owner()
