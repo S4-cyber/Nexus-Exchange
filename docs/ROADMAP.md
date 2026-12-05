@@ -2256,3 +2256,6 @@ Require actual local Windows build consistency checks before expensive file insp
 
 
 - 2026-12-04 IM04/E06/E07/E16/E18/E23/E27/E33/E38: b242ad8 full Windows preview restored, 2,117 passed/2 skipped; both Python workflows green. Added read-only historical Scout licensing review queue (exact observation pins; unknown requirements; no eligibility or writes), 7 isolated tests passed; 2 real-archive tests and UI await hosted CI. See [commercial authority](COMMERCIAL_AUTHORITY.md). Formal acceptance 0/42; next exact persistent owner review binding and issuer verification.
+
+
+- 2026-12-04 IM04/E06/E07/E16/E18/E23/E27/E33/E38: 5ebb777 all three hosted workflows green (2,126 passed, 2 skipped). Pending-only exact Scout observation binding in existing local DPAPI registry, owner consent and fresh archive comparison; six isolated tests passed, integrated hosted verification pending. See [commercial authority](COMMERCIAL_AUTHORITY.md). 0/42 formal acceptance; next source revalidation and typed requirement declaration.

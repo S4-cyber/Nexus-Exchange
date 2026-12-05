@@ -4,10 +4,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .account_vault import _unique_pairs, _invalid_constant
-from .licensing import MAX_BYTES, import_candidates, project, review, deactivate
+from .licensing import MAX_BYTES, import_candidates, project, review, deactivate, stage_scout
 from .licensing_vault import LicensingVault
 from .licensing_scout import read_queue
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
@@ -65,6 +65,8 @@ def install(parent, directory, blocked, halt_check):
     scout_tree = _tree(scout_frame, {'status': 'Qualification', 'source': 'Source'}, 3)
     scout_detail = ttk.Label(scout_frame, wraplength=640)
     scout_detail.pack(anchor='w')
+    scout_actions = ttk.Frame(scout_frame)
+    scout_actions.pack(fill='x')
 
     def today():
         return datetime.now(timezone.utc).date()
@@ -118,6 +120,43 @@ def install(parent, directory, blocked, halt_check):
         describe_scout()
         scout_frame.pack(fill='both', expand=True, before=registry_controls)
 
+    def stage_selected_scout():
+        choices = scout_tree.selection()
+        row = scout_rows.get(choices[0]) if len(choices) == 1 else None
+        if row is None or not allowed():
+            feedback.configure(text='Select a historical Scout lead while idle and resumed.')
+            return
+        try:
+            current = vault.load()
+            entity = simpledialog.askstring('Local entity scope',
+                'Pseudonymous entity ID (lowercase letters, digits, hyphens; no private identifiers):',
+                parent=parent)
+            if entity is None:
+                return
+            if not allowed():
+                raise PermissionError
+            if not messagebox.askyesno('Retain historical candidate',
+                'Entity: ' + entity + '\nLead: ' + row['title'] + '\nSource: ' + row['source_url'] +
+                '\nObservation: ' + row['observation_sha256'] +
+                '\n\nStore only local pending metadata? Requirements remain unknown; no qualification or authority is granted.',
+                parent=parent):
+                return
+            if not allowed():
+                raise PermissionError
+            fresh = read_queue(Path(directory) / 'scout-leads.sqlite3',
+                               now=datetime.now(timezone.utc), halt_check=lambda: not allowed())
+            updated = stage_scout(current, row, fresh, entity, confirmed=True)
+            if not allowed() or vault.load() != current:
+                raise PermissionError
+            if updated != current:
+                vault.save(updated)
+            hide_scout()
+            render(True)
+            feedback.configure(text='Historical candidate retained as pending; no qualification inferred.')
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+            hide_scout()
+            feedback.configure(text='Candidate not retained. Check entity ID, archive freshness, capacity and protected storage.')
+
     def selected(tree, prefix):
         items = tree.selection()
         return items[0][2:] if len(items) == 1 and items[0].startswith(prefix) else None
@@ -129,6 +168,11 @@ def install(parent, directory, blocked, halt_check):
             lead_detail.configure(text='Select a lead to see its declared requirements.')
         else:
             reqs = '; '.join(' / '.join(r) for r in row['requirements']) or 'None declared; review required unless current review exists.'
+            if 'scout' in row:
+                pin = row['scout']
+                reqs = ('Historical Scout candidate; revalidation required.\n' + pin['source'] +
+                        ' · ' + pin['retrieved_at'] + '\nLead: ' + pin['key'] +
+                        '\nObservation: ' + pin['observation_sha256'])
             lead_detail.configure(text=reqs)
 
     def render(force=False):
@@ -212,6 +256,9 @@ def install(parent, directory, blocked, halt_check):
         try:
             current = vault.load()
             row = next(r for r in current[kind] if r['id'] == identifier)
+            if 'scout' in row:
+                feedback.configure(text='Historical Scout candidate cannot be confirmed until source and requirements are revalidated.')
+                return
             path = filedialog.askopenfilename(parent=parent, title='Select reviewed evidence file (not copied)')
             if not path:
                 return
@@ -268,6 +315,7 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Refresh', command=lambda: render(True)).pack(side='right')
     ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
     scout_tree.bind('<<TreeviewSelect>>', describe_scout)
+    ttk.Button(scout_actions, text='Retain selected candidate', command=stage_selected_scout).pack(side='left')
     ttk.Button(registry_controls, text='Confirm selected', command=lambda: confirm('credentials', registry, 'c:')).pack(side='right')
     ttk.Button(registry_controls, text='Deactivate', command=make_inactive).pack(side='right')
     leads.bind('<<TreeviewSelect>>', describe)

@@ -1,10 +1,12 @@
 """Local qualification review, never legal advice, execution or commercial authority."""
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 import json
 import re
 import unicodedata
 from urllib.parse import urlsplit
+
+from .licensing_binding import build_candidate, validate_binding
 
 MAX_ROWS = 24
 MAX_BYTES = 32768
@@ -58,6 +60,9 @@ def _requirement(row):
 
 
 def _row(row, kind, stored):
+    if stored and kind == 'opportunities' and type(row) is dict and 'scout' in row:
+        validate_binding(row)
+        return
     fields = _CREDENTIAL if kind == 'credentials' else _OPPORTUNITY
     _require(type(row) is dict and set(row) == (fields | _REVIEW if stored else fields))
     _slug(row['id'])
@@ -116,11 +121,31 @@ def import_candidates(current, incoming):
         by_id = {row['id']: row for row in result[kind]}
         for row in incoming[kind]:
             prior = by_id.get(row['id'])
+            # Manual manifests cannot replace a provenance-bound record.
+            _require(prior is None or 'scout' not in prior)
             if prior is not None and {k: v for k, v in prior.items() if k not in _REVIEW} == row:
                 continue
             by_id[row['id']] = dict(deepcopy(row), state='pending', reviewed_on=None,
                                     evidence_sha256=None)
         result[kind] = list(by_id.values())
+    return validate(result)
+
+
+def stage_scout(current, selected, queue, entity, *, confirmed=False):
+    """Persist an exact historical observation as pending only, with owner consent."""
+    validate(current)
+    _require(confirmed is True)
+    bound = build_candidate(selected, queue, entity)
+    result = deepcopy(current)
+    rows = {row['id']: row for row in result['opportunities']}
+    prior = rows.get(bound['id'])
+    if prior is not None:
+        _require('scout' in prior)
+        previous = datetime.fromisoformat(prior['scout']['retrieved_at'])
+        observed = datetime.fromisoformat(bound['scout']['retrieved_at'])
+        _require(observed > previous or bound == prior)
+    rows[bound['id']] = bound
+    result['opportunities'] = list(rows.values())
     return validate(result)
 
 
@@ -139,7 +164,7 @@ def review(current, kind, identifier, today, evidence_sha256, *, confirmed=False
     _pin(evidence_sha256)
     result = deepcopy(current)
     row = _selected(result, kind, identifier)
-    _require(row['state'] != 'inactive')
+    _require(row['state'] != 'inactive' and 'scout' not in row)
     if kind == 'credentials':
         _require(_day(row['starts']) <= today < _day(row['expires']))
     else:
@@ -201,8 +226,11 @@ def project(current, today, *, halted=False):
             status = 'CURRENT_REVIEWED_LICENSE'
         else:
             status = 'NO_REVIEWED_REQUIREMENT'
-        opportunities.append(dict(id=row['id'], title=row['title'], requirements=keys,
-                                  missing=missing, status=status))
+        projected = dict(id=row['id'], title=row['title'], requirements=keys,
+                         missing=missing, status=status)
+        if 'scout' in row:
+            projected['scout'] = deepcopy(row['scout'])
+        opportunities.append(projected)
     order = {'NO_REVIEWED_REQUIREMENT': 0, 'CURRENT_REVIEWED_LICENSE': 1,
              'LICENSE_HOLD': 2, 'REVIEW_REQUIRED': 3, 'PAUSED': 4}
     opportunities.sort(key=lambda row: (order[row['status']], row['title'].casefold(), row['id']))
