@@ -2250,3 +2250,6 @@ Require actual local Windows build consistency checks before expensive file insp
 
 
 - 2026-12-04 IM04/E16/E23/E27/E37/E38: initial licensing preview 0982d05 passed both Python workflows and Windows (2,100 passed, 2 skipped; actual DPAPI licensing roundtrip). New bounded two-observation evidence reader and post-consent digest recheck; 11 focused local tests passed, exact tested blobs verified; new integrated CI pending. See [commercial authority roadmap](COMMERCIAL_AUTHORITY.md). Formal release acceptance 0/42. Next Scout provenance binding and issuer verification.
+
+
+- 2026-12-04 AI03 / GRI-7, GRI-10 (E16/E27/E37/E38, H06/H07 partial): f0764fd Python CI passed; Windows failed 2 pre-existing System32 fixture tests (2,113 total, 2 errors, 2 skips). All 11 licensing evidence tests and native licensing DPAPI passed. Corrective candidate compares Windows path and handle timestamps within their own views while retaining strict identity, size, link count and digest, and checks both stamps across passes. 6 focused local tests passed; native regression pending. See [local intelligence roadmap](LOCAL_OPERATOR_INTELLIGENCE.md). Formal acceptance 0/42; no new permissions. Next exact-head Windows packaging, then Scout provenance.

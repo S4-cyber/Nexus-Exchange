@@ -84,7 +84,12 @@ def _measure(path, pin, budget, check):
              getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
     fd = os.open(path, flags)
     try:
-        if _stamp(os.fstat(fd)) != before:
+        opened = _stamp(os.fstat(fd))
+        # Windows path and handle views can disagree on timestamp precision
+        # or semantics. Require the same nonzero file identity, size and link
+        # count across views; compare full timestamps within each view.
+        if (opened[:3] != before[:3] or opened[-1] != before[-1] or
+                (sys.platform != 'win32' and opened != before)):
             raise ValueError('SYSTEM32_FILE_CHANGED')
         digest = sha256()
         remaining = size
@@ -96,12 +101,12 @@ def _measure(path, pin, budget, check):
                 raise ValueError('SYSTEM32_FILE_CHANGED')
             digest.update(block)
             remaining -= len(block)
-        if (digest.hexdigest() != pin or _stamp(os.fstat(fd)) != before or
+        if (digest.hexdigest() != pin or _stamp(os.fstat(fd)) != opened or
                 _stamp(path.lstat()) != before):
             raise ValueError('SYSTEM32_HASH_OR_CHANGE')
     finally:
         os.close(fd)
-    return before
+    return before, opened
 
 
 def inspect_system32(static_imports, bindings, *, byte_budget, timeout_seconds,
@@ -157,16 +162,16 @@ def inspect_system32(static_imports, bindings, *, byte_budget, timeout_seconds,
         measured = []
         for name, pin in sorted(pins.items()):
             stamp = _measure(root / name, pin, byte_budget - total, check)
-            total += stamp[2]
+            total += stamp[0][2]
             measured.append((name, pin, stamp))
         for name, pin, stamp in reversed(measured):
-            if _measure(root / name, pin, stamp[2], check) != stamp:
+            if _measure(root / name, pin, stamp[0][2], check) != stamp:
                 raise ValueError('SYSTEM32_FILE_CHANGED')
         if classify() != observation or _system_directory() != root:
             raise ValueError('SYSTEM32_OBSERVATION_CHANGED')
         for name, _, stamp in measured:
             check()
-            if _stamp((root / name).lstat()) != stamp:
+            if _stamp((root / name).lstat()) != stamp[0]:
                 raise ValueError('SYSTEM32_FILE_CHANGED')
         if _identity(root.lstat(), directory=True) != root_id:
             raise ValueError('SYSTEM32_ROOT_CHANGED')
@@ -178,4 +183,4 @@ def inspect_system32(static_imports, bindings, *, byte_budget, timeout_seconds,
         raise ValueError('SYSTEM32_FILE_UNAVAILABLE') from None
     check()
     return System32Measurement(tuple(sorted(pins.items())), observation.unresolved,
-        tuple(name for name, _, stamp in measured if stamp[-1] > 1), total)
+        tuple(name for name, _, stamp in measured if stamp[0][-1] > 1), total)
