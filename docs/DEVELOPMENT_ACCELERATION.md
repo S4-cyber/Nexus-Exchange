@@ -33,3 +33,8 @@ These are license and manifest reconnaissance only; implementation-level source,
 ## Current connector assessment
 
 GitHub and Linear available. Superpowers TDD/verification skills read. Vercel returned no teams; Supabase no projects; Railway one workspace with zero projects. Plugin directory search returned installed GitHub/Superpowers and optional design/web-building apps; none demonstrated an executable shell into this checkout. No reason to provision unrelated cloud resources or pay for browser/research credits. Figma and Coder are not needed for this offline computation. No new plugins required for the increment. Owner's most effective next action: verify a local development-only checkout can run the full test suite, and provide the commit ID and summary (not secrets); use scoped Codex access rather than broad system authorization. No external commercial permissions granted.
+
+
+## Owner actions
+
+See the [chronological owner roadmap](OWNER_DEVELOPMENT_ROADMAP.md) and its new pinned clean-checkout local verification helper. Follow the free-first approach and do not share credentials or override safety controls.
