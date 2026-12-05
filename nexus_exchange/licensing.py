@@ -7,6 +7,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from .licensing_binding import build_candidate, validate_binding
+from .licensing_declaration import build_declaration
 
 MAX_ROWS = 24
 MAX_BYTES = 32768
@@ -143,7 +144,9 @@ def stage_scout(current, selected, queue, entity, *, confirmed=False):
         _require('scout' in prior)
         previous = datetime.fromisoformat(prior['scout']['retrieved_at'])
         observed = datetime.fromisoformat(bound['scout']['retrieved_at'])
-        _require(observed > previous or bound == prior)
+        if bound == {k: v for k, v in prior.items() if k != 'declaration'}:
+            return result
+        _require(observed > previous)
     rows[bound['id']] = bound
     result['opportunities'] = list(rows.values())
     return validate(result)
@@ -155,6 +158,25 @@ def _selected(result, kind, identifier):
     matches = [row for row in result[kind] if row['id'] == identifier]
     _require(len(matches) == 1)
     return matches[0]
+
+
+def declare_scout(current, identifier, selected, queue, proposal, evidence_sha256, *, confirmed=False):
+    """Record a local, observation-bound hypothesis without promoting the lead."""
+    validate(current)
+    _require(confirmed is True)
+    result = deepcopy(current)
+    row = _selected(result, 'opportunities', identifier)
+    _require('scout' in row)
+    bound = build_candidate(selected, queue, row['entity'])
+    _require(bound == {k: v for k, v in row.items() if k != 'declaration'})
+    binding = row['scout']
+    declared = build_declaration(proposal, binding['observation_sha256'],
+                                 binding['retrieved_at'], queue['evaluated_at'], evidence_sha256)
+    if 'declaration' in row:
+        _require(datetime.fromisoformat(declared['declared_at']) >=
+                 datetime.fromisoformat(row['declaration']['declared_at']))
+    row['declaration'] = declared
+    return validate(result)
 
 
 def review(current, kind, identifier, today, evidence_sha256, *, confirmed=False):
@@ -230,6 +252,8 @@ def project(current, today, *, halted=False):
                          missing=missing, status=status)
         if 'scout' in row:
             projected['scout'] = deepcopy(row['scout'])
+            if 'declaration' in row:
+                projected['declaration'] = deepcopy(row['declaration'])
         opportunities.append(projected)
     order = {'NO_REVIEWED_REQUIREMENT': 0, 'CURRENT_REVIEWED_LICENSE': 1,
              'LICENSE_HOLD': 2, 'REVIEW_REQUIRED': 3, 'PAUSED': 4}

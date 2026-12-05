@@ -7,7 +7,7 @@ import sqlite3
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .account_vault import _unique_pairs, _invalid_constant
-from .licensing import MAX_BYTES, import_candidates, project, review, deactivate, stage_scout
+from .licensing import MAX_BYTES, import_candidates, project, review, deactivate, stage_scout, declare_scout
 from .licensing_vault import LicensingVault
 from .licensing_scout import read_queue
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
@@ -173,6 +173,9 @@ def install(parent, directory, blocked, halt_check):
                 reqs = ('Historical Scout candidate; revalidation required.\n' + pin['source'] +
                         ' · ' + pin['retrieved_at'] + '\nLead: ' + pin['key'] +
                         '\nObservation: ' + pin['observation_sha256'])
+                if 'declaration' in row:
+                    declaration = row['declaration']
+                    reqs += '\nProposed only: ' + '; '.join(' / '.join(v[k] for k in ('category', 'jurisdiction', 'qualification')) for v in declaration['requirements']) + '\nDeclared source: ' + declaration['source']
             lead_detail.configure(text=reqs)
 
     def render(force=False):
@@ -248,6 +251,60 @@ def install(parent, directory, blocked, halt_check):
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             feedback.configure(text='Import not completed. Check the local JSON schema, vault and runtime state.')
 
+    def declare_selected():
+        identifier = selected(leads, 'o:')
+        if not identifier or not allowed():
+            feedback.configure(text='Select a retained Scout candidate while idle and resumed.')
+            return
+        try:
+            current = vault.load()
+            row = next(r for r in current['opportunities'] if r['id'] == identifier)
+            if 'scout' not in row:
+                raise ValueError
+            path = filedialog.askopenfilename(parent=parent, title='Select requirement proposal JSON',
+                                              filetypes=[('JSON', '*.json')])
+            if not path:
+                return
+            raw = _read_local(path, MAX_BYTES)
+            proposal = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_pairs,
+                                  parse_constant=_invalid_constant)
+            evidence = filedialog.askopenfilename(parent=parent, title='Select supporting evidence (not copied)')
+            if not evidence:
+                return
+            pin = sha256(_read_local(evidence, MAX_EVIDENCE_BYTES)).hexdigest()
+
+            def prepare():
+                fresh = read_queue(Path(directory) / 'scout-leads.sqlite3',
+                                   now=datetime.now(timezone.utc), halt_check=lambda: not allowed())
+                binding = row['scout']
+                match = next(v for v in fresh['candidates'] if
+                             (v['source'], v['key']) == (binding['source'], binding['key']))
+                return declare_scout(current, identifier, match, fresh, proposal, pin, confirmed=True)
+
+            preview = prepare()
+            declared = next(v['declaration'] for v in preview['opportunities'] if v['id'] == identifier)
+            scope = '; '.join(' / '.join(v[k] for k in ('category', 'jurisdiction', 'qualification'))
+                              for v in declared['requirements'])
+            if not allowed() or not messagebox.askyesno('Retain pending requirements',
+                    'Entity: ' + row['entity'] + '\nLead: ' + row['title'] +
+                    '\nObservation: ' + row['scout']['observation_sha256'] +
+                    '\nProposed requirements: ' + scope + '\nSource: ' + declared['source'] +
+                    '\n\nRecord these unverified hypotheses against the selected historical observation? '
+                    'No issuer authentication, qualification or authority is granted.', parent=parent):
+                return
+            if not allowed():
+                raise PermissionError
+            require_digest(path, MAX_BYTES, sha256(raw).hexdigest())
+            require_digest(evidence, MAX_EVIDENCE_BYTES, pin)
+            updated = prepare()
+            if not allowed() or vault.load() != current:
+                raise PermissionError
+            vault.save(updated)
+            render(True)
+            feedback.configure(text='Pending requirements retained. Official verification remains required.')
+        except (OSError, ValueError, TypeError, KeyError, StopIteration, RecursionError, sqlite3.Error):
+            feedback.configure(text='Declaration not saved. Check selected scope, proposal, evidence and archive.')
+
     def confirm(kind, tree, prefix):
         identifier = selected(tree, prefix)
         if not identifier or not allowed():
@@ -314,6 +371,7 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Review selected lead', command=lambda: confirm('opportunities', leads, 'o:')).pack(side='left')
     ttk.Button(controls, text='Refresh', command=lambda: render(True)).pack(side='right')
     ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
+    ttk.Button(controls, text='Propose requirements', command=declare_selected).pack(side='left')
     scout_tree.bind('<<TreeviewSelect>>', describe_scout)
     ttk.Button(scout_actions, text='Retain selected candidate', command=stage_selected_scout).pack(side='left')
     ttk.Button(registry_controls, text='Confirm selected', command=lambda: confirm('credentials', registry, 'c:')).pack(side='right')

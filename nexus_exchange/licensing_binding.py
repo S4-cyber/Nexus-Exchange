@@ -9,6 +9,8 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
+from .licensing_declaration import validate_declaration
+
 _SOURCES = ('sam', 'ted', 'uk_tender', 'uk_contracts', 'canada')
 _FIELDS = {'source', 'key', 'observation_sha256', 'retrieved_at'}
 _HOLD = 'HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED'
@@ -52,8 +54,9 @@ def _metadata(title, source_url):
 
 def validate_binding(row):
     """Pending-only record invariant; no caller may promote bound records yet."""
-    _require(type(row) is dict and set(row) == {'id', 'entity', 'title', 'source',
-             'requirements', 'state', 'reviewed_on', 'evidence_sha256', 'scout'})
+    fields = {'id', 'entity', 'title', 'source', 'requirements', 'state',
+              'reviewed_on', 'evidence_sha256', 'scout'}
+    _require(type(row) is dict and set(row) in (fields, fields | {'declaration'}))
     binding = row['scout']
     _require(type(binding) is dict and set(binding) == _FIELDS)
     _require(row['id'] == _identity(row['entity'], binding['source'], binding['key']))
@@ -62,6 +65,8 @@ def validate_binding(row):
     _metadata(row['title'], row['source'])
     _require(row['state'] == 'pending' and all(row[k] is None for k in
              ('requirements', 'reviewed_on', 'evidence_sha256')))
+    if 'declaration' in row:
+        validate_declaration(row['declaration'], binding['observation_sha256'], binding['retrieved_at'])
 
 
 def _candidate(row):
