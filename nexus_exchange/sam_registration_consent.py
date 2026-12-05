@@ -3,7 +3,8 @@
 The trusted owner coordinator must supply the current durable runtime revision
 only when exclusive, healthy, idle and not halted. It must advance that
 revision on every halt/resume and invalidate previews on other scope changes.
-This helper is not wired to RuntimeGuard, a ledger, a UI or a transport.
+RuntimeGuard uses this helper for an offline preview only. No ledger, UI or
+transport integration grants authority.
 """
 import hmac
 import re

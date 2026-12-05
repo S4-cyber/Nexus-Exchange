@@ -60,6 +60,7 @@ class RuntimeGuard:
         self._advisory_executor=None
         self._advisory_reservation=None
         self._advisory_preview=None
+        self._sam_consent = None
         self.council_recovered_count=0
         self.council_escalated_count=0
         self.advisory_recovered_count=0
@@ -106,15 +107,47 @@ class RuntimeGuard:
     def is_set(self):
         return self._stop.is_set()
 
-    def _require_owner(self):
+    def _require_owner(self, *, preserve_sam_consent=False):
         if self._closed or self._lock.closed or get_ident()!=self._owner_thread:
             raise PermissionError("exclusive runtime owner thread required")
+        # Conservative invalidation on another owner operation. A foreign
+        # thread cannot burn an owner-held preview through this check.
+        if not preserve_sam_consent:
+            self._sam_consent = None
 
     def _require_idle(self):
         self._require_owner()
         if (self._council_active or self._operator_active or self._browser_active or self._advisory_active
                 or project(self.events.read())["tasks"]):
             raise PermissionError("active worker must drain before local maintenance")
+
+    def _sam_consent_revision(self):
+        """Sample actual local admission state, never an external permission."""
+        self._require_idle()
+        status = self.status()
+        if (self._faulted or self.is_set() or status['state'] != 'offline_ready'
+                or status['advisory_cleanup_unconfirmed']
+                or self._council_pending() or self._advisory_pending()
+                or self.is_set()):
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return status['revision']
+
+    def prepare_sam_registration_consent(self, task, binding):
+        """Offline owner preview for an opaque task and binding; no dispatch."""
+        self._require_owner()
+        from .sam_registration_consent import RegistrationConsent
+        consent = RegistrationConsent(self._sam_consent_revision)
+        token = consent.prepare(task, binding)
+        self._sam_consent = consent
+        return token
+
+    def consume_sam_registration_consent(self, token, *, task, binding, confirmed=None):
+        """Burn an owner preview before rechecking runtime; return no authority."""
+        self._require_owner(preserve_sam_consent=True)
+        consent, self._sam_consent = self._sam_consent, None
+        if consent is None:
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
 
     def sam_accounting_status(self):
         """Inspect canonical local accounting under exclusive idle ownership.
