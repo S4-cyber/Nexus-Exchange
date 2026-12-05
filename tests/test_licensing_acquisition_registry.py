@@ -1,10 +1,12 @@
 """Exercise hypothetical bundle calculations against the real local registry."""
 from copy import deepcopy
+import json
 from datetime import date
 import unittest
 
 from nexus_exchange.licensing import empty, stage_scout, declare_scout, import_candidates, review, deactivate
 from nexus_exchange.licensing_acquisition import estimate_registry_bundle
+from nexus_exchange.licensing_scenario import evaluate_current_scenario
 from test_licensing_acquisition import A, B, plan
 
 NOW = date(2026, 12, 4)
@@ -58,6 +60,18 @@ class AcquisitionRegistryTests(unittest.TestCase):
         inactive = deactivate(state, 'fixture-credential')
         self.assertEqual(estimate_registry_bundle(inactive, 'entity-a', NOW, [plan(B)], halted=False)['partially_matched_scopes'], 1)
         self.assertFalse(estimate_registry_bundle(inactive, 'entity-a', NOW, [plan(B)], halted=False)['external_authority'])
+
+    def test_manifest_snapshot_uses_real_registry_without_mutation(self):
+        state = proposal(proposal(empty(), 'entity-a', 'a', [A, B]), 'entity-b', 'b', [A])
+        before = deepcopy(state)
+        raw = json.dumps(dict(version=1, entity='entity-a', acquisitions=[plan(A), plan(B)])).encode()
+        entity, day, result = evaluate_current_scenario(raw, lambda: deepcopy(state), lambda: NOW, lambda: True)
+        self.assertEqual((entity, day), ('entity-a', NOW))
+        self.assertEqual(result['scope_count'], 1)
+        self.assertEqual(result['newly_fully_matched_scopes'], 1)
+        self.assertEqual(result['first_year_usd_cents'], 30000)
+        self.assertIs(result['external_authority'], False)
+        self.assertEqual(state, before)
 
     def test_bad_scope_halt_and_corrupt_registry_denied(self):
         state = proposal(empty(), 'entity-a', 'a', [A])

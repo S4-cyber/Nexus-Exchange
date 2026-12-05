@@ -11,6 +11,7 @@ from .licensing import MAX_BYTES, import_candidates, project, review, deactivate
 from .licensing_vault import LicensingVault
 from .licensing_audit import audit_retained
 from .licensing_scout import read_queue
+from .licensing_scenario import MAX_SCENARIO_BYTES, evaluate_current_scenario
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
 
 _STATUS = {
@@ -373,6 +374,38 @@ def install(parent, directory, blocked, halt_check):
         except (OSError, ValueError, TypeError, KeyError, StopIteration, RecursionError):
             feedback.configure(text='Review not recorded. Check current scope, validity and protected storage.')
 
+    def estimate_costs():
+        if not allowed():
+            feedback.configure(text='Cost scenario paused. Resume offline when idle.')
+            return
+        path = filedialog.askopenfilename(parent=parent, title='Select hypothetical cost scenario JSON',
+                                          filetypes=[('JSON', '*.json')])
+        if not path:
+            return
+        try:
+            if not allowed():
+                raise PermissionError
+            raw = _read_local(path, MAX_SCENARIO_BYTES)
+            entity, day, result = evaluate_current_scenario(raw, vault.load, today, allowed)
+            if not allowed() or today() != day:
+                raise PermissionError
+            def dollars(cents):
+                return '$' + f'{cents // 100:,}.{cents % 100:02d}'
+            feedback.configure(text=(
+                f'Hypothetical snapshot · {entity} · {day} UTC\n'
+                f'{result["scope_count"]} historical proposal scopes; '
+                f'{result["already_matched_scopes"]} already matched; '
+                f'{result["newly_fully_matched_scopes"]} newly fully matched; '
+                f'{result["remaining_unmatched_scopes"]} remaining '
+                f'(including {result["partially_matched_scopes"]} partial).\n'
+                f'Assumed USD: upfront {dollars(result["upfront_usd_cents"])}; '
+                f'annual {dollars(result["annual_usd_cents"])}; '
+                f'first year {dollars(result["first_year_usd_cents"])}.\n'
+                'Unverified proposals and owner-supplied costs only. No eligibility, revenue or authority. '
+                'Refresh to clear; re-run for a new snapshot.'))
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+            feedback.configure(text='Cost scenario not calculated. Check exact entity, proposed gaps, JSON costs and runtime state.')
+
     def make_inactive():
         identifier = selected(registry, 'c:')
         if not identifier or not allowed(inactive=True):
@@ -405,6 +438,7 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
     ttk.Button(controls, text='Propose requirements', command=declare_selected).pack(side='left')
     ttk.Button(parent, text='Check retained archive', command=check_retained_archive).pack(anchor='w', before=registry_controls)
+    ttk.Button(parent, text='Estimate qualification costs', command=estimate_costs).pack(anchor='w', before=registry_controls)
     scout_tree.bind('<<TreeviewSelect>>', describe_scout)
     ttk.Button(scout_actions, text='Retain selected candidate', command=stage_selected_scout).pack(side='left')
     ttk.Button(registry_controls, text='Confirm selected', command=lambda: confirm('credentials', registry, 'c:')).pack(side='right')
