@@ -116,6 +116,23 @@ class RuntimeGuard:
                 or project(self.events.read())["tasks"]):
             raise PermissionError("active worker must drain before local maintenance")
 
+    def sam_accounting_status(self):
+        """Inspect canonical local accounting under exclusive idle ownership.
+
+        Allowed during halt for oversight only. Does not create files, clear
+        reservations, grant consent, or start a worker.
+        """
+        self._require_idle()
+        self.status()
+        if self._faulted:
+            raise PermissionError("runtime unavailable for SAM accounting inspection")
+        from .sam_registration_key import RegistrationKeyVault
+        from .sam_registration_seal import SealedRegistrationBudget
+        from .sam_accounting_oversight import inspect_accounting
+        return inspect_accounting(SealedRegistrationBudget(self._directory),
+                                  RegistrationKeyVault(self._directory).path,
+                                  now=self._clock())
+
     def _council_path(self):
         path=self._directory/"council.sqlite3"
         if not os.path.lexists(path):
