@@ -162,9 +162,29 @@ class RuntimeGuard:
         """Burn an owner preview before rechecking runtime; return no authority."""
         self._require_owner(preserve_sam_consent=True)
         consent, self._sam_consent = self._sam_consent, None
-        if consent is None:
+        from .sam_registration_consent import RegistrationConsent
+        if type(consent) is not RegistrationConsent:
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
         return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+
+    def prepare_canonical_sam_registration_consent(self, uei, api_key):
+        """Offline canonical preview; never accept a caller-selected task ID."""
+        self._require_owner()
+        from .sam_canonical_consent import CanonicalRegistrationConsent
+        consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
+                                               self._sam_consent_revision)
+        token = consent.prepare(uei, api_key)
+        self._sam_consent = consent
+        return token
+
+    def consume_canonical_sam_registration_consent(self, token, *, uei, api_key, confirmed=None):
+        """Burn the preview and rederive authenticated scope; no dispatch."""
+        self._require_owner(preserve_sam_consent=True)
+        consent, self._sam_consent = self._sam_consent, None
+        from .sam_canonical_consent import CanonicalRegistrationConsent
+        if type(consent) is not CanonicalRegistrationConsent:
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
 
     def sam_accounting_status(self):
         """Inspect canonical local accounting under exclusive idle ownership.

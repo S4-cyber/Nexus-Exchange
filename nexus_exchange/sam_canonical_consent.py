@@ -1,0 +1,59 @@
+"""Offline consent bound to freshly authenticated canonical research scope."""
+from threading import current_thread
+from time import monotonic_ns
+
+from .sam_registration_consent import RegistrationConsent
+
+_DENIED = 'SAM_CONSENT_NOT_MATCHED'
+
+
+class CanonicalRegistrationConsent:
+    """Trusted owner callbacks only; no stored raw inputs or dispatch authority.
+
+    Scope is rederived at confirmation, not supplied by the caller. The
+    ledger transaction ends before this receipt is returned: any future
+    reservation must independently authenticate and recheck admission.
+    """
+    def __init__(self, scope, state, *, clock=monotonic_ns):
+        self._owner = current_thread()
+        self._scope = scope
+        self._state = state
+        self._clock = clock
+        self._consent = None
+        self._busy = False
+
+    def _require_owner(self):
+        if current_thread() is not self._owner or self._busy:
+            raise PermissionError(_DENIED)
+
+    def _derive(self, uei, api_key):
+        self._busy = True
+        try:
+            result = self._scope(uei, api_key)
+            if (type(result) is not dict or set(result) != {
+                    'task', 'binding', 'external_authority', 'dispatch_enabled'}
+                    or result['external_authority'] is not False
+                    or result['dispatch_enabled'] is not False):
+                raise PermissionError(_DENIED)
+            return result['task'], result['binding']
+        except Exception:
+            raise PermissionError(_DENIED) from None
+        finally:
+            self._busy = False
+
+    def prepare(self, uei, api_key):
+        self._require_owner()
+        self._consent = None
+        task, binding = self._derive(uei, api_key)
+        consent = RegistrationConsent(self._state, clock=self._clock)
+        token = consent.prepare(task, binding)
+        self._consent = consent
+        return token
+
+    def consume(self, token, *, uei, api_key, confirmed=None):
+        self._require_owner()
+        consent, self._consent = self._consent, None
+        if consent is None or confirmed is not True:
+            raise PermissionError(_DENIED)
+        task, binding = self._derive(uei, api_key)
+        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)

@@ -92,3 +92,42 @@ class SealedScopePreflightTests(TestCase):
             with self.assertRaisesRegex(PermissionError, '^SAM_SCOPE_NOT_AVAILABLE$'):
                 guard.preview_sam_registration_scope(UEI, KEY)
             self.assertFalse(self.budget.path.exists())
+
+    def test_canonical_consent_revalidates_and_modes_do_not_mix(self):
+        self.budget.initialize(approved=True)
+        with RuntimeGuard(self.root, clock=lambda: NOW) as guard:
+            guard.resume()
+            token = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            with self.assertRaises(PermissionError):
+                guard.consume_sam_registration_consent(token, confirmed=True, **SCOPE)
+            with self.assertRaises(PermissionError):
+                guard.consume_canonical_sam_registration_consent(
+                    token, uei=UEI, api_key=KEY, confirmed=True)
+            token = guard.prepare_sam_registration_consent(**SCOPE)
+            with self.assertRaises(PermissionError):
+                guard.consume_canonical_sam_registration_consent(
+                    token, uei=UEI, api_key=KEY, confirmed=True)
+            token = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with self.assertRaises(PermissionError):
+                    pool.submit(guard.consume_canonical_sam_registration_consent,
+                                token, uei=UEI, api_key=KEY, confirmed=True).result()
+            self.assertEqual(guard.consume_canonical_sam_registration_consent(
+                token, uei=UEI, api_key=KEY, confirmed=True),
+                dict(consent_matched=True, external_authority=False, dispatch_enabled=False))
+            self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 0)
+
+    def test_canonical_consent_blocks_changed_history_and_wrong_key(self):
+        self.budget.initialize(approved=True)
+        with RuntimeGuard(self.root, clock=lambda: NOW) as guard:
+            guard.resume()
+            token = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+                guard.consume_canonical_sam_registration_consent(
+                    token, uei=UEI, api_key=KEY + '-new', confirmed=True)
+            token = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            self.budget.reserve(NOW, **SCOPE, **PERMIT)
+            with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+                guard.consume_canonical_sam_registration_consent(
+                    token, uei=UEI, api_key=KEY, confirmed=True)
+            self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
