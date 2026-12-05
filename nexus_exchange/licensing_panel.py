@@ -2,11 +2,14 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
+import sqlite3
 from tkinter import ttk, filedialog, messagebox
 
 from .account_vault import _unique_pairs, _invalid_constant
 from .licensing import MAX_BYTES, import_candidates, project, review, deactivate
 from .licensing_vault import LicensingVault
+from .licensing_scout import read_queue
 from .licensing_evidence import read_local as _read_local, require_digest, MAX_EVIDENCE_BYTES
 
 _STATUS = {
@@ -40,6 +43,7 @@ def install(parent, directory, blocked, halt_check):
     vault = LicensingVault(directory)
     last = None
     timer = None
+    scout_rows = {}
     ttk.Label(parent, text='Licensing & commercial authority',
               font=('Segoe UI', 13, 'bold')).pack(anchor='w')
     ttk.Label(parent, text='Owner-reviewed research priority only. No independent issuer verification or execution authority.',
@@ -55,12 +59,64 @@ def install(parent, directory, blocked, halt_check):
     registry_controls.pack(fill='x')
     ttk.Label(registry_controls, text='Qualification registry').pack(side='left')
     registry = _tree(parent, {'status': 'Review status', 'expires': 'Expires (UTC)', 'recheck': 'Recheck (days)'}, 5)
+    scout_frame = ttk.Frame(parent)
+    scout_summary = ttk.Label(scout_frame, wraplength=640)
+    scout_summary.pack(anchor='w')
+    scout_tree = _tree(scout_frame, {'status': 'Qualification', 'source': 'Source'}, 3)
+    scout_detail = ttk.Label(scout_frame, wraplength=640)
+    scout_detail.pack(anchor='w')
 
     def today():
         return datetime.now(timezone.utc).date()
 
     def allowed(*, inactive=False):
         return blocked() is False and (inactive or halt_check() is False)
+
+    def hide_scout():
+        scout_rows.clear()
+        scout_tree.delete(*scout_tree.get_children())
+        scout_detail.configure(text='')
+        scout_summary.configure(text='')
+        scout_frame.pack_forget()
+
+    def describe_scout(_event=None):
+        choices = scout_tree.selection()
+        row = scout_rows.get(choices[0]) if len(choices) == 1 else None
+        if row is None:
+            scout_detail.configure(text='Select a historical lead to inspect its provenance and holds.')
+            return
+        scout_detail.configure(text=f'{row["source_url"]}\nObserved: {row["retrieved_at"]}\n'
+            f'Lead: {row["key"]}\nObservation: {row["observation_sha256"]}\n'
+            + 'Holds: ' + ', '.join(row['blockers']))
+
+    def toggle_scout():
+        if scout_frame.winfo_manager():
+            hide_scout()
+            return
+        if not allowed():
+            feedback.configure(text='Scout queue paused. Resume offline when idle.')
+            return
+        try:
+            view = read_queue(Path(directory) / 'scout-leads.sqlite3',
+                              now=datetime.now(timezone.utc), halt_check=lambda: not allowed())
+            if not allowed():
+                raise PermissionError
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, sqlite3.Error):
+            hide_scout()
+            feedback.configure(text='Scout archive unavailable or paused. No qualification status inferred.')
+            return
+        for index, row in enumerate(view['candidates']):
+            item = 's:' + str(index)
+            scout_rows[item] = row
+            scout_tree.insert('', 'end', iid=item, text=row['title'],
+                              values=('Review required', row['source']))
+        scout_summary.configure(text=f'{view["returned"]} historical leads · '
+            f'{view["archive_matched"]} archive matches · '
+            f'{view["excluded_historical_awards"]} historical awards omitted in scanned rows. '
+            + ('Partial queue. ' if view['incomplete'] else '')
+            + 'Requirements unknown; no registry changes or authority. Close and reopen to refresh.')
+        describe_scout()
+        scout_frame.pack(fill='both', expand=True, before=registry_controls)
 
     def selected(tree, prefix):
         items = tree.selection()
@@ -77,6 +133,8 @@ def install(parent, directory, blocked, halt_check):
 
     def render(force=False):
         nonlocal last
+        if not allowed():
+            hide_scout()
         try:
             view = project(vault.load(), today(), halted=halt_check())
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -208,6 +266,8 @@ def install(parent, directory, blocked, halt_check):
     ttk.Button(controls, text='Import candidates', command=import_file).pack(side='left')
     ttk.Button(controls, text='Review selected lead', command=lambda: confirm('opportunities', leads, 'o:')).pack(side='left')
     ttk.Button(controls, text='Refresh', command=lambda: render(True)).pack(side='right')
+    ttk.Button(controls, text='Scout queue', command=toggle_scout).pack(side='left')
+    scout_tree.bind('<<TreeviewSelect>>', describe_scout)
     ttk.Button(registry_controls, text='Confirm selected', command=lambda: confirm('credentials', registry, 'c:')).pack(side='right')
     ttk.Button(registry_controls, text='Deactivate', command=make_inactive).pack(side='right')
     leads.bind('<<TreeviewSelect>>', describe)
