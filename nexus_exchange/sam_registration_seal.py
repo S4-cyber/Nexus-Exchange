@@ -11,6 +11,7 @@ import json
 import stat
 
 from .sam_registration_binding import BoundRegistrationBudget, _SCHEMA, _DIGEST
+from .sam_registration_budget import COOLDOWN, MAX_ROWS, WINDOW, _stamp
 from .sam_registration_key import RegistrationKeyVault, _exists
 
 _SEAL_SCHEMA = 'CREATE TABLE ledger_seal (id INTEGER PRIMARY KEY, mac TEXT NOT NULL)'
@@ -75,5 +76,39 @@ class SealedRegistrationBudget(BoundRegistrationBudget):
             if not hmac.compare_digest(rows[0][1], _seal(secret, self._history(db))):
                 raise ValueError('SAM_SEAL_MISMATCH')
             yield db
-            db.execute('UPDATE main.ledger_seal SET mac=? WHERE id=1',
-                       (_seal(secret, self._history(db)),))
+            updated = _seal(secret, self._history(db))
+            if not hmac.compare_digest(rows[0][1], updated):
+                db.execute('UPDATE main.ledger_seal SET mac=? WHERE id=1', (updated,))
+
+    def inspect(self, now):
+        """Return redacted authenticated accounting at an explicit UTC instant.
+
+        Uses the same locked transaction and integrity checks as mutation, but
+        writes no logical records or new seal. This is a local observation, not
+        verified provider quota, dispatch permission, worker exit or recovery.
+        An expired unclaimed reservation remains open until trusted completion.
+        """
+        stamp = _stamp(now)
+        with self._transaction() as db:
+            rows = self._history(db)
+            state = 'NONE'
+            cooldown = 0
+            if rows:
+                last = rows[-1]
+                latest = max(value for value in (last[2], last[3], last[7]) if value is not None)
+                if stamp < latest:
+                    raise ValueError('SAM_SEAL_CLOCK_BEFORE_HISTORY')
+                if last[3] is None:
+                    state = 'RESERVED' if last[7] is None else 'CLAIMED'
+                    cooldown = None
+                else:
+                    cooldown = max(0, COOLDOWN - (stamp - last[3]))
+            return {
+                'as_of_utc_seconds': stamp,
+                'reservation_count': len(rows),
+                'rolling_24h_count': sum(stamp - row[2] < WINDOW for row in rows),
+                'remaining_history_capacity': MAX_ROWS - len(rows),
+                'open_state': state,
+                'cooldown_seconds': cooldown,
+                'external_authority': False,
+            }
