@@ -1,0 +1,82 @@
+"""Offline one-use consent preview; never a network or commercial permit.
+
+The trusted owner coordinator must supply the current durable runtime revision
+only when exclusive, healthy, idle and not halted. It must advance that
+revision on every halt/resume and invalidate previews on other scope changes.
+This helper is not wired to RuntimeGuard, a ledger, a UI or a transport.
+"""
+import hmac
+import re
+import secrets
+from threading import current_thread
+from time import monotonic_ns
+
+_LIFETIME_NS = 30_000_000_000
+_DENIED = 'SAM_CONSENT_NOT_MATCHED'
+
+
+def _hex(value, width):
+    return type(value) is str and len(value) == width and re.fullmatch(r'[0-9a-f]+', value) is not None
+
+
+class RegistrationConsent:
+    """Keep at most one preview, scoped to a task, request and runtime revision.
+
+    Only the creating thread can prepare, cancel or consume. All owner consume
+    attempts burn the preview, including mismatches. No persistence, no raw
+    request fields, no credential storage, and no authority from the receipt.
+    Callbacks must belong to the trusted coordinator, never an agent or worker.
+    """
+    def __init__(self, state, *, clock=monotonic_ns):
+        self._owner = current_thread()
+        self._state = state
+        self._clock = clock
+        self._preview = None
+        self._busy = False
+
+    def _require_owner(self):
+        if current_thread() is not self._owner or self._busy:
+            raise PermissionError(_DENIED)
+
+    def _sample(self):
+        self._busy = True
+        try:
+            revision, stamp = self._state(), self._clock()
+            if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
+                    or type(stamp) is not int or stamp < 0):
+                raise ValueError(_DENIED)
+            return revision, stamp
+        except Exception:
+            raise PermissionError(_DENIED) from None
+        finally:
+            self._busy = False
+
+    def prepare(self, task, binding):
+        self._require_owner()
+        self._preview = None
+        if not _hex(task, 32) or not _hex(binding, 64):
+            raise PermissionError(_DENIED)
+        revision, stamp = self._sample()
+        token = secrets.token_hex(16)
+        self._preview = (token, task, binding, revision, stamp)
+        return token
+
+    def cancel(self):
+        self._require_owner()
+        self._preview = None
+
+    def consume(self, token, *, task, binding, confirmed=None):
+        self._require_owner()
+        preview, self._preview = self._preview, None
+        if (preview is None or confirmed is not True or not _hex(token, 32)
+                or not _hex(task, 32) or not _hex(binding, 64)):
+            raise PermissionError(_DENIED)
+        expected, old_task, old_binding, old_revision, created = preview
+        if not (hmac.compare_digest(token, expected) and task == old_task
+                and hmac.compare_digest(binding, old_binding)):
+            raise PermissionError(_DENIED)
+        revision, stamp = self._sample()
+        if revision != old_revision or not 0 <= stamp - created < _LIFETIME_NS:
+            raise PermissionError(_DENIED)
+        return {'consent_matched': True, 'external_authority': False,
+                'dispatch_enabled': False}
