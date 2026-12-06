@@ -1,0 +1,89 @@
+"""Review-only job lifecycle policy; no native imports or recovery authority.
+
+A future trusted exclusive coordinator must create the process suspended, assign its
+handle before resume, and clean up an unassigned child itself. No public
+caller-supplied PID, command, or job name is accepted by a runtime pathway.
+"""
+from time import monotonic_ns, sleep
+
+
+class JobDenied(PermissionError):
+    pass
+
+
+def _wait_empty(query, timeout_ms, *, clock=monotonic_ns, pause=sleep):
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 5000:
+        raise ValueError('invalid drain budget')
+    last = clock()
+    deadline = last + timeout_ms * 1_000_000
+    while True:
+        now = clock()
+        if now < last or now >= deadline:
+            raise JobDenied('JOB_DRAIN_DEADLINE')
+        try:
+            count = query()
+        except Exception:
+            raise JobDenied('JOB_QUERY_FAILED') from None
+        last = clock()
+        if last < now or last >= deadline:
+            raise JobDenied('JOB_DRAIN_DEADLINE')
+        if type(count) is not int or not 0 <= count <= 0xffffffff:
+            raise JobDenied('JOB_QUERY_FAILED')
+        if count == 0:
+            return
+        pause(min(0.025, (deadline - last) / 1_000_000_000))
+
+
+class _Job:
+    """Single trusted owner; neither thread safe nor an authentication boundary."""
+
+    def __init__(self, api, handle):
+        self._api = api
+        self._handle = handle
+        self._assigned = False
+        self._terminated = False
+        self._assignment_attempted = False
+
+    def assign_suspended(self, process_handle):
+        if (self._handle is None or self._assignment_attempted or
+                type(process_handle) is not int or process_handle <= 0):
+            raise JobDenied('JOB_ASSIGN_DENIED')
+        self._assignment_attempted = True
+        try:
+            self._api.assign(self._handle, process_handle)
+        except Exception:
+            raise JobDenied('JOB_ASSIGN_FAILED') from None
+        self._assigned = True
+
+    def active(self):
+        if self._handle is None or not self._assigned:
+            raise JobDenied('JOB_NOT_ASSIGNED')
+        try:
+            count = self._api.active(self._handle)
+        except Exception:
+            raise JobDenied('JOB_QUERY_FAILED') from None
+        if type(count) is not int or not 0 <= count <= 0xffffffff:
+            raise JobDenied('JOB_QUERY_FAILED')
+        return count
+
+    def terminate(self):
+        if self._handle is None or not self._assigned:
+            raise JobDenied('JOB_NOT_ASSIGNED')
+        try:
+            self._api.terminate(self._handle)
+        except Exception:
+            raise JobDenied('JOB_TERMINATE_FAILED') from None
+        self._terminated = True
+
+    def wait_empty(self, timeout_ms):
+        if self._handle is None or not self._terminated:
+            raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
+        _wait_empty(self.active, timeout_ms)
+
+    def close(self):
+        if self._handle is not None:
+            try:
+                self._api.close(self._handle)
+            except Exception:
+                raise JobDenied('JOB_CLOSE_FAILED') from None
+            self._handle = None
