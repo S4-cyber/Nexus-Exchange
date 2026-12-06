@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 
-from .evidence import parse_reference
+from .evidence import parse_reference, verify_reference, _permit
 from .governor import Action, decide
 from .service_scenarios import ServiceScenario, evaluate_service_scenario
 
@@ -97,3 +97,35 @@ def inspect_review(raw, *, opportunity_ref, bindings, halted=None):
                + ('FINANCIAL:' + scenario.economic_status, 'CASH:' + scenario.cash_status,
                   'INDEPENDENT_REVIEW_REQUIRED'))
     return ServiceReview(pin, opportunity_ref, scenario, ordered, referenced, unknown, missing, reasons)
+
+
+def verify_review_attachment(raw, *, opportunity_ref, bindings, field, reference,
+                             path, halted=None, halt_check=None):
+    """Compare one explicitly owner-selected local file to its exact review pin.
+
+    Trusted caller supplies the selection and halt state, never source text or
+    an agent. Compare the review before and after I/O; do not retain the path,
+    bytes or verdict. A byte match is not independent factual verification,
+    proof of a current opportunity, or permission to act.
+    """
+    _permit(halted, halt_check)
+    before = inspect_review(raw, opportunity_ref=opportunity_ref,
+                            bindings=bindings, halted=halted)
+    parse_reference(reference)
+    if type(field) is not str:
+        raise ValueError('invalid attachment field')
+    if field == 'opportunity':
+        selected = reference == before.opportunity_ref
+    else:
+        selected = any(item.field == field and item.reference == reference
+                       for item in before.bindings)
+    if not selected:
+        raise ValueError('attachment outside exact review scope')
+    result = verify_reference(path, reference, halted=halted, halt_check=halt_check)
+    _permit(halted, halt_check)
+    after = inspect_review(raw, opportunity_ref=opportunity_ref,
+                           bindings=bindings, halted=halted)
+    if before != after:
+        raise ValueError('review changed during byte comparison')
+    return dict(result, scope_sha256=before.scope_sha256, field=field,
+                opportunity_ref=before.opportunity_ref)
