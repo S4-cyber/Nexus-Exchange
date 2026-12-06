@@ -181,3 +181,40 @@ class InterruptedRegistrationTests(TestCase):
         with self.assertRaisesRegex(RecoveryDenied, '^SAM_RECOVERY_UNAVAILABLE$'):
             self.recover(preview, containment_check=broken)
         self.assertEqual(before, self.budget.path.read_bytes())
+
+    def test_owner_consent_recovers_exact_authenticated_attempt(self):
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        self.reserve()
+        bridge = RecoveryConsent(self.budget, lambda: 1, lambda: True,
+                                 lambda: True, clock=lambda: 100)
+        report = bridge.prepare(NOW)
+        self.assertNotIn('pin', report)
+        result = bridge.consume(report['token'], NOW, confirmed=True)
+        self.assertEqual(result['outcome'], 'INTERRUPTED')
+        self.assertFalse(result['dispatch_enabled'])
+        self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
+        self.assertEqual(self.budget.inspect(NOW)['open_state'], 'NONE')
+        with self.assertRaises(PermissionError):
+            bridge.consume(report['token'], NOW, confirmed=True)
+
+    def test_owner_consent_expiry_after_write_rolls_back(self):
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        self.reserve()
+        tick = [100]
+        calls = [0]
+        def containment():
+            calls[0] += 1
+            if calls[0] == 4:
+                tick[0] += 30_000_000_000
+            return True
+        bridge = RecoveryConsent(self.budget, lambda: 1, lambda: True,
+                                 containment, clock=lambda: tick[0])
+        token = bridge.prepare(NOW)['token']
+        before = self.budget.path.read_bytes()
+        with self.assertRaises(PermissionError):
+            bridge.consume(token, NOW, confirmed=True)
+        self.assertEqual(calls[0], 4)
+        self.assertEqual(before, self.budget.path.read_bytes())
+        self.assertEqual(self.budget.inspect(NOW)['open_state'], 'CLAIMED')
+        with self.assertRaises(PermissionError):
+            bridge.consume(token, NOW, confirmed=True)
