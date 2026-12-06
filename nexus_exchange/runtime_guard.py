@@ -1716,10 +1716,10 @@ class RuntimeGuard:
         self._require_idle()
         if self._faulted:
             raise PermissionError("runtime unavailable; restart and recover")
-        self._require_sam_resume_clear()
         if not self._stop.is_set():
             # An idempotent resume must still validate durable admission state.
             self.status()
+            self._require_sam_resume_clear()
             return
         try:
             if self._council_pending():
@@ -1728,6 +1728,7 @@ class RuntimeGuard:
                 raise PermissionError("advisory process cleanup unconfirmed; quarantine retained")
             if self._advisory_pending():
                 raise PermissionError("unfinished advisory reservations require halted recovery")
+            self._require_sam_resume_clear()
             self._persist("offline_ready","explicit_resume")
         except PermissionError:
             raise

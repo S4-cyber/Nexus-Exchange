@@ -78,3 +78,34 @@ class RuntimeSAMResumeTests(TestCase):
                     guard.resume()
             self.assertTrue(guard.is_set())
             self.assertEqual(guard.status()['persisted_state'], 'halted')
+
+    def test_primary_state_fault_precedes_accounting_probe(self):
+        with self.guard() as guard:
+            guard.resume()
+            db = guard.events.db
+            db.execute("UPDATE main.runtime_guard_v1 SET state='halted',reason='emergency'")
+            changes = db.total_changes
+            with patch.object(guard, 'sam_accounting_status') as probe:
+                with self.assertRaisesRegex(ValueError, 'runtime state disagrees'):
+                    guard.resume()
+                probe.assert_not_called()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard._faulted)
+            self.assertEqual(db.total_changes, changes)
+
+    def test_marker_durability_fault_precedes_accounting_probe(self):
+        with self.guard() as guard:
+            db = guard.events.db
+            previous = guard._read()
+            db.execute("PRAGMA synchronous=OFF")
+            try:
+                with patch.object(guard, 'sam_accounting_status') as probe:
+                    with self.assertRaisesRegex(PermissionError, 'durability'):
+                        guard.resume()
+                    probe.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertTrue(guard._faulted)
+                self.assertEqual(guard._read(), previous)
+                self.assertFalse(db.in_transaction)
+            finally:
+                db.execute("PRAGMA synchronous=FULL")
