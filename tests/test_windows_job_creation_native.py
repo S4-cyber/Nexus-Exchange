@@ -104,6 +104,12 @@ class NativeCreationTests(unittest.TestCase):
                 lifecycle.terminate()
                 self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
                 lifecycle.wait_empty(5000)
+                observations = []
+                def exited(handle):
+                    observations.append(handle)
+                    return _winapi.WaitForSingleObject(handle, 0) == 0
+                self.assertIs(lifecycle.confirm_created_exit(info.process, exited=exited), True)
+                self.assertEqual(observations, [info.process, info.process])
                 lifecycle.close()
                 job = None
                 return

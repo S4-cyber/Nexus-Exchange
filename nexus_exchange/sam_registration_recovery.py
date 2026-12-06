@@ -10,7 +10,7 @@ from hashlib import sha256
 import hmac
 
 from .sam_registration_binding import _DIGEST
-from .sam_registration_budget import _stamp
+from .sam_registration_budget import _stamp, _token
 from .sam_registration_key import _exists
 from .sam_registration_seal import SealedRegistrationBudget, _seal
 
@@ -47,21 +47,46 @@ def _open(rows, stamp):
     return row, 'RESERVED' if row[7] is None else 'CLAIMED'
 
 
-def _pin(secret, rows, stamp):
+def _claim_identity(attempt):
+    if attempt is None:
+        return None
+    if (type(attempt) is not tuple or len(attempt) != 3
+            or not _token(attempt[0]) or not _token(attempt[1])
+            or type(attempt[2]) is not str or not _DIGEST.fullmatch(attempt[2])):
+        raise RecoveryDenied('SAM_RECOVERY_CLAIM_INVALID')
+    return attempt
+
+
+def _match_claim(row, attempt):
+    if attempt is not None and (row[7] is None or not all(
+            hmac.compare_digest(actual, expected)
+            for actual, expected in zip((row[1], row[5], row[6]), attempt))):
+        raise RecoveryDenied('SAM_RECOVERY_CLAIM_NOT_MATCHED')
+
+
+def _pin(secret, rows, stamp, attempt=None):
     payload = (_seal(secret, rows) + ':' + str(stamp)).encode('ascii')
-    return hmac.new(secret, _DOMAIN + payload, sha256).hexdigest()
+    domain = _DOMAIN if attempt is None else _DOMAIN + b'claimed\0'
+    return hmac.new(secret, domain + payload, sha256).hexdigest()
 
 
-def preview_interruption(budget, now, *, halted_check=None):
-    """Inspect authenticated open history without mutation; no containment claim."""
+def preview_interruption(budget, now, *, halted_check=None, claimed_attempt=None):
+    """Inspect authenticated history; optionally require the exact claimed receipt.
+
+    The private tuple (token, task, binding) comes from trusted accounting, not
+    a UI or agent. Claim-bound pins cannot be used in unbound recovery mode.
+    No containment claim, authority or identity values are returned.
+    """
     try:
+        attempt = _claim_identity(claimed_attempt)
         _gate(halted_check)
         _storage(budget)
         stamp = _stamp(now)
         with budget._authenticated_transaction() as (db, secret):
             rows = budget._history(db)
-            _, state = _open(rows, stamp)
-            pin = _pin(secret, rows, stamp)
+            row, state = _open(rows, stamp)
+            _match_claim(row, attempt)
+            pin = _pin(secret, rows, stamp, attempt)
             _gate(halted_check)
         return dict(pin=pin, as_of_utc_seconds=stamp, open_state=state,
                     external_authority=False, dispatch_enabled=False)
@@ -72,7 +97,7 @@ def preview_interruption(budget, now, *, halted_check=None):
 
 
 def recover_interruption(budget, preview, now, *, approved=None,
-                         halted_check=None, containment_check=None):
+                         halted_check=None, containment_check=None, claimed_attempt=None):
     """Close exactly the previewed attempt as INTERRUPTED, never refund or retry.
 
     The coordinator must enforce exclusive halt and stable process-tree closure
@@ -81,8 +106,12 @@ def recover_interruption(budget, preview, now, *, approved=None,
     coordinator must additionally enforce monotonic owner consent. Recheck
     containment cooperatively before and after the write, not atomically with
     OS state or the final database commit. A denial does not change history.
+    For a known worker, the coordinator must supply the exact claimed receipt
+    and bind its containment callback to that receipt; unbound mode is retained
+    only for the earlier review-only recovery candidate.
     """
     try:
+        attempt = _claim_identity(claimed_attempt)
         if approved is not True or not callable(containment_check):
             raise RecoveryDenied('SAM_RECOVERY_APPROVAL_REQUIRED')
         _gate(halted_check, containment_check)
@@ -101,7 +130,8 @@ def recover_interruption(budget, preview, now, *, approved=None,
         with budget._authenticated_transaction() as (db, secret):
             rows = budget._history(db)
             row, current = _open(rows, created)
-            if current != state or not hmac.compare_digest(pin, _pin(secret, rows, created)):
+            _match_claim(row, attempt)
+            if current != state or not hmac.compare_digest(pin, _pin(secret, rows, created, attempt)):
                 raise RecoveryDenied('SAM_RECOVERY_PREVIEW_CHANGED')
             _gate(halted_check, containment_check)
             db.execute('UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?',

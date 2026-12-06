@@ -3,21 +3,24 @@
 Callbacks are trusted, bounded, non-reentrant and must not access the ledger
 while a transaction is held. The coordinator must hold exclusive halt, advance
 its revision on every relevant state transition, and independently prove stable
-process-tree closure. This is not human authentication or OS containment.
+process-tree closure. In claim-bound mode, contained receives the exact private
+receipt tuple and must observe the associated worker, never another worker.
+This is not human authentication or OS containment.
 """
 import hmac
 import secrets
 from threading import current_thread
 from time import monotonic_ns
 
-from .sam_registration_recovery import preview_interruption, recover_interruption
+from .sam_registration_recovery import _claim_identity, preview_interruption, recover_interruption
 
 _DENIED = 'SAM_RECOVERY_CONSENT_DENIED'
 _LIFETIME_NS = 30_000_000_000
 
 
 class RecoveryConsent:
-    def __init__(self, budget, state, halted, contained, *, clock=monotonic_ns):
+    def __init__(self, budget, state, halted, contained, *, clock=monotonic_ns, claimed_attempt=None):
+        self._claimed_attempt = _claim_identity(claimed_attempt)
         self._budget, self._state = budget, state
         self._halted, self._contained, self._clock = halted, contained, clock
         self._owner = current_thread()
@@ -59,11 +62,13 @@ class RecoveryConsent:
         try:
             revision, created = self._sample()
             valid = self._checks(revision, created)
-            preview = dict(preview_interruption(self._budget, now, halted_check=valid))
+            attempt = self._claimed_attempt
+            preview = dict(preview_interruption(self._budget, now, halted_check=valid,
+                                                claimed_attempt=attempt))
             if not valid():
                 raise PermissionError(_DENIED)
             token = secrets.token_hex(16)
-            self._pending = token, preview, valid
+            self._pending = token, preview, valid, attempt
             return dict(token=token, open_state=preview['open_state'],
                         external_authority=False, dispatch_enabled=False)
         except Exception:
@@ -79,16 +84,18 @@ class RecoveryConsent:
                 or len(token) != 32 or not token.isascii()
                 or not hmac.compare_digest(token, pending[0])):
             raise PermissionError(_DENIED)
-        _, preview, valid = pending
+        _, preview, valid, attempt = pending
         self._busy = True
         try:
             def contained():
-                return self._contained() is True and valid()
+                observed = self._contained() if attempt is None else self._contained(attempt)
+                return observed is True and valid()
 
             if not valid() or not contained():
                 raise PermissionError(_DENIED)
             return recover_interruption(self._budget, preview, now, approved=True,
-                                        halted_check=valid, containment_check=contained)
+                                        halted_check=valid, containment_check=contained,
+                                        claimed_attempt=attempt)
         except Exception:
             raise PermissionError(_DENIED) from None
         finally:

@@ -218,3 +218,49 @@ class InterruptedRegistrationTests(TestCase):
         self.assertEqual(self.budget.inspect(NOW)['open_state'], 'CLAIMED')
         with self.assertRaises(PermissionError):
             bridge.consume(token, NOW, confirmed=True)
+
+
+    def test_claim_bound_owner_consent_and_mode_separation(self):
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        token = self.reserve()
+        attempt = (token, SCOPE['task'], SCOPE['binding'])
+        preview = preview_interruption(self.budget, NOW, halted_check=lambda: True,
+                                       claimed_attempt=attempt)
+        before = self.budget.path.read_bytes()
+        with self.assertRaises(RecoveryDenied):
+            self.recover(preview)
+        with self.assertRaises(RecoveryDenied):
+            self.recover(self.preview(), claimed_attempt=attempt)
+        self.assertEqual(before, self.budget.path.read_bytes())
+        observations = []
+        def containment(receipt):
+            observations.append(receipt)
+            return receipt == attempt
+        bridge = RecoveryConsent(self.budget, lambda: 1, lambda: True, containment,
+                                 clock=lambda: 100, claimed_attempt=attempt)
+        report = bridge.prepare(NOW)
+        for value in attempt:
+            self.assertNotIn(value, repr(report))
+        self.assertEqual(bridge.consume(report['token'], NOW, confirmed=True)['outcome'], 'INTERRUPTED')
+        self.assertGreaterEqual(len(observations), 3)
+        self.assertTrue(all(value == attempt for value in observations))
+        self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
+        self.assertEqual(self.budget.inspect(NOW)['open_state'], 'NONE')
+
+    def test_claim_bound_recovery_rolls_back_if_containment_lost(self):
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        token = self.reserve()
+        attempt = (token, SCOPE['task'], SCOPE['binding'])
+        observations = []
+        def containment(receipt):
+            observations.append(receipt)
+            return receipt == attempt and len(observations) < 4
+        bridge = RecoveryConsent(self.budget, lambda: 1, lambda: True, containment,
+                                 clock=lambda: 100, claimed_attempt=attempt)
+        report = bridge.prepare(NOW)
+        before = self.budget.path.read_bytes()
+        with self.assertRaises(PermissionError):
+            bridge.consume(report['token'], NOW, confirmed=True)
+        self.assertEqual(observations, [attempt] * 4)
+        self.assertEqual(before, self.budget.path.read_bytes())
+        self.assertEqual(self.budget.inspect(NOW)['open_state'], 'CLAIMED')
