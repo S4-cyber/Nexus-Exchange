@@ -124,3 +124,43 @@ def normalize_page(raw, *, award_id, retrieved_at, page):
                 truncated=more and page == MAX_PAGES, page_sha256=page_hash,
                 transactions=sorted(transactions, key=lambda event: event['transaction_id']),
                 external_authority=False, execution_eligible=False)
+
+
+def normalize_batch(pages, *, award_id, retrieved_at):
+    """Validate one bounded ordered fixture collection, not a provider snapshot.
+
+    retrieved_at is the caller's shared observation timestamp, not a verified
+    per-page receipt or publication time. No totals or authority are inferred.
+    """
+    if type(pages) not in (list, tuple) or not 1 <= len(pages) <= MAX_PAGES:
+        raise ValueError('invalid page collection')
+    pages = tuple(pages)
+    receipts = []
+    transactions = []
+    seen = set()
+    for number, raw in enumerate(pages, 1):
+        report = normalize_page(raw, award_id=award_id, retrieved_at=retrieved_at,
+                                page=number)
+        more = report['has_next']
+        rows = report['transactions']
+        if number > 1 and not rows:
+            raise ValueError('empty continuation page')
+        if number < len(pages) and not more:
+            raise ValueError('page after terminal response')
+        if number == len(pages) and more and number < MAX_PAGES:
+            raise ValueError('missing continuation page')
+        for event in rows:
+            if event['key'] in seen:
+                raise ValueError('duplicate transaction across pages')
+            seen.add(event['key'])
+            transactions.append(event)
+        receipts.append(dict(page=number, page_sha256=report['page_sha256'],
+                             has_next=more, transaction_count=len(rows)))
+    result = dict(format='nexus-usaspending-batch-v1', award_id=report['award_id'],
+                  retrieved_at=report['retrieved_at'], pages=receipts,
+                  coverage='page_cap_reached' if more else 'pagination_terminated',
+                  transaction_count=len(transactions),
+                  transactions=sorted(transactions, key=lambda event: event['transaction_id']),
+                  snapshot_verified=False, external_authority=False, execution_eligible=False)
+    result['batch_sha256'] = _digest(result)
+    return result
