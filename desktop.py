@@ -15,6 +15,7 @@ from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
 from nexus_exchange.licensing_panel import install as install_licensing
+from nexus_exchange.sam_accounting_panel import install as install_sam_accounting
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import partial
@@ -1892,6 +1893,7 @@ def main(*, data_directory=None, gui_smoke=False):
     tools_host.button(settings, "Search settings", owner_profile_window).pack(anchor="w")
     heading(settings, "Appearance")
     ttk.Checkbutton(settings, text="Animate stars", variable=chrome.motion).pack(anchor="w")
+    install_sam_accounting(settings, stop.sam_accounting_status, busy)
     heading(settings, "Recovery")
     ttk.Button(settings, text="Recover interrupted Council attempts", command=recover_council).pack(anchor="w")
     ttk.Button(settings, text="Recover interrupted advisory attempts", command=recover_advisory).pack(anchor="w")

@@ -5,11 +5,11 @@ current source availability, qualification verification or permission.
 """
 from datetime import datetime
 
-from .licensing import validate
+from .licensing import validate, stage_scout
 from .licensing_scout import _open_archive, project_history
 
 
-def audit_retained(current, identifier, path, *, now, halt_check):
+def _inspect_retained(current, identifier, path, *, now, halt_check):
     """Check one retained identity outside the bounded global display queue."""
     def guard():
         if not callable(halt_check) or halt_check() is not False:
@@ -51,4 +51,29 @@ def audit_retained(current, identifier, path, *, now, halt_check):
                       latest_observation_sha256=row['observation_sha256'],
                       latest_retrieved_at=row['retrieved_at'], blockers=row['blockers'])
     guard()
+    return result, view
+
+
+def audit_retained(current, identifier, path, *, now, halt_check):
+    """Return redacted archive status, without exposing the candidate projection."""
+    result, _ = _inspect_retained(current, identifier, path, now=now, halt_check=halt_check)
     return result
+
+
+def prepare_retained_refresh(current, identifier, path, *, now, halt_check):
+    """Prepare an in-memory replacement, never save it or grant authority.
+
+    The caller must confirm the exact preview, re-read and compare it, and
+    enforce the runtime/registry guards immediately before any local save.
+    stage_scout enforces strict observation chronology and drops old proposals.
+    """
+    result, view = _inspect_retained(current, identifier, path, now=now, halt_check=halt_check)
+    if halt_check() is not False:
+        raise PermissionError('Scout licensing refresh paused.')
+    if result['status'] != 'ARCHIVE_CHANGED':
+        raise ValueError('No changed historical observation to refresh.')
+    retained = next(row for row in current['opportunities'] if row['id'] == identifier)
+    replacement = stage_scout(current, view['candidates'][0], view, retained['entity'], confirmed=True)
+    if halt_check() is not False:
+        raise PermissionError('Scout licensing refresh paused.')
+    return replacement

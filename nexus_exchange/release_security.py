@@ -117,6 +117,7 @@ def scan_source(path,raw):
             if any(_within(imported,n) or _within(resolved,n) for n in _NETWORK_ROOTS):
                 network.add(imported)
                 allowed=imported=="http.client" and module in ADAPTERS
+                allowed = allowed or (imported == "http.client" and path == "nexus_exchange/sam_registration_fetch.py")
                 allowed=allowed or (imported=="webbrowser" and path=="desktop.py")
                 allowed = allowed or (imported == "http.client" and path == "nexus_exchange/account_providers.py")
                 allowed = allowed or (imported == "urllib.request" and path == "nexus_exchange/public_feeds.py")
@@ -148,6 +149,12 @@ def scan_source(path,raw):
             host_name = node.args[0].id if node.args and isinstance(node.args[0], ast.Name) else None
             approved_origin = (module in ADAPTERS and host_name == "HOST") or (
                 path == "nexus_exchange/account_providers.py" and host_name == "host")
+            # New registration transport is admitted only at its literal TLS origin/port.
+            approved_origin = approved_origin or (
+                path == "nexus_exchange/sam_registration_fetch.py" and len(node.args) == 2
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value == "api.sam.gov"
+                and isinstance(node.args[1], ast.Constant) and type(node.args[1].value) is int
+                and node.args[1].value == 443)
             if not approved_origin:
                 finding("HTTPS_ORIGIN_REVIEW_REQUIRED",node.lineno)
         if call.startswith("webbrowser.") and path!="desktop.py":
