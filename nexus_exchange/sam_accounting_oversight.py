@@ -1,5 +1,6 @@
 """Local accounting oversight only; never provision, repair or dispatch."""
 from pathlib import Path
+import stat
 
 
 def _present(path):
@@ -8,6 +9,18 @@ def _present(path):
     except FileNotFoundError:
         return False
     return True
+
+
+def _member_snapshot(path):
+    """Observe ordinary single-link files without opening or following them."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError('SAM_ACCOUNTING_MEMBER_INVALID')
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 def inspect_accounting(budget, key_path, *, now):
@@ -22,16 +35,22 @@ def inspect_accounting(budget, key_path, *, now):
                     external_authority=False, dispatch_enabled=False)
 
     try:
-        key = _present(key_path)
-        ledger = _present(budget.path)
-        if any(_present(Path(str(budget.path) + suffix))
-               for suffix in ('-journal', '-wal', '-shm')):
+        ledger_path = budget.path
+        sidecars = tuple(Path(str(ledger_path) + suffix)
+                         for suffix in ('-journal', '-wal', '-shm'))
+        before = (_member_snapshot(key_path), _member_snapshot(ledger_path))
+        if any(_present(path) for path in sidecars):
             return report('REVIEW_REQUIRED')
-        if not key and not ledger:
+        if before == (None, None):
             return report('ABSENT_OR_LOST')
-        if not key or not ledger:
+        if None in before:
             return report('REVIEW_REQUIRED')
-        return report('AUTHENTICATED_LOCAL', budget.inspect(now))
+        accounting = budget.inspect(now)
+        after = (_member_snapshot(key_path), _member_snapshot(ledger_path))
+        if (budget.path != ledger_path or before != after
+                or any(_present(path) for path in sidecars)):
+            return report('REVIEW_REQUIRED')
+        return report('AUTHENTICATED_LOCAL', accounting)
     except (OSError, ValueError):
         return report('REVIEW_REQUIRED')
 
