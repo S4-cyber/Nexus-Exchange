@@ -1,3 +1,8 @@
+import subprocess
+import sys
+import time
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
@@ -55,7 +60,62 @@ class CleanupTests(unittest.TestCase):
         wait.assert_not_called()
 
 
-import sys
+# The OS does not promise a nonzero exit status for kill-on-job-close.
+# Use a distinct normal-completion status and a deadline shorter than the
+# owned fixture's lifetime instead. This is only test evidence.
+_NORMAL_EXIT = 91
+_FIXTURE_SECONDS = 30
+_WORKER_CODE = ('import sys,time; from pathlib import Path; '
+                'Path(sys.argv[2]).write_bytes(b"ready"); '
+                'time.sleep(float(sys.argv[1])); raise SystemExit(91)')
+
+
+def _observe_early_exit(worker, started, *, clock=time.monotonic):
+    code = worker.wait(timeout=5)
+    elapsed = clock() - started
+    if not 0 <= elapsed < _FIXTURE_SECONDS or code == _NORMAL_EXIT:
+        raise AssertionError('fixture did not demonstrate early termination')
+
+
+def _wait_ready(worker, marker):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if worker.poll() is not None:
+            raise AssertionError('fixture exited before admission')
+        try:
+            if marker.read_bytes() == b'ready':
+                return
+        except FileNotFoundError:
+            pass
+        time.sleep(0.025)
+    raise AssertionError('fixture readiness was not observed')
+
+
+class ExitObservationTests(unittest.TestCase):
+    def test_zero_exit_before_natural_completion_is_valid(self):
+        worker = Mock()
+        worker.wait.return_value = 0
+        _observe_early_exit(worker, 100, clock=lambda: 101)
+        worker.wait.assert_called_once_with(timeout=5)
+
+    def test_natural_exit_and_elapsed_lifetime_are_not_containment(self):
+        for code, now in ((_NORMAL_EXIT, 101), (0, 130), (0, 99)):
+            with self.subTest(code=code, now=now), self.assertRaises(AssertionError):
+                _observe_early_exit(Mock(wait=Mock(return_value=code)), 100,
+                                    clock=lambda: now)
+
+    def test_wait_timeout_is_not_containment(self):
+        worker = Mock(wait=Mock(side_effect=subprocess.TimeoutExpired('fixture', 5)))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            _observe_early_exit(worker, 100, clock=lambda: 101)
+
+    def test_normal_fixture_completion_has_distinct_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / 'ready'
+            result = subprocess.run([sys.executable, '-I', '-S', '-c', _WORKER_CODE,
+                                     '0', str(marker)], timeout=5, check=False)
+            self.assertEqual(result.returncode, _NORMAL_EXIT)
+            self.assertEqual(marker.read_bytes(), b'ready')
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'native Windows fixture')
@@ -86,8 +146,6 @@ class NativeCleanupTests(unittest.TestCase):
 
     def test_job_owner_abrupt_exit_kills_owned_fixture(self):
         import os
-        from pathlib import Path
-        import subprocess
 
         # Outer harness owns a finite-lived worker and can always clean it up.
         # Controller alone owns the unnamed, non-inheritable job handle.
@@ -102,18 +160,23 @@ class NativeCleanupTests(unittest.TestCase):
             'print("assigned",flush=True); os._exit(73)'
         )
         env = {'SystemRoot': os.environ['SystemRoot']}
-        worker = subprocess.Popen([sys.executable, '-I', '-S', '-c', 'import time; time.sleep(30)'],
-                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
-        try:
-            self.assertIsNone(worker.poll())
-            result = subprocess.run([sys.executable, '-I', '-S', '-c', controller,
-                                     str(tests.parent), str(tests), str(worker.pid)],
-                                    env=env, capture_output=True, timeout=10, check=False)
-            self.assertEqual(result.returncode, 73)
-            self.assertEqual(result.stdout.strip(), b'assigned')
-            self.assertNotEqual(worker.wait(timeout=5), 0)
-        finally:
-            if worker.poll() is None:
-                worker.kill()
-            worker.wait(timeout=5)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / 'ready'
+            started = time.monotonic()
+            worker = subprocess.Popen([sys.executable, '-I', '-S', '-c', _WORKER_CODE,
+                                       str(_FIXTURE_SECONDS), str(marker)],
+                                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+            try:
+                _wait_ready(worker, marker)
+                self.assertIsNone(worker.poll())
+                result = subprocess.run([sys.executable, '-I', '-S', '-c', controller,
+                                         str(tests.parent), str(tests), str(worker.pid)],
+                                        env=env, capture_output=True, timeout=10, check=False)
+                self.assertEqual(result.returncode, 73)
+                self.assertEqual(result.stdout.strip(), b'assigned')
+                _observe_early_exit(worker, started)
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                worker.wait(timeout=5)
