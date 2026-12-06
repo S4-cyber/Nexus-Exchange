@@ -4,6 +4,7 @@ A future trusted exclusive coordinator must create the process suspended, assign
 handle before resume, and clean up an unassigned child itself. No public
 caller-supplied PID, command, or job name is accepted by a runtime pathway.
 """
+from threading import current_thread
 from time import monotonic_ns, sleep
 
 from nexus_exchange.windows_creation_admission import verify_created_member
@@ -47,6 +48,7 @@ class _Job:
         self._assignment_attempted = False
         self._created_process = None
         self._observing_exit = False
+        self._recovery_bound = False
 
     def assign_suspended(self, process_handle):
         if (self._handle is None or self._assignment_attempted or
@@ -104,6 +106,29 @@ class _Job:
         if self._handle is None or not self._terminated:
             raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
         _wait_empty(self.active, timeout_ms)
+
+    def _bind_exit_observer(self, process_handle, *, exited):
+        """Bind one private observer before termination, never a reusable grant.
+
+        The trusted owner must call this during suspended creation setup, retain
+        original handles and keep this job exclusive to one accounting attempt.
+        This method cannot establish that the process is still suspended.
+        """
+        if (self._handle is None or not self._assigned or self._terminated
+                or self._recovery_bound or self._observing_exit
+                or type(process_handle) is not int or process_handle <= 0
+                or process_handle != self._created_process or not callable(exited)):
+            raise JobDenied('JOB_RECOVERY_BIND_DENIED')
+        owner = current_thread()
+        handle = self._handle
+        self._recovery_bound = True
+
+        def observe():
+            if current_thread() is not owner or self._handle != handle:
+                raise JobDenied('JOB_EXIT_UNCONFIRMED')
+            return self.confirm_created_exit(process_handle, exited=exited)
+
+        return observe
 
     def confirm_created_exit(self, process_handle, *, exited):
         """Fresh observation only, not a durable or authenticated recovery grant.

@@ -13,6 +13,7 @@ from threading import current_thread
 from time import monotonic_ns
 
 from .sam_registration_recovery import _claim_identity, preview_interruption, recover_interruption
+from .windows_worker_job import _Job
 
 _DENIED = 'SAM_RECOVERY_CONSENT_DENIED'
 _LIFETIME_NS = 30_000_000_000
@@ -26,6 +27,30 @@ class RecoveryConsent:
         self._owner = current_thread()
         self._busy = False
         self._pending = None
+
+    @staticmethod
+    def for_owned_job(budget, state, halted, *, job, process_handle, exited,
+                      claimed_attempt, clock=monotonic_ns):
+        """Compose one exact creation-time job and private accounting receipt.
+
+        Trusted owner setup only, before worker termination (and before resume
+        by caller contract). No lookup by PID or replacement observer. The
+        caller must establish the receipt-to-worker association and exclusive
+        halt; this is not a native launcher, durable proof or dispatch permit.
+        """
+        try:
+            attempt = _claim_identity(claimed_attempt)
+            if attempt is None or type(job) is not _Job:
+                raise PermissionError(_DENIED)
+            observe = job._bind_exit_observer(process_handle, exited=exited)
+
+            def contained(receipt):
+                return _claim_identity(receipt) == attempt and observe() is True
+
+            return RecoveryConsent(budget, state, halted, contained, clock=clock,
+                                   claimed_attempt=attempt)
+        except Exception:
+            raise PermissionError(_DENIED) from None
 
     def _require_owner(self):
         if current_thread() is not self._owner or self._busy:

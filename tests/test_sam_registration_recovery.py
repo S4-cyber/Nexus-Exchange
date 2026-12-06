@@ -264,3 +264,55 @@ class InterruptedRegistrationTests(TestCase):
         self.assertEqual(observations, [attempt] * 4)
         self.assertEqual(before, self.budget.path.read_bytes())
         self.assertEqual(self.budget.inspect(NOW)['open_state'], 'CLAIMED')
+
+    def test_owned_job_recovery_commits_authenticated_sqlite(self):
+        from unittest.mock import Mock
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        from nexus_exchange.windows_worker_job import _Job
+        token = self.reserve()
+        api = Mock()
+        api.active.return_value = 1
+        job = _Job(api, 10)
+        job.adopt_created_member(20, contains=lambda *_: True)
+        exited = Mock(return_value=True)
+        bridge = RecoveryConsent.for_owned_job(
+            self.budget, lambda: 1, lambda: True, job=job, process_handle=20,
+            exited=exited, claimed_attempt=(token, SCOPE['task'], SCOPE['binding']),
+            clock=lambda: 100)
+        job.terminate()
+        api.active.return_value = 0
+        report = bridge.prepare(NOW)
+        result = bridge.consume(report['token'], NOW, confirmed=True)
+        self.assertEqual(result['outcome'], 'INTERRUPTED')
+        self.assertIs(result['dispatch_enabled'], False)
+        self.assertEqual(exited.call_count, 8)
+        self.budget = SealedRegistrationBudget(self.root)
+        snapshot = self.budget.inspect(NOW)
+        self.assertEqual(snapshot['reservation_count'], 1)
+        self.assertEqual(snapshot['open_state'], 'NONE')
+
+    def test_owned_job_recovery_rolls_back_authenticated_sqlite(self):
+        from unittest.mock import Mock
+        from nexus_exchange.sam_recovery_consent import RecoveryConsent
+        from nexus_exchange.windows_worker_job import _Job
+        token = self.reserve()
+        api = Mock()
+        api.active.return_value = 1
+        job = _Job(api, 10)
+        job.adopt_created_member(20, contains=lambda *_: True)
+        exited = Mock(side_effect=[True] * 6 + [False])
+        bridge = RecoveryConsent.for_owned_job(
+            self.budget, lambda: 1, lambda: True, job=job, process_handle=20,
+            exited=exited, claimed_attempt=(token, SCOPE['task'], SCOPE['binding']),
+            clock=lambda: 100)
+        job.terminate()
+        api.active.return_value = 0
+        report = bridge.prepare(NOW)
+        before = self.budget.path.read_bytes()
+        with self.assertRaises(PermissionError):
+            bridge.consume(report['token'], NOW, confirmed=True)
+        self.assertEqual(exited.call_count, 7)
+        self.assertEqual(before, self.budget.path.read_bytes())
+        self.assertEqual(self.budget.inspect(NOW)['open_state'], 'CLAIMED')
+        with self.assertRaises(PermissionError):
+            bridge.consume(report['token'], NOW, confirmed=True)
