@@ -45,6 +45,8 @@ class _Job:
         self._assigned = False
         self._terminated = False
         self._assignment_attempted = False
+        self._created_process = None
+        self._observing_exit = False
 
     def assign_suspended(self, process_handle):
         if (self._handle is None or self._assignment_attempted or
@@ -76,6 +78,7 @@ class _Job:
         if self._handle != handle:
             raise JobDenied('JOB_CREATION_DENIED')
         self._assigned = True
+        self._created_process = process_handle
 
     def active(self):
         if self._handle is None or not self._assigned:
@@ -101,6 +104,30 @@ class _Job:
         if self._handle is None or not self._terminated:
             raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
         _wait_empty(self.active, timeout_ms)
+
+    def confirm_created_exit(self, process_handle, *, exited):
+        """Fresh observation only, not a durable or authenticated recovery grant.
+
+        The exclusive owner must retain both original handles without reuse
+        and prevent new job membership. Exited is a trusted nonblocking native
+        observation, not a user assertion. No result is cached.
+        """
+        if (self._observing_exit or self._handle is None or not self._terminated
+                or type(process_handle) is not int or process_handle <= 0
+                or process_handle != self._created_process):
+            raise JobDenied('JOB_EXIT_UNCONFIRMED')
+        handle = self._handle
+        self._observing_exit = True
+        try:
+            if (exited(process_handle) is not True or self._handle != handle
+                    or self.active() != 0 or self._handle != handle
+                    or exited(process_handle) is not True or self._handle != handle):
+                raise JobDenied('JOB_EXIT_UNCONFIRMED')
+            return True
+        except Exception:
+            raise JobDenied('JOB_EXIT_UNCONFIRMED') from None
+        finally:
+            self._observing_exit = False
 
     def close(self):
         if self._handle is not None:
