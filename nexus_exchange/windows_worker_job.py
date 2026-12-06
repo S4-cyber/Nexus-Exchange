@@ -6,6 +6,8 @@ caller-supplied PID, command, or job name is accepted by a runtime pathway.
 """
 from time import monotonic_ns, sleep
 
+from nexus_exchange.windows_creation_admission import verify_created_member
+
 
 class JobDenied(PermissionError):
     pass
@@ -53,6 +55,26 @@ class _Job:
             self._api.assign(self._handle, process_handle)
         except Exception:
             raise JobDenied('JOB_ASSIGN_FAILED') from None
+        self._assigned = True
+
+    def adopt_created_member(self, process_handle, *, contains):
+        """Observe a creation-time member, without a second OS assignment.
+
+        Trusted owner and synchronous callbacks only. A failed observation
+        consumes the admission slot; the owner must close and clean up the job.
+        Success enables only this local lifecycle, not execution or recovery.
+        """
+        if self._handle is None or self._assignment_attempted:
+            raise JobDenied('JOB_ASSIGN_DENIED')
+        self._assignment_attempted = True
+        handle = self._handle
+        try:
+            verify_created_member(handle, process_handle, contains=contains,
+                                  active=self._api.active)
+        except Exception:
+            raise JobDenied('JOB_CREATION_DENIED') from None
+        if self._handle != handle:
+            raise JobDenied('JOB_CREATION_DENIED')
         self._assigned = True
 
     def active(self):

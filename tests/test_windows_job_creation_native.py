@@ -7,6 +7,7 @@ import sys
 import unittest
 
 from nexus_exchange.windows_creation_admission import verify_created_member
+from nexus_exchange.windows_worker_job import _Job
 
 
 class _StartupInfo(ctypes.Structure):
@@ -34,6 +35,12 @@ class _ProcessInfo(ctypes.Structure):
 @unittest.skipUnless(sys.platform == 'win32', 'native Windows job-list fixture')
 class NativeCreationTests(unittest.TestCase):
     def test_creation_time_member_without_post_creation_assignment(self):
+        self._exercise_creation(drain=False)
+
+    def test_creation_time_member_adopted_and_drained(self):
+        self._exercise_creation(drain=True)
+
+    def _exercise_creation(self, *, drain):
         import _winapi
         from test_windows_worker_job import _NativeAPI
 
@@ -90,6 +97,16 @@ class NativeCreationTests(unittest.TestCase):
             require(create(sys.executable, command, None, None, False,
                            0x00000004 | 0x08000000 | 0x00000400 | 0x00080000,
                            environment, None, ctypes.byref(startup), ctypes.byref(info)))
+            if drain:
+                lifecycle = _Job(api, job)
+                lifecycle.adopt_created_member(info.process, contains=contains)
+                self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
+                lifecycle.terminate()
+                self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
+                lifecycle.wait_empty(5000)
+                lifecycle.close()
+                job = None
+                return
             verify_created_member(job, info.process, contains=contains, active=api.active)
             self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
             # No resume or post-creation assignment: closing the only job handle
