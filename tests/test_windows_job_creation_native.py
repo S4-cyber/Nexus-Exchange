@@ -1,0 +1,119 @@
+"""Owned synthetic creation-time job-list fixture; never imported by runtime."""
+import ctypes
+from ctypes import wintypes
+import os
+import subprocess
+import sys
+import unittest
+
+from nexus_exchange.windows_creation_admission import verify_created_member
+
+
+class _StartupInfo(ctypes.Structure):
+    _fields_ = [('cb', wintypes.DWORD),
+                ('reserved', wintypes.LPWSTR), ('desktop', wintypes.LPWSTR),
+                ('title', wintypes.LPWSTR),
+                *[(name, wintypes.DWORD) for name in (
+                    'x', 'y', 'x_size', 'y_size', 'x_chars', 'y_chars',
+                    'fill', 'flags')],
+                ('show', wintypes.WORD), ('reserved_size', wintypes.WORD),
+                ('reserved_bytes', ctypes.c_void_p),
+                ('stdin', wintypes.HANDLE), ('stdout', wintypes.HANDLE),
+                ('stderr', wintypes.HANDLE)]
+
+
+class _StartupInfoEx(ctypes.Structure):
+    _fields_ = [('startup', _StartupInfo), ('attributes', ctypes.c_void_p)]
+
+
+class _ProcessInfo(ctypes.Structure):
+    _fields_ = [('process', wintypes.HANDLE), ('thread', wintypes.HANDLE),
+                ('pid', wintypes.DWORD), ('tid', wintypes.DWORD)]
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'native Windows job-list fixture')
+class NativeCreationTests(unittest.TestCase):
+    def test_creation_time_member_without_post_creation_assignment(self):
+        import _winapi
+        from test_windows_worker_job import _NativeAPI
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        ptr, dword, boolean = ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL
+        size = ctypes.c_size_t
+
+        def bind(name, result, *args):
+            fn = getattr(kernel, name)
+            fn.restype, fn.argtypes = result, args
+            return fn
+
+        init = bind('InitializeProcThreadAttributeList', boolean, ptr, dword, dword, ctypes.POINTER(size))
+        update = bind('UpdateProcThreadAttribute', boolean, ptr, dword, size, ptr, size, ptr, ptr)
+        delete = bind('DeleteProcThreadAttributeList', None, ptr)
+        create = bind('CreateProcessW', boolean, wintypes.LPCWSTR, wintypes.LPWSTR,
+                      ptr, ptr, boolean, dword, ptr, wintypes.LPCWSTR,
+                      ctypes.POINTER(_StartupInfoEx), ctypes.POINTER(_ProcessInfo))
+        member = bind('IsProcessInJob', boolean, wintypes.HANDLE, wintypes.HANDLE,
+                      ctypes.POINTER(boolean))
+
+        def require(result):
+            if not result:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def contains(job, process):
+            result = boolean()
+            require(member(process, job, ctypes.byref(result)))
+            return bool(result.value)
+
+        api = _NativeAPI()
+        job = api.create()
+        info = _ProcessInfo()
+        initialized = False
+        buffer = None
+        try:
+            needed = size()
+            # The first call is a documented size query that fails by design.
+            init(None, 1, 0, ctypes.byref(needed))
+            self.assertGreater(needed.value, 0)
+            self.assertLessEqual(needed.value, 65536)
+            buffer = ctypes.create_string_buffer(needed.value)
+            require(init(buffer, 1, 0, ctypes.byref(needed)))
+            initialized = True
+            jobs = (wintypes.HANDLE * 1)(job)
+            require(update(buffer, 0, 0x0002000D, jobs, ctypes.sizeof(jobs), None, None))
+            startup = _StartupInfoEx()
+            startup.startup.cb = ctypes.sizeof(startup)
+            startup.attributes = ctypes.cast(buffer, ptr)
+            command = ctypes.create_unicode_buffer(subprocess.list2cmdline(
+                [sys.executable, '-I', '-S', '-c', 'import time; time.sleep(30)']))
+            environment = ctypes.create_unicode_buffer('SystemRoot=' + os.environ['SystemRoot'] + '\0\0')
+            # Suspended, no window, explicit Unicode environment, extended startup info.
+            require(create(sys.executable, command, None, None, False,
+                           0x00000004 | 0x08000000 | 0x00000400 | 0x00080000,
+                           environment, None, ctypes.byref(startup), ctypes.byref(info)))
+            verify_created_member(job, info.process, contains=contains, active=api.active)
+            self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
+            # No resume or post-creation assignment: closing the only job handle
+            # must end the original still-suspended process.
+            api.close(job)
+            job = None
+            self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
+        finally:
+            try:
+                if initialized:
+                    delete(buffer)
+            finally:
+                try:
+                    if job is not None:
+                        api.close(job)
+                finally:
+                    try:
+                        if info.process:
+                            try:
+                                if _winapi.WaitForSingleObject(info.process, 0) != 0:
+                                    _winapi.TerminateProcess(info.process, 1)
+                                    _winapi.WaitForSingleObject(info.process, 5000)
+                            finally:
+                                _winapi.CloseHandle(info.process)
+                    finally:
+                        if info.thread:
+                            _winapi.CloseHandle(info.thread)
