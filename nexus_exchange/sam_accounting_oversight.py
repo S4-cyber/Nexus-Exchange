@@ -34,3 +34,25 @@ def inspect_accounting(budget, key_path, *, now):
         return report('AUTHENTICATED_LOCAL', budget.inspect(now))
     except (OSError, ValueError):
         return report('REVIEW_REQUIRED')
+
+
+def permits_offline_resume(report):
+    """A local-only hold check, never SAM authorization or proof of worker exit.
+
+    A wholly absent pair must not block a fresh offline installation, but does
+    not prove that a prior pair was never lost. Any observed incomplete,
+    unauthenticated or open accounting state blocks even local resume.
+    """
+    if (type(report) is not dict
+            or set(report) != {'state', 'accounting', 'external_authority', 'dispatch_enabled'}
+            or report['external_authority'] is not False
+            or report['dispatch_enabled'] is not False
+            or type(report['state']) is not str):
+        return False
+    state, accounting = report['state'], report['accounting']
+    if state == 'ABSENT_OR_LOST':
+        return accounting is None
+    return (state == 'AUTHENTICATED_LOCAL' and type(accounting) is dict
+            and accounting.get('external_authority') is False
+            and type(accounting.get('open_state')) is str
+            and accounting['open_state'] == 'NONE')

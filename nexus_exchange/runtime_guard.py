@@ -1699,10 +1699,24 @@ class RuntimeGuard:
             self._faulted=True
             raise
 
+    def _require_sam_resume_clear(self):
+        """Read-only interlock; no ledger creation, recovery or dispatch."""
+        from .sam_accounting_oversight import permits_offline_resume
+        try:
+            if permits_offline_resume(self.sam_accounting_status()) is True:
+                return
+        except Exception:
+            # Do not expose protected accounting diagnostics to the desktop.
+            pass
+        if not self.is_set():
+            self.set()
+        raise PermissionError("SAM accounting requires halted review") from None
+
     def resume(self):
         self._require_idle()
         if self._faulted:
             raise PermissionError("runtime unavailable; restart and recover")
+        self._require_sam_resume_clear()
         if not self._stop.is_set():
             # An idempotent resume must still validate durable admission state.
             self.status()
