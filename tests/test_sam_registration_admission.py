@@ -124,3 +124,33 @@ class AtomicAdmissionTests(TestCase):
         with self.assertRaises(PermissionError):
             self.admit(pin)
         self.assertEqual(sidecar.read_bytes(), b'fixture')
+
+    def test_pinned_consent_claim_and_replay(self):
+        from nexus_exchange.sam_pinned_consent import PinnedRegistrationConsent
+        consent = PinnedRegistrationConsent(self.budget, lambda: 1, lambda: False,
+                                             clock=lambda: 0)
+        token = consent.prepare(UEI, KEY, NOW)
+        kwargs = dict(uei=UEI, api_key=KEY, now=NOW, confirmed=True, quota_confirmed=True)
+        result = consent.consume_and_claim(token, **kwargs)
+        self.assertIs(result['dispatch_enabled'], False)
+        self.assertIs(result['external_authority'], False)
+        with self.assertRaises(PermissionError):
+            consent.consume_and_claim(token, **kwargs)
+        self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
+
+    def test_pinned_consent_rejects_intervening_completed_attempt(self):
+        from nexus_exchange.sam_pinned_consent import PinnedRegistrationConsent
+        consent = PinnedRegistrationConsent(self.budget, lambda: 1, lambda: False,
+                                             clock=lambda: 0)
+        token = consent.prepare(UEI, KEY, NOW)
+        result = self.admit(self.preview())
+        self.budget.finish(result['token'], NOW, 'FAILED',
+                           task=result['task'], binding=result['binding'])
+        later = NOW + timedelta(seconds=60)
+        before = self.budget.path.read_bytes()
+        kwargs = dict(uei=UEI, api_key=KEY, now=later, confirmed=True, quota_confirmed=True)
+        with self.assertRaises(PermissionError):
+            consent.consume_and_claim(token, **kwargs)
+        with self.assertRaises(PermissionError):
+            consent.consume_and_claim(token, **kwargs)
+        self.assertEqual(before, self.budget.path.read_bytes())
