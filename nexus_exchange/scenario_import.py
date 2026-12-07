@@ -56,6 +56,10 @@ def scenario_assertions_sha256(manifest):
     This identifies exact input content, not verified facts or approval. Domain
     validation and archive revalidation still occur during evaluation.
     """
+    return hashlib.sha256(_encode_scenario_assertions(manifest)).hexdigest()
+
+
+def _encode_scenario_assertions(manifest):
     fields = _FIELDS | {"archive_observation_sha256", "counterparty_assertions_sha256"}
     if type(manifest) is not dict or set(manifest) != fields or manifest["format"] != FULL_PINNED_FORMAT:
         raise ValueError("invalid full scenario assertion schema")
@@ -92,20 +96,52 @@ def scenario_assertions_sha256(manifest):
                          separators=(",", ":"), allow_nan=False).encode("ascii")
     if len(encoded) > MAX_BYTES:
         raise ValueError("scenario assertions exceed limits")
-    return hashlib.sha256(encoded).hexdigest()
+    return encoded
 
 
-def evaluate_scenario(path, archive_path, *, halted=None, now=None):
-    """Resolve an explicit historical snapshot and screen supplied counterparty terms."""
+def _evaluation_time(halted, now):
     decision = decide(Action.SIMULATE, halted=halted)
     if not decision.allowed:
         raise PermissionError(decision.reason)
     now = datetime.now(timezone.utc) if now is None else now
     if type(now) is not datetime or now.utcoffset() is None:
         raise ValueError("aware evaluation time required")
-    now = now.astimezone(timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def prepare_full_scenario(declarations, archive_path, *, halted=None, now=None):
+    """Prepare V4 bytes and a local review report from an explicit archive pin.
+
+    The caller supplies all declarations except the format and assertion digests.
+    Never select or replace the archive pin, write files, or grant authority.
+    Both returned values describe the same bounded serialized input.
+    """
+    now = _evaluation_time(halted, now)
+    fields = (_FIELDS - {"format"}) | {"archive_observation_sha256"}
+    if type(declarations) is not dict or set(declarations) != fields:
+        raise ValueError("invalid scenario preparation declarations")
+    manifest = dict(declarations, format=FULL_PINNED_FORMAT,
+                    counterparty_assertions_sha256="0" * 64)
+    # Validate bounds before party normalization, and detach caller-owned data.
+    manifest = json.loads(_encode_scenario_assertions(manifest))
+    manifest["counterparty_assertions_sha256"] = counterparty_assertions_sha256(
+        manifest["buyer"], manifest["supplier"], opportunity_key=manifest["opportunity_key"],
+        archive_observation_sha256=manifest["archive_observation_sha256"])
+    manifest["scenario_assertions_sha256"] = scenario_assertions_sha256(manifest)
+    raw = json.dumps(manifest, sort_keys=True, ensure_ascii=True,
+                     separators=(",", ":"), allow_nan=False).encode("ascii")
+    return raw, _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
+
+
+def evaluate_scenario(path, archive_path, *, halted=None, now=None):
+    """Resolve an explicit historical snapshot and screen supplied counterparty terms."""
+    now = _evaluation_time(halted, now)
     with Path(path).open("rb") as file:
         raw = file.read(MAX_BYTES+1)
+    return _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
+
+
+def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
     if len(raw)>MAX_BYTES:
         raise ValueError("scenario file exceeds limit")
     try:
