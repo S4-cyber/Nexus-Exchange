@@ -221,6 +221,17 @@ class RuntimeGuard:
         return TransactionHistory(self._directory, permit=self._require_history_ready).read(
             award_id=award_id)
 
+    def inspect_award_revision_context(self, plan_id, *, award_id, confirmed=None):
+        """Explicit local Council history projection; never a Council attempt."""
+        if confirmed is not True:
+            raise PermissionError("explicit award revision context consent required")
+        self._require_history_ready()
+        from .award_revision_context import build_award_revision_context
+        council = ScenarioCouncil(self._directory, halt_check=self.is_set, clock=self._clock)
+        return build_award_revision_context(plan_id, award_id, confirmed=True,
+            inspect=lambda: council.inspect(plan_id), read_history=self.read_transaction_history,
+            permit=self._require_history_ready, clock=self._clock)
+
     def record_transaction_history(self, pages, *, award_id, retrieved_at, confirmed=None):
         """Record owned offline fixture bytes under the existing session lock."""
         if confirmed is not True:
