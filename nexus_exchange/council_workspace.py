@@ -258,6 +258,10 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     past=ttk.Frame(tabs)
     tabs.add(local,text="Current local inspection")
     tabs.add(past,text="Historical attempt audit")
+    award_tab=ttk.Frame(tabs)
+    tabs.add(award_tab,text="Retained award evidence")
+    from .award_revision_panel import install as install_award_revision
+    sync_award_revision=install_award_revision(award_tab,plan_id,action,blocked_check)
     current=ScrolledText(local,wrap="word",state="disabled")
     current.pack(fill="both",expand=True,padx=8,pady=8)
     overview=CouncilOverview(local, before=current)
@@ -437,6 +441,7 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
         nonlocal timer
         if closed:
             return
+        sync_award_revision()
         if blocked_check() is not False and has_data:
             clear("Council halted or busy; previous display cleared.")
         timer=window.after(250,monitor)

@@ -7,3 +7,10 @@ Global trade catalog -> USAspending -> Research USAspending. Explicit owner cons
 Preserve recipient name, optional UEI, agency, award ID, reported performance start/end dates, canonical award link, collection timestamp and page hashes. No award amounts, descriptions, contact details or arbitrary URLs in the projection. Performance end is not a response deadline; historical award is not evidence of current demand or available compensation. No lead marked research-candidate in tender sense, executable or zero-cash. Specialized To Do requires verified current legal entity, independent active subcontract demand, permissions, capability, terms and cash exposure. No government award-contingent commission assumption.
 
 Unified Scout archive accepts the distinct award format, preserving bounded award metadata and regenerating specialized tasks. Existing four tender formats unchanged. Actual subaward search, recipient entity deduplication, current demand matching, independent evidence and live provider validation remain pending. No new dependencies, accounts or paid services.
+
+## Public spending intelligence — proposed expansion
+
+See [Scout public spending roadmap](SCOUT_PUBLIC_SPENDING_ROADMAP.md) for the prioritized government-data
+source registry, USAspending/SEC/SAM integration, point-in-time evidence and
+acceptance gates. This is a planning addendum; existing runtime scope, consent
+and release gates are unchanged.

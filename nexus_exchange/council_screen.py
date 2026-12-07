@@ -1,6 +1,7 @@
 """Deterministic offline screening; never grants commercial authority."""
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlsplit
 from .scout import Opportunity
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +18,15 @@ def screen(opportunity, *, now, max_age=timedelta(hours=24)):
         raise ValueError("positive freshness window required")
     now = now.astimezone(timezone.utc)
     reasons = []
+    # Award observations describe awarded spending, not open solicitations.
+    # A populated amount or deadline must not lift this source hold.
+    # Inspect the declared hostname too: a conflicting source label must
+    # not erase an award hold. Neither indicator authenticates provenance.
+    source = opportunity.source.casefold().rstrip(".")
+    host = (urlsplit(opportunity.source_url).hostname or "").rstrip(".")
+    if (source in {"usaspending", "usaspending.gov", "www.usaspending.gov"}
+            or host == "usaspending.gov" or host.endswith(".usaspending.gov")):
+        reasons.append("CONTRACTOR_INTELLIGENCE_ONLY")
     if opportunity.retrieved_at > now:
         reasons.append("FUTURE_OBSERVATION")
     elif now - opportunity.retrieved_at > max_age:

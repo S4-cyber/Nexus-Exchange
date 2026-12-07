@@ -1,0 +1,26 @@
+"""Conservative offline scope check for authenticated registration history.
+
+Only the sealed ledger may supply validated history. A matching result is
+not quota, consent, permission or a reservation. Never log the scope.
+"""
+from .sam_registration_scope import canonical_registration_scope
+from .sam_registration_binding import MAX_TASK_ATTEMPTS
+
+
+def check_scope_history(secret, uei, api_key, rows):
+    """Accept empty or entirely matching history; never reconcile by guessing.
+
+    A legacy opaque task cannot be attributed to an entity from its HMAC
+    alone. Until reviewed lineage is available, a different task or binding
+    anywhere in history blocks the preview, including another valid entity.
+    Rows must already have passed the sealed ledger's structural and MAC
+    checks in the same transaction. No time or provider quota check here.
+    """
+    scope = canonical_registration_scope(secret, uei, api_key)
+    expected = (scope['task'], scope['binding'])
+    if any(row[5:7] != expected for row in rows):
+        raise PermissionError('SAM_SCOPE_HISTORY_REVIEW_REQUIRED')
+    if (len(rows) >= MAX_TASK_ATTEMPTS
+            or any(row[3] is None or row[4] != 'FAILED' for row in rows)):
+        raise PermissionError('SAM_SCOPE_TASK_BLOCKED')
+    return scope

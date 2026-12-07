@@ -60,6 +60,7 @@ class RuntimeGuard:
         self._advisory_executor=None
         self._advisory_reservation=None
         self._advisory_preview=None
+        self._sam_consent = None
         self.council_recovered_count=0
         self.council_escalated_count=0
         self.advisory_recovered_count=0
@@ -106,15 +107,158 @@ class RuntimeGuard:
     def is_set(self):
         return self._stop.is_set()
 
-    def _require_owner(self):
+    def _require_owner(self, *, preserve_sam_consent=False):
         if self._closed or self._lock.closed or get_ident()!=self._owner_thread:
             raise PermissionError("exclusive runtime owner thread required")
+        # Conservative invalidation on another owner operation. A foreign
+        # thread cannot burn an owner-held preview through this check.
+        if not preserve_sam_consent:
+            self._sam_consent = None
 
     def _require_idle(self):
         self._require_owner()
         if (self._council_active or self._operator_active or self._browser_active or self._advisory_active
                 or project(self.events.read())["tasks"]):
             raise PermissionError("active worker must drain before local maintenance")
+
+    def _sam_consent_revision(self):
+        """Sample actual local admission state, never an external permission."""
+        self._require_idle()
+        status = self.status()
+        if (self._faulted or self.is_set() or status['state'] != 'offline_ready'
+                or status['advisory_cleanup_unconfirmed']
+                or self._council_pending() or self._advisory_pending()
+                or self.is_set()):
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return status['revision']
+
+    def preview_sam_registration_scope(self, uei, api_key):
+        """Owner-only offline derivation against existing authenticated history.
+
+        This is not consent, quota admission or a dispatch permit. The opaque
+        result stays in trusted coordinator memory and must never be logged.
+        Revalidate before any future reservation; no scope is persisted here.
+        """
+        revision = self._sam_consent_revision()
+        from .sam_registration_seal import SealedRegistrationBudget
+        try:
+            scope = SealedRegistrationBudget(self._directory).preview_scope(uei, api_key)
+        except (OSError, ValueError):
+            raise PermissionError('SAM_SCOPE_NOT_AVAILABLE') from None
+        if self._sam_consent_revision() != revision:
+            raise PermissionError('SAM_SCOPE_NOT_AVAILABLE')
+        return dict(scope, external_authority=False, dispatch_enabled=False)
+
+    def prepare_sam_registration_consent(self, task, binding):
+        """Offline owner preview for an opaque task and binding; no dispatch."""
+        self._require_owner()
+        from .sam_registration_consent import RegistrationConsent
+        consent = RegistrationConsent(self._sam_consent_revision)
+        token = consent.prepare(task, binding)
+        self._sam_consent = consent
+        return token
+
+    def consume_sam_registration_consent(self, token, *, task, binding, confirmed=None):
+        """Burn an owner preview before rechecking runtime; return no authority."""
+        self._require_owner(preserve_sam_consent=True)
+        consent, self._sam_consent = self._sam_consent, None
+        from .sam_registration_consent import RegistrationConsent
+        if type(consent) is not RegistrationConsent:
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+
+    def prepare_canonical_sam_registration_consent(self, uei, api_key):
+        """Offline canonical preview; never accept a caller-selected task ID."""
+        self._require_owner()
+        from .sam_canonical_consent import CanonicalRegistrationConsent
+        consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
+                                               self._sam_consent_revision)
+        token = consent.prepare(uei, api_key)
+        self._sam_consent = consent
+        return token
+
+    def consume_canonical_sam_registration_consent(self, token, *, uei, api_key, confirmed=None):
+        """Burn the preview and rederive authenticated scope; no dispatch."""
+        self._require_owner(preserve_sam_consent=True)
+        consent, self._sam_consent = self._sam_consent, None
+        from .sam_canonical_consent import CanonicalRegistrationConsent
+        if type(consent) is not CanonicalRegistrationConsent:
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
+
+    def sam_accounting_status(self):
+        """Inspect canonical local accounting under exclusive idle ownership.
+
+        Allowed during halt for oversight only. Does not create files, clear
+        reservations, grant consent, or start a worker.
+        """
+        self._require_idle()
+        self.status()
+        if self._faulted:
+            raise PermissionError("runtime unavailable for SAM accounting inspection")
+        from .sam_registration_key import RegistrationKeyVault
+        from .sam_registration_seal import SealedRegistrationBudget
+        from .sam_accounting_oversight import inspect_accounting
+        return inspect_accounting(SealedRegistrationBudget(self._directory),
+                                  RegistrationKeyVault(self._directory).path,
+                                  now=self._clock())
+
+    def _require_history_ready(self):
+        self._require_idle()
+        if self._faulted or self.is_set():
+            raise PermissionError("transaction history requires resumed local runtime")
+        state = self.status()
+        if (state["state"] != "offline_ready" or state["advisory_cleanup_unconfirmed"]
+                or self._council_pending() or self._advisory_pending() or self.is_set()):
+            raise PermissionError("transaction history requires recovered idle runtime")
+
+    def read_transaction_history(self, *, award_id, confirmed=None):
+        """Owner-selected offline history, never current provider verification."""
+        if confirmed is not True:
+            raise PermissionError("explicit local history confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).read(
+            award_id=award_id)
+
+    def inspect_award_revision_context(self, plan_id, *, award_id, confirmed=None):
+        """Explicit local Council history projection; never a Council attempt."""
+        if confirmed is not True:
+            raise PermissionError("explicit award revision context consent required")
+        self._require_history_ready()
+        from .award_revision_context import build_award_revision_context
+        council = ScenarioCouncil(self._directory, halt_check=self.is_set, clock=self._clock)
+        return build_award_revision_context(plan_id, award_id, confirmed=True,
+            inspect=lambda: council.inspect(plan_id), read_history=self.read_transaction_history,
+            permit=self._require_history_ready, clock=self._clock)
+
+    def record_transaction_history(self, pages, *, award_id, retrieved_at, confirmed=None):
+        """Record owned offline fixture bytes under the existing session lock."""
+        if confirmed is not True:
+            raise PermissionError("explicit local history confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).record(
+            pages, award_id=award_id, retrieved_at=retrieved_at)
+
+    def preview_transaction_retention(self, *, award_id, before, confirmed=None):
+        """Owner-only offline retention preview; never writes history."""
+        if confirmed is not True:
+            raise PermissionError("explicit local retention confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).preview_retention(
+            award_id=award_id, before=before)
+
+    def apply_transaction_retention(self, *, award_id, before, expected_plan_sha256, confirmed=None):
+        """Apply an explicitly confirmed exact-state retention plan under the session lock."""
+        if confirmed is not True:
+            raise PermissionError("explicit local retention confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).apply_retention(
+            award_id=award_id, before=before, expected_plan_sha256=expected_plan_sha256,
+            confirmed=True)
 
     def _council_path(self):
         path=self._directory/"council.sqlite3"
@@ -1612,6 +1756,19 @@ class RuntimeGuard:
             self._faulted=True
             raise
 
+    def _require_sam_resume_clear(self):
+        """Read-only interlock; no ledger creation, recovery or dispatch."""
+        from .sam_accounting_oversight import permits_offline_resume
+        try:
+            if permits_offline_resume(self.sam_accounting_status()) is True:
+                return
+        except Exception:
+            # Do not expose protected accounting diagnostics to the desktop.
+            pass
+        if not self.is_set():
+            self.set()
+        raise PermissionError("SAM accounting requires halted review") from None
+
     def resume(self):
         self._require_idle()
         if self._faulted:
@@ -1619,6 +1776,7 @@ class RuntimeGuard:
         if not self._stop.is_set():
             # An idempotent resume must still validate durable admission state.
             self.status()
+            self._require_sam_resume_clear()
             return
         try:
             if self._council_pending():
@@ -1627,6 +1785,7 @@ class RuntimeGuard:
                 raise PermissionError("advisory process cleanup unconfirmed; quarantine retained")
             if self._advisory_pending():
                 raise PermissionError("unfinished advisory reservations require halted recovery")
+            self._require_sam_resume_clear()
             self._persist("offline_ready","explicit_resume")
         except PermissionError:
             raise

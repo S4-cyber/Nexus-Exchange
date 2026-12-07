@@ -158,3 +158,16 @@ class AtlasTests(unittest.TestCase):
         rows = self.match(suppliers, buyer=buyer)
         self.assertEqual(rows, self.match(list(reversed(suppliers)), buyer=buyer))
         self.assertTrue(all(row.eligible_for_review for row in rows))
+
+    def test_award_intelligence_cannot_qualify_for_matching(self):
+        for source in ("usaspending", "USAspending"):
+            with self.subTest(source=source):
+                row = self.match([party("supplier","s1")], op=opportunity(source=source))[0]
+                self.assertFalse(row.eligible_for_review)
+                self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", row.reasons)
+
+    def test_award_hostname_hold_survives_conflicting_source_label(self):
+        row = self.match([party("supplier", "s1")], op=opportunity(
+            source="sam", source_url="https://www.usaspending.gov/award/SYNTHETIC"))[0]
+        self.assertFalse(row.eligible_for_review)
+        self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", row.reasons)

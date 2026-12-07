@@ -15,6 +15,8 @@ from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
 from nexus_exchange.licensing_panel import install as install_licensing
+from nexus_exchange.sam_accounting_panel import install as install_sam_accounting
+from nexus_exchange.history_panel import install as install_history_panel
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import partial
@@ -36,7 +38,8 @@ from nexus_exchange.opportunity_archive import OpportunityArchive
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
-from nexus_exchange.scenario_import import evaluate_scenario
+from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file
+from nexus_exchange.prepared_manifest import export_prepared_manifest
 from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment
 from nexus_exchange.revenue_pathways import Mode, SOURCES, CHECKS, plan_lead, source_url
@@ -107,18 +110,22 @@ def archive_report(path, *, now, query=""):
     """Bounded historical search; screening is current, not permission."""
     if type(query) is not str or len(query) > 256:
         raise ValueError("invalid search")
-    with OpportunityArchive(path) as archive:
-        recent = archive.recent(now=now, limit=100)
     rows = []
-    for item in recent:
-        o = item.observation.opportunity
-        if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
-            continue
-        rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
-            external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
-            retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
-            currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
-            eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons)))
+    seen = set()
+    with OpportunityArchive.open_read_only(Path(path).absolute()) as archive:
+        for item in archive.recent(now=now, limit=100):
+            o = item.observation.opportunity
+            latest = o.key not in seen
+            seen.add(o.key)
+            if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
+                continue
+            pin = archive.match_latest_observation(item.observation, now=now) if latest else None
+            rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
+                external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
+                retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
+                currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
+                eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
+                archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
         evaluated_at=now.isoformat(), search_scope="Newest 100 observations", rows=rows)
 
@@ -279,9 +286,11 @@ def main(*, data_directory=None, gui_smoke=False):
         review.activity.display(rows)
         version = revision
 
+    sync_history_admission = lambda: None  # Panel is installed after the first tick.
     def tick():
         nonlocal activity_tick
         try:
+            sync_history_admission()
             sec_dispatch.poll()
             refresh()
         finally:
@@ -327,10 +336,12 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="disabled")
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
+        preparer.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         scenario_report = None
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         show_result_panel()
         output.configure(state="normal")
         output.delete("1.0", "end")
@@ -358,6 +369,8 @@ def main(*, data_directory=None, gui_smoke=False):
                 else:
                     output.insert("end",json.dumps(result,ensure_ascii=True,indent=2))
                 exporter.configure(state="normal")
+                if result.get("format") == "nexus-prepared-deal-v1":
+                    manifest_exporter.configure(state="normal")
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
                 output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nHistorical observation; source assertions are unverified.\n")
@@ -371,6 +384,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 launch.configure(state="normal")
                 importer.configure(state="normal")
                 simulator.configure(state="normal")
+                preparer.configure(state="normal")
                 for button in diagnostic_buttons:
                     button.configure(state="normal")
     def show_halted(message):
@@ -388,6 +402,7 @@ def main(*, data_directory=None, gui_smoke=False):
         scenario_report=None
         clear_embedded()
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         output.configure(state="normal")
         output.delete("1.0","end")
         output.configure(state="disabled")
@@ -396,9 +411,11 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="disabled")
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
+        preparer.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         halt_status.configure(text=message)
+        sync_history_admission()
         refresh_licensing()
     def halt():
         message="HALTED — new tasks blocked"
@@ -413,6 +430,8 @@ def main(*, data_directory=None, gui_smoke=False):
         if council_blocked():
             raise PermissionError("Council halted or desktop worker active")
         try:
+            if action=="award_revision_context" and set(inputs)=={"award_id","confirmed"}:
+                return stop.inspect_award_revision_context(plan_id,**inputs)
             if action=="advisory_prepare" and not inputs:
                 return stop.prepare_advisory_process(plan_id)
             if action=="advisory_start":
@@ -432,7 +451,8 @@ def main(*, data_directory=None, gui_smoke=False):
         root.after(25,advisory_poll,dict(ticket))
         scenario_report=None
         exporter.configure(state="disabled")
-        for button in (launch,importer,simulator,*diagnostic_buttons):
+        manifest_exporter.configure(state="disabled")
+        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
             button.configure(state="disabled")
         show_result_panel()
         output.configure(state="normal")
@@ -466,7 +486,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — advisory result withheld; review recovery before explicit resume.")
         else:
-            for button in (launch,importer,simulator,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Synthetic advisory completed — commercial actions disabled.")
 
@@ -516,6 +536,7 @@ def main(*, data_directory=None, gui_smoke=False):
         show_result_panel()
         scenario_report=None
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         output.configure(state="normal")
         output.delete("1.0","end")
         output.insert("end","Scout owned fixture process running — no network or browser engine.")
@@ -531,7 +552,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 output.insert("end","Scout diagnostic blocked.")
                 output.configure(state="disabled")
             return False
-        for button in (launch,importer,simulator,*diagnostic_buttons):
+        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
             button.configure(state="disabled")
         diagnostic_activity = uuid4().hex
         mark_activity(diagnostic_activity, "Local Scout diagnostic", "Engaged", "Running the selected offline fixture.")
@@ -566,7 +587,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — Scout diagnostic drained; explicit offline resume required.")
         else:
-            for button in (launch,importer,simulator,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Offline ready — commercial actions disabled")
     def recover_council():
@@ -608,6 +629,7 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="normal")
         importer.configure(state="normal")
         simulator.configure(state="normal")
+        preparer.configure(state="normal")
         for button in diagnostic_buttons:
             button.configure(state="normal")
         halt_status.configure(text="Offline ready — commercial actions disabled")
@@ -625,6 +647,14 @@ def main(*, data_directory=None, gui_smoke=False):
         if path:
             run(partial(evaluate_scenario,path,directory / "archive.sqlite3"),
                 target="Offline deal simulation",scenario=True)
+    def prepare_scenario():
+        if stop.is_set() or busy():
+            return
+        path = filedialog.askopenfilename(parent=root,
+            filetypes=[("Deal declarations JSON", "*.json")])
+        if path:
+            run(partial(prepare_scenario_file, path, directory / "archive.sqlite3"),
+                target="Prepare offline V4 deal scenario", scenario=True)
     def export_scenario():
         if scenario_report is None or stop.is_set():
             return
@@ -635,6 +665,23 @@ def main(*, data_directory=None, gui_smoke=False):
                 export_report(path,scenario_report)
             except OSError as exc:
                 messagebox.showerror("Export failed",type(exc).__name__,parent=root)
+    def export_manifest():
+        bundle = scenario_report
+        if (stop.is_set() or busy() or type(bundle) is not dict
+                or bundle.get("format") != "nexus-prepared-deal-v1"):
+            return
+        path = filedialog.asksaveasfilename(parent=root, defaultextension=".json",
+            filetypes=[("V4 scenario JSON", "*.json")], initialfile="nexus-scenario-v4.json")
+        # A modal dialog may process queued events. Never export a replaced
+        # report or a result after halt/busy state changes.
+        if not path or stop.is_set() or busy() or scenario_report is not bundle:
+            return
+        try:
+            export_prepared_manifest(path, bundle, halted=stop.is_set())
+        except FileExistsError:
+            messagebox.showerror("Export failed", "Choose a new filename; existing files are not overwritten.", parent=root)
+        except (OSError, ValueError, PermissionError) as exc:
+            messagebox.showerror("Export failed", type(exc).__name__, parent=root)
     def show_source_results(report, *, embed=False):
         if embed:
             output.pack_forget()
@@ -1669,10 +1716,15 @@ def main(*, data_directory=None, gui_smoke=False):
                 rows = [r for r in snapshot["rows"] if any(needle in str(r[k]).casefold()
                         for k in ("title", "source", "key", "external_id"))]
                 displayed = dict(snapshot, rows=rows)
-                lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations."]
+                lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations.",
+                         "As of " + snapshot["evaluated_at"],
+                         "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
                     lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],
-                                  "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"]))
+                                  "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"],
+                                  "opportunity_key: " + r["key"], "retrieved_at: " + r["retrieved_at"],
+                                  "archive_observation_sha256: " + (r["archive_observation_sha256"]
+                                    or "Superseded within this release; no pin")))
                 value = "\n".join(lines)
             view.configure(state="normal")
             view.delete("1.0", "end")
@@ -1876,22 +1928,35 @@ def main(*, data_directory=None, gui_smoke=False):
             council_inquiry=stop.council_corporate_inquiry,
             history_discovery=stop.council_corporate_correspondence_candidates,
             history_review=stop.council_corporate_correspondence)).pack(side="left", padx=5)
+    sync_history_admission = install_history_panel(
+        research, stop.read_transaction_history,
+        lambda: busy() is not False or stop.is_set(),
+        preview_retention=stop.preview_transaction_retention,
+        apply_retention=stop.apply_transaction_retention)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
     importer.pack(side="left")
     simulator = ttk.Button(file_actions, text="Evaluate a scenario", command=import_scenario)
     simulator.pack(side="left", padx=5)
+    preparer = ttk.Button(file_actions, text="Prepare V4 scenario", command=prepare_scenario)
+    preparer.pack(side="left", padx=5)
+    ttk.Label(research, text="Prepare from a declarations JSON with an exact archive pin; export the review bundle or exact V4 manifest from Reports.",
+              wraplength=460, justify="left").pack(anchor="w")
 
     ttk.Button(report_actions, text="Opportunity archive", command=browse_archive).pack(side="left")
     exporter = ttk.Button(report_actions, text="Export latest report", command=export_scenario, state="disabled")
     exporter.pack(side="left", padx=5)
+    manifest_exporter = ttk.Button(report_actions, text="Export V4 manifest",
+        command=export_manifest, state="disabled")
+    manifest_exporter.pack(side="left", padx=5)
 
     heading(settings, "Advanced preferences")
     resume_button.pack(anchor="w", pady=(0,4))
     tools_host.button(settings, "Search settings", owner_profile_window).pack(anchor="w")
     heading(settings, "Appearance")
     ttk.Checkbutton(settings, text="Animate stars", variable=chrome.motion).pack(anchor="w")
+    install_sam_accounting(settings, stop.sam_accounting_status, busy)
     heading(settings, "Recovery")
     ttk.Button(settings, text="Recover interrupted Council attempts", command=recover_council).pack(anchor="w")
     ttk.Button(settings, text="Recover interrupted advisory attempts", command=recover_advisory).pack(anchor="w")
@@ -1911,7 +1976,7 @@ def main(*, data_directory=None, gui_smoke=False):
         button=ttk.Button(diagnostics,text=label,command=partial(browser_diagnostic,fixture_id))
         button.pack(side="left",padx=2)
         diagnostic_buttons.append(button)
-    for button in (launch,importer,simulator,*diagnostic_buttons):
+    for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
         button.configure(state="disabled")
     if gui_smoke:
         try:
@@ -2066,12 +2131,13 @@ def main(*, data_directory=None, gui_smoke=False):
         home_live.query.set("")
         review.activity.query.set("")
         halt()
-        if not stop.is_set() or str(launch.cget("state"))!="disabled":
+        if (not stop.is_set() or str(launch.cget("state"))!="disabled"
+                or str(preparer.cget("state"))!="disabled" or not manifest_exporter.instate(["disabled"])):
             raise RuntimeError("desktop emergency halt failed")
         resume()
         if stop.is_set():
             raise RuntimeError("desktop smoke resume failed")
-        if any(str(button.cget("state"))!="normal" for button in diagnostic_buttons):
+        if any(str(button.cget("state"))!="normal" for button in (preparer, *diagnostic_buttons)):
             raise RuntimeError("Scout diagnostic did not enable after resume")
         root.withdraw()
         def wait_for_diagnostic():
