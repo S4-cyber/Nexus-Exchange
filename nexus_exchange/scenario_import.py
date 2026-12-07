@@ -14,6 +14,7 @@ from .scout import _timestamp
 
 FORMAT = "nexus-deal-scenario-v1"
 PINNED_FORMAT = "nexus-deal-scenario-v2"
+PARTY_PINNED_FORMAT = "nexus-deal-scenario-v3"
 _FIELDS = {"format", "opportunity_key", "retrieved_at", "buyer", "supplier",
            "classifications", "region", "terms"}
 MAX_BYTES = 256 * 1024
@@ -24,6 +25,29 @@ def _serialize(value):
     if isinstance(value, datetime):
         return value.isoformat()
     raise TypeError("unsupported report value")
+
+def counterparty_assertions_sha256(buyer, supplier, *, opportunity_key,
+                                   archive_observation_sha256):
+    """Pin exact declared parties to role slots and one compiled observation.
+
+    This is local content identity, not source authentication or consent.
+    Object member order is immaterial; array order and text are preserved.
+    """
+    from .atlas import normalize_party
+
+    for value in (opportunity_key, archive_observation_sha256):
+        if type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("invalid counterparty assertion scope")
+    normalize_party(buyer)
+    normalize_party(supplier)
+    payload = dict(format="nexus-counterparty-assertions-v1",
+        opportunity_key=opportunity_key,
+        archive_observation_sha256=archive_observation_sha256,
+        buyer=buyer, supplier=supplier)
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True,
+                         separators=(",", ":"), allow_nan=False).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
 
 def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     """Resolve an explicit historical snapshot and screen supplied counterparty terms."""
@@ -43,10 +67,13 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
             parse_constant=_constant,parse_int=_integer,parse_float=_decimal)
     except (UnicodeError,RecursionError) as exc:
         raise ValueError("invalid scenario JSON") from exc
-    if type(data) is not dict or data.get("format") not in (FORMAT, PINNED_FORMAT):
+    if type(data) is not dict or data.get("format") not in (FORMAT, PINNED_FORMAT, PARTY_PINNED_FORMAT):
         raise ValueError("invalid scenario manifest")
-    pinned = data["format"] == PINNED_FORMAT
+    party_pinned = data["format"] == PARTY_PINNED_FORMAT
+    pinned = data["format"] in (PINNED_FORMAT, PARTY_PINNED_FORMAT)
     fields = _FIELDS | {"archive_observation_sha256"} if pinned else _FIELDS
+    if party_pinned:
+        fields = fields | {"counterparty_assertions_sha256"}
     if set(data) != fields:
         raise ValueError("invalid scenario manifest")
     expected = data.get("archive_observation_sha256")
@@ -56,6 +83,13 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     if type(key) is not str or not re.fullmatch("[0-9a-f]{64}",key):
         raise ValueError("invalid opportunity key")
     stamp = _timestamp(data["retrieved_at"])
+    if party_pinned:
+        party_pin = data["counterparty_assertions_sha256"]
+        if type(party_pin) is not str or not re.fullmatch("[0-9a-f]{64}", party_pin):
+            raise ValueError("invalid counterparty assertions fingerprint")
+        if counterparty_assertions_sha256(data["buyer"], data["supplier"],
+                opportunity_key=key, archive_observation_sha256=expected) != party_pin:
+            raise ValueError("counterparty assertions fingerprint changed")
     # Scope before limiting: unrelated observations must not displace or
     # invalidate the selected release. Never fall back to an older snapshot.
     # Use the existing read-only snapshot; evaluation must never initialize
@@ -78,4 +112,6 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
         observation=asdict(observation),assessment=asdict(result))
     if pinned:
         report.update(format="nexus-deal-report-v2", archive_observation_sha256=expected)
+    if party_pinned:
+        report.update(format="nexus-deal-report-v3", counterparty_assertions_sha256=party_pin)
     return json.loads(json.dumps(report,default=_serialize,allow_nan=False))
