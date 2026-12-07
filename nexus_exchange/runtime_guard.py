@@ -203,6 +203,33 @@ class RuntimeGuard:
                                   RegistrationKeyVault(self._directory).path,
                                   now=self._clock())
 
+    def _require_history_ready(self):
+        self._require_idle()
+        if self._faulted or self.is_set():
+            raise PermissionError("transaction history requires resumed local runtime")
+        state = self.status()
+        if (state["state"] != "offline_ready" or state["advisory_cleanup_unconfirmed"]
+                or self._council_pending() or self._advisory_pending() or self.is_set()):
+            raise PermissionError("transaction history requires recovered idle runtime")
+
+    def read_transaction_history(self, *, award_id, confirmed=None):
+        """Owner-selected offline history, never current provider verification."""
+        if confirmed is not True:
+            raise PermissionError("explicit local history confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).read(
+            award_id=award_id)
+
+    def record_transaction_history(self, pages, *, award_id, retrieved_at, confirmed=None):
+        """Record owned offline fixture bytes under the existing session lock."""
+        if confirmed is not True:
+            raise PermissionError("explicit local history confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).record(
+            pages, award_id=award_id, retrieved_at=retrieved_at)
+
     def _council_path(self):
         path=self._directory/"council.sqlite3"
         if not os.path.lexists(path):

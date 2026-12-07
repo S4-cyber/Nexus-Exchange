@@ -15,10 +15,14 @@ class _HistoryVault(AccountVault):
 class TransactionHistory:
     """Single writer only; caller must hold exclusive runtime ownership.
 
-    Not wired to runtime or transport. No plaintext fallback, automatic eviction,
-    source authenticity, rollback protection or dispatch authority.
+    Runtime callers provide a trusted raising permit callback. Low-level fixture
+    callers remain responsible for exclusivity. No plaintext fallback, automatic
+    eviction, source authenticity, rollback protection or dispatch authority.
     """
-    def __init__(self, directory):
+    def __init__(self, directory, *, permit=None):
+        if permit is not None and not callable(permit):
+            raise ValueError("invalid history permit")
+        self._permit = permit if permit is not None else lambda: None
         self._vault = _HistoryVault(directory)
 
     def _load(self):
@@ -28,11 +32,20 @@ class TransactionHistory:
         return validate_history(state)
 
     def record(self, pages, *, award_id, retrieved_at):
+        self._permit()
         before = self._load()
         after = append_observation(before, pages, award_id=award_id, retrieved_at=retrieved_at)
+        report = history_for(after, award_id=award_id)
+        self._permit()
         if after != before:
+            # An already-started atomic save may finish during a cooperative halt.
             self._vault.save(_KIND, after)
-        return history_for(after, award_id=award_id)
+        return report
 
     def read(self, *, award_id):
-        return history_for(self._load(), award_id=award_id)
+        self._permit()
+        state = self._load()
+        self._permit()
+        report = history_for(state, award_id=award_id)
+        self._permit()
+        return report
