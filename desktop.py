@@ -16,6 +16,7 @@ from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUT
 from nexus_exchange.accounts_panel import install as install_accounts
 from nexus_exchange.licensing_panel import install as install_licensing
 from nexus_exchange.sam_accounting_panel import install as install_sam_accounting
+from nexus_exchange.history_panel import install as install_history_panel
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from functools import partial
@@ -1877,6 +1878,7 @@ def main(*, data_directory=None, gui_smoke=False):
             council_inquiry=stop.council_corporate_inquiry,
             history_discovery=stop.council_corporate_correspondence_candidates,
             history_review=stop.council_corporate_correspondence)).pack(side="left", padx=5)
+    install_history_panel(research, stop.read_transaction_history, busy)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
