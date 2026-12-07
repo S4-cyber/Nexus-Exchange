@@ -418,6 +418,8 @@ def main(*, data_directory=None, gui_smoke=False):
         if council_blocked():
             raise PermissionError("Council halted or desktop worker active")
         try:
+            if action=="award_revision_context" and set(inputs)=={"award_id","confirmed"}:
+                return stop.inspect_award_revision_context(plan_id,**inputs)
             if action=="advisory_prepare" and not inputs:
                 return stop.prepare_advisory_process(plan_id)
             if action=="advisory_start":

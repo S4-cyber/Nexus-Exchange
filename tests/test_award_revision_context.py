@@ -45,6 +45,11 @@ class AwardRevisionContextTests(unittest.TestCase):
         self.assertNotIn('CONT_TX_', str(result))
         self.assertEqual(args['read_history'].call_count, 2)
         self.assertEqual(args['inspect'].call_count, 2)
+        from nexus_exchange.award_revision_panel import revision_text
+        rendered = revision_text(result, PLAN, AWARD)
+        self.assertIn('HISTORICAL ONLY', rendered)
+        self.assertIn('1 decreased', rendered)
+        self.assertIn(result['context_sha256'], rendered)
 
     def test_consent_wrong_source_and_award(self):
         args = self.inputs(confirmed=1)
