@@ -158,3 +158,10 @@ class AtlasTests(unittest.TestCase):
         rows = self.match(suppliers, buyer=buyer)
         self.assertEqual(rows, self.match(list(reversed(suppliers)), buyer=buyer))
         self.assertTrue(all(row.eligible_for_review for row in rows))
+
+    def test_award_intelligence_cannot_qualify_for_matching(self):
+        for source in ("usaspending", "USAspending"):
+            with self.subTest(source=source):
+                row = self.match([party("supplier","s1")], op=opportunity(source=source))[0]
+                self.assertFalse(row.eligible_for_review)
+                self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", row.reasons)

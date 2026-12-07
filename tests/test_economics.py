@@ -85,3 +85,10 @@ class EconomicsTests(unittest.TestCase):
         for state in (True,None,0):
             with self.assertRaises(PermissionError):
                 self.evaluate(raw={},halted=state)
+
+    def test_positive_economics_cannot_lift_award_source_hold(self):
+        result = self.evaluate(op=opportunity(source="usaspending"))
+        self.assertGreater(result.expected_net, 0)
+        self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", result.reasons)
+        self.assertFalse(result.eligible_for_review)
+        self.assertFalse(result.external_authority)

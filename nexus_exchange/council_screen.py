@@ -17,6 +17,10 @@ def screen(opportunity, *, now, max_age=timedelta(hours=24)):
         raise ValueError("positive freshness window required")
     now = now.astimezone(timezone.utc)
     reasons = []
+    # Award observations describe awarded spending, not open solicitations.
+    # A populated amount or deadline must not lift this source hold.
+    if opportunity.source.casefold() == "usaspending":
+        reasons.append("CONTRACTOR_INTELLIGENCE_ONLY")
     if opportunity.retrieved_at > now:
         reasons.append("FUTURE_OBSERVATION")
     elif now - opportunity.retrieved_at > max_age:
