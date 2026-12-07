@@ -15,6 +15,7 @@ from .scout import _timestamp
 FORMAT = "nexus-deal-scenario-v1"
 PINNED_FORMAT = "nexus-deal-scenario-v2"
 PARTY_PINNED_FORMAT = "nexus-deal-scenario-v3"
+FULL_PINNED_FORMAT = "nexus-deal-scenario-v4"
 _FIELDS = {"format", "opportunity_key", "retrieved_at", "buyer", "supplier",
            "classifications", "region", "terms"}
 MAX_BYTES = 256 * 1024
@@ -49,6 +50,51 @@ def counterparty_assertions_sha256(buyer, supplier, *, opportunity_key,
     return hashlib.sha256(encoded).hexdigest()
 
 
+def scenario_assertions_sha256(manifest):
+    """Hash all V4 declarations before adding scenario_assertions_sha256.
+
+    This identifies exact input content, not verified facts or approval. Domain
+    validation and archive revalidation still occur during evaluation.
+    """
+    fields = _FIELDS | {"archive_observation_sha256", "counterparty_assertions_sha256"}
+    if type(manifest) is not dict or set(manifest) != fields or manifest["format"] != FULL_PINNED_FORMAT:
+        raise ValueError("invalid full scenario assertion schema")
+    for name in ("opportunity_key", "archive_observation_sha256", "counterparty_assertions_sha256"):
+        value = manifest[name]
+        if type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("invalid full scenario assertion scope")
+
+    # Valid scenario declarations use only strings, objects and arrays.
+    # Bound direct helper inputs too, without coercing numeric or custom types.
+    budget = MAX_BYTES
+    def check(value, depth=0):
+        nonlocal budget
+        budget -= 1
+        if depth > 6 or budget < 0:
+            raise ValueError("scenario assertions exceed limits")
+        if type(value) is str:
+            budget -= len(value)
+            if budget < 0:
+                raise ValueError("scenario assertions exceed limits")
+        elif type(value) is dict:
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise ValueError("scenario assertion keys must be strings")
+                check(key, depth+1)
+                check(item, depth+1)
+        elif type(value) is list:
+            for item in value:
+                check(item, depth+1)
+        else:
+            raise ValueError("scenario assertions require JSON string leaves")
+    check(manifest)
+    encoded = json.dumps(manifest, sort_keys=True, ensure_ascii=True,
+                         separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(encoded) > MAX_BYTES:
+        raise ValueError("scenario assertions exceed limits")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     """Resolve an explicit historical snapshot and screen supplied counterparty terms."""
     decision = decide(Action.SIMULATE, halted=halted)
@@ -67,15 +113,25 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
             parse_constant=_constant,parse_int=_integer,parse_float=_decimal)
     except (UnicodeError,RecursionError) as exc:
         raise ValueError("invalid scenario JSON") from exc
-    if type(data) is not dict or data.get("format") not in (FORMAT, PINNED_FORMAT, PARTY_PINNED_FORMAT):
+    if type(data) is not dict or data.get("format") not in (FORMAT, PINNED_FORMAT, PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT):
         raise ValueError("invalid scenario manifest")
-    party_pinned = data["format"] == PARTY_PINNED_FORMAT
-    pinned = data["format"] in (PINNED_FORMAT, PARTY_PINNED_FORMAT)
+    full_pinned = data["format"] == FULL_PINNED_FORMAT
+    party_pinned = data["format"] in (PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
+    pinned = data["format"] in (PINNED_FORMAT, PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
     fields = _FIELDS | {"archive_observation_sha256"} if pinned else _FIELDS
     if party_pinned:
         fields = fields | {"counterparty_assertions_sha256"}
+    if full_pinned:
+        fields = fields | {"scenario_assertions_sha256"}
     if set(data) != fields:
         raise ValueError("invalid scenario manifest")
+    if full_pinned:
+        full_pin = data["scenario_assertions_sha256"]
+        if type(full_pin) is not str or not re.fullmatch("[0-9a-f]{64}", full_pin):
+            raise ValueError("invalid scenario assertions fingerprint")
+        assertions = {k: v for k, v in data.items() if k != "scenario_assertions_sha256"}
+        if scenario_assertions_sha256(assertions) != full_pin:
+            raise ValueError("scenario assertions fingerprint changed")
     expected = data.get("archive_observation_sha256")
     if pinned and (type(expected) is not str or not re.fullmatch("[0-9a-f]{64}", expected)):
         raise ValueError("invalid archive observation fingerprint")
@@ -114,4 +170,6 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
         report.update(format="nexus-deal-report-v2", archive_observation_sha256=expected)
     if party_pinned:
         report.update(format="nexus-deal-report-v3", counterparty_assertions_sha256=party_pin)
+    if full_pinned:
+        report.update(format="nexus-deal-report-v4", scenario_assertions_sha256=full_pin)
     return json.loads(json.dumps(report,default=_serialize,allow_nan=False))
