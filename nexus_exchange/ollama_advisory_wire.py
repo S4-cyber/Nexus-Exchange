@@ -103,3 +103,27 @@ def extract_completion(raw, expected_model):
     if not 1 <= len(response) <= MAX_COMPLETION_BYTES:
         raise ValueError('completion byte budget exceeded')
     return response
+
+
+def review_captured_advice(raw, request, snapshot, *, expected_model,
+                           expected_model_sha256, inventory_before,
+                           inventory_after, now, approved=None, halted=None,
+                           history_pin=None):
+    """Check captured inventories and reply, then revalidate Council scope.
+
+    The trusted caller supplies an independently selected manifest pin and
+    consent. Captured inventories are assertions, not proof of freshness,
+    model identity, execution or weight integrity. No transport is performed.
+    """
+    from .local_advisory import _permit, review_response
+    from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
+
+    _permit(approved, halted)
+    if (expected_model_sha256 == FIXTURE_MODEL_SHA256 or type(request) is not dict or
+            request.get('model_sha256') != expected_model_sha256):
+        raise ValueError('advisory model pin mismatch')
+    require_inventory_pin(inventory_before, expected_model, expected_model_sha256)
+    require_inventory_pin(inventory_after, expected_model, expected_model_sha256)
+    inner = extract_completion(raw, expected_model)
+    return review_response(inner, request, snapshot, now=now, approved=approved,
+                           halted=halted, history_pin=history_pin)
