@@ -39,6 +39,7 @@ from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
 from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file
+from nexus_exchange.prepared_manifest import export_prepared_manifest
 from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment
 from nexus_exchange.revenue_pathways import Mode, SOURCES, CHECKS, plan_lead, source_url
@@ -340,6 +341,7 @@ def main(*, data_directory=None, gui_smoke=False):
             button.configure(state="disabled")
         scenario_report = None
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         show_result_panel()
         output.configure(state="normal")
         output.delete("1.0", "end")
@@ -367,6 +369,8 @@ def main(*, data_directory=None, gui_smoke=False):
                 else:
                     output.insert("end",json.dumps(result,ensure_ascii=True,indent=2))
                 exporter.configure(state="normal")
+                if result.get("format") == "nexus-prepared-deal-v1":
+                    manifest_exporter.configure(state="normal")
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
                 output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nHistorical observation; source assertions are unverified.\n")
@@ -398,6 +402,7 @@ def main(*, data_directory=None, gui_smoke=False):
         scenario_report=None
         clear_embedded()
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         output.configure(state="normal")
         output.delete("1.0","end")
         output.configure(state="disabled")
@@ -446,6 +451,7 @@ def main(*, data_directory=None, gui_smoke=False):
         root.after(25,advisory_poll,dict(ticket))
         scenario_report=None
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
             button.configure(state="disabled")
         show_result_panel()
@@ -530,6 +536,7 @@ def main(*, data_directory=None, gui_smoke=False):
         show_result_panel()
         scenario_report=None
         exporter.configure(state="disabled")
+        manifest_exporter.configure(state="disabled")
         output.configure(state="normal")
         output.delete("1.0","end")
         output.insert("end","Scout owned fixture process running — no network or browser engine.")
@@ -658,6 +665,23 @@ def main(*, data_directory=None, gui_smoke=False):
                 export_report(path,scenario_report)
             except OSError as exc:
                 messagebox.showerror("Export failed",type(exc).__name__,parent=root)
+    def export_manifest():
+        bundle = scenario_report
+        if (stop.is_set() or busy() or type(bundle) is not dict
+                or bundle.get("format") != "nexus-prepared-deal-v1"):
+            return
+        path = filedialog.asksaveasfilename(parent=root, defaultextension=".json",
+            filetypes=[("V4 scenario JSON", "*.json")], initialfile="nexus-scenario-v4.json")
+        # A modal dialog may process queued events. Never export a replaced
+        # report or a result after halt/busy state changes.
+        if not path or stop.is_set() or busy() or scenario_report is not bundle:
+            return
+        try:
+            export_prepared_manifest(path, bundle, halted=stop.is_set())
+        except FileExistsError:
+            messagebox.showerror("Export failed", "Choose a new filename; existing files are not overwritten.", parent=root)
+        except (OSError, ValueError, PermissionError) as exc:
+            messagebox.showerror("Export failed", type(exc).__name__, parent=root)
     def show_source_results(report, *, embed=False):
         if embed:
             output.pack_forget()
@@ -1917,12 +1941,15 @@ def main(*, data_directory=None, gui_smoke=False):
     simulator.pack(side="left", padx=5)
     preparer = ttk.Button(file_actions, text="Prepare V4 scenario", command=prepare_scenario)
     preparer.pack(side="left", padx=5)
-    ttk.Label(research, text="Prepare from a declarations JSON with an exact archive pin; export the review bundle from Reports.",
+    ttk.Label(research, text="Prepare from a declarations JSON with an exact archive pin; export the review bundle or exact V4 manifest from Reports.",
               wraplength=460, justify="left").pack(anchor="w")
 
     ttk.Button(report_actions, text="Opportunity archive", command=browse_archive).pack(side="left")
     exporter = ttk.Button(report_actions, text="Export latest report", command=export_scenario, state="disabled")
     exporter.pack(side="left", padx=5)
+    manifest_exporter = ttk.Button(report_actions, text="Export V4 manifest",
+        command=export_manifest, state="disabled")
+    manifest_exporter.pack(side="left", padx=5)
 
     heading(settings, "Advanced preferences")
     resume_button.pack(anchor="w", pady=(0,4))
@@ -2104,7 +2131,8 @@ def main(*, data_directory=None, gui_smoke=False):
         home_live.query.set("")
         review.activity.query.set("")
         halt()
-        if not stop.is_set() or str(launch.cget("state"))!="disabled" or str(preparer.cget("state"))!="disabled":
+        if (not stop.is_set() or str(launch.cget("state"))!="disabled"
+                or str(preparer.cget("state"))!="disabled" or not manifest_exporter.instate(["disabled"])):
             raise RuntimeError("desktop emergency halt failed")
         resume()
         if stop.is_set():

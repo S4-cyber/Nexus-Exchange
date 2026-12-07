@@ -165,7 +165,9 @@ class PreparationArchiveIntegrationTests(unittest.TestCase):
             bundle = si.prepare_scenario_file(path, archive_path, halted=False, now=stamp)
             raw = bundle['manifest_json'].encode('ascii')
             prepared = root / 'prepared.json'
-            prepared.write_bytes(raw)
+            from nexus_exchange.prepared_manifest import export_prepared_manifest
+            export_prepared_manifest(prepared, bundle, halted=False)
+            self.assertEqual(prepared.read_bytes(), raw)
             self.assertEqual(bundle['report'], si.evaluate_scenario(
                 prepared, archive_path, halted=False, now=stamp))
             self.assertEqual(bundle['report']['input_sha256'], hashlib.sha256(raw).hexdigest())
