@@ -29,9 +29,12 @@ def _flags(row):
 class RetentionSelection:
     def __init__(self, preview, apply, blocked):
         self._preview, self._apply, self._blocked = preview, apply, blocked
+        self._generation = 0
+        self._active = False
         self.reset()
 
     def reset(self):
+        self._generation += 1
         self._pending = None
 
     @property
@@ -40,8 +43,18 @@ class RetentionSelection:
 
     def preview(self, award, before):
         self.reset()
+        if self._active:
+            return UNAVAILABLE
+        self._active = True
         try:
-            if not _scope(award, before) or self._blocked() is not False:
+            return self._preview_once(award, before, self._generation)
+        finally:
+            self._active = False
+
+    def _preview_once(self, award, before, generation):
+        try:
+            if (not _scope(award, before) or self._blocked() is not False
+                    or generation != self._generation):
                 return UNAVAILABLE
             row = self._preview(award_id=award, before=before, confirmed=True)
             if (not _flags(row) or row.get('format') != 'nexus-history-retention-v1'
@@ -54,7 +67,8 @@ class RetentionSelection:
                     or remove + retained > 32 or (remove and not retained)
                     or type(pins) is not list or len(pins) != remove
                     or not all(_pin(p) for p in pins) or len(set(pins)) != remove
-                    or self._blocked() is not False):
+                    or self._blocked() is not False
+                    or generation != self._generation):
                 return UNAVAILABLE
             if not remove:
                 return 'No qualifying older batches. Nothing to remove.'
@@ -67,16 +81,26 @@ class RetentionSelection:
     def apply(self, award, before, confirmed):
         pending = self._pending
         self.reset()  # Consume even on refusal or ambiguous outcome; never retry.
+        if self._active:
+            return UNAVAILABLE
+        self._active = True
+        try:
+            return self._apply_once(award, before, confirmed, pending, self._generation)
+        finally:
+            self._active = False
+
+    def _apply_once(self, award, before, confirmed, pending, generation):
         try:
             if (confirmed is not True or pending is None or (award, before) != pending[:2]
-                    or self._blocked() is not False):
+                    or self._blocked() is not False
+                    or generation != self._generation):
                 return UNAVAILABLE
         except Exception:
             return UNAVAILABLE
         try:
             row = self._apply(award_id=award, before=before,
                               expected_plan_sha256=pending[2], confirmed=True)
-            if (not _flags(row) or row.get('award_id') != award
+            if (generation != self._generation or not _flags(row) or row.get('award_id') != award
                     or type(row.get('removed_count')) is not int or row['removed_count'] != pending[3]):
                 return APPLY_UNCERTAIN
             return f'Removed {pending[3]} older local batches. Reinspect local history.'
