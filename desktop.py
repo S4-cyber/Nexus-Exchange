@@ -38,7 +38,7 @@ from nexus_exchange.opportunity_archive import OpportunityArchive
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
-from nexus_exchange.scenario_import import evaluate_scenario
+from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file
 from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment
 from nexus_exchange.revenue_pathways import Mode, SOURCES, CHECKS, plan_lead, source_url
@@ -335,6 +335,7 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="disabled")
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
+        preparer.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         scenario_report = None
@@ -379,6 +380,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 launch.configure(state="normal")
                 importer.configure(state="normal")
                 simulator.configure(state="normal")
+                preparer.configure(state="normal")
                 for button in diagnostic_buttons:
                     button.configure(state="normal")
     def show_halted(message):
@@ -404,6 +406,7 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="disabled")
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
+        preparer.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         halt_status.configure(text=message)
@@ -443,7 +446,7 @@ def main(*, data_directory=None, gui_smoke=False):
         root.after(25,advisory_poll,dict(ticket))
         scenario_report=None
         exporter.configure(state="disabled")
-        for button in (launch,importer,simulator,*diagnostic_buttons):
+        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
             button.configure(state="disabled")
         show_result_panel()
         output.configure(state="normal")
@@ -477,7 +480,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — advisory result withheld; review recovery before explicit resume.")
         else:
-            for button in (launch,importer,simulator,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Synthetic advisory completed — commercial actions disabled.")
 
@@ -542,7 +545,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 output.insert("end","Scout diagnostic blocked.")
                 output.configure(state="disabled")
             return False
-        for button in (launch,importer,simulator,*diagnostic_buttons):
+        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
             button.configure(state="disabled")
         diagnostic_activity = uuid4().hex
         mark_activity(diagnostic_activity, "Local Scout diagnostic", "Engaged", "Running the selected offline fixture.")
@@ -577,7 +580,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — Scout diagnostic drained; explicit offline resume required.")
         else:
-            for button in (launch,importer,simulator,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Offline ready — commercial actions disabled")
     def recover_council():
@@ -619,6 +622,7 @@ def main(*, data_directory=None, gui_smoke=False):
         launch.configure(state="normal")
         importer.configure(state="normal")
         simulator.configure(state="normal")
+        preparer.configure(state="normal")
         for button in diagnostic_buttons:
             button.configure(state="normal")
         halt_status.configure(text="Offline ready — commercial actions disabled")
@@ -636,6 +640,14 @@ def main(*, data_directory=None, gui_smoke=False):
         if path:
             run(partial(evaluate_scenario,path,directory / "archive.sqlite3"),
                 target="Offline deal simulation",scenario=True)
+    def prepare_scenario():
+        if stop.is_set() or busy():
+            return
+        path = filedialog.askopenfilename(parent=root,
+            filetypes=[("Deal declarations JSON", "*.json")])
+        if path:
+            run(partial(prepare_scenario_file, path, directory / "archive.sqlite3"),
+                target="Prepare offline V4 deal scenario", scenario=True)
     def export_scenario():
         if scenario_report is None or stop.is_set():
             return
@@ -1903,6 +1915,10 @@ def main(*, data_directory=None, gui_smoke=False):
     importer.pack(side="left")
     simulator = ttk.Button(file_actions, text="Evaluate a scenario", command=import_scenario)
     simulator.pack(side="left", padx=5)
+    preparer = ttk.Button(file_actions, text="Prepare V4 scenario", command=prepare_scenario)
+    preparer.pack(side="left", padx=5)
+    ttk.Label(research, text="Prepare from a declarations JSON with an exact archive pin; export the review bundle from Reports.",
+              wraplength=460, justify="left").pack(anchor="w")
 
     ttk.Button(report_actions, text="Opportunity archive", command=browse_archive).pack(side="left")
     exporter = ttk.Button(report_actions, text="Export latest report", command=export_scenario, state="disabled")
@@ -1933,7 +1949,7 @@ def main(*, data_directory=None, gui_smoke=False):
         button=ttk.Button(diagnostics,text=label,command=partial(browser_diagnostic,fixture_id))
         button.pack(side="left",padx=2)
         diagnostic_buttons.append(button)
-    for button in (launch,importer,simulator,*diagnostic_buttons):
+    for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
         button.configure(state="disabled")
     if gui_smoke:
         try:
@@ -2088,12 +2104,12 @@ def main(*, data_directory=None, gui_smoke=False):
         home_live.query.set("")
         review.activity.query.set("")
         halt()
-        if not stop.is_set() or str(launch.cget("state"))!="disabled":
+        if not stop.is_set() or str(launch.cget("state"))!="disabled" or str(preparer.cget("state"))!="disabled":
             raise RuntimeError("desktop emergency halt failed")
         resume()
         if stop.is_set():
             raise RuntimeError("desktop smoke resume failed")
-        if any(str(button.cget("state"))!="normal" for button in diagnostic_buttons):
+        if any(str(button.cget("state"))!="normal" for button in (preparer, *diagnostic_buttons)):
             raise RuntimeError("Scout diagnostic did not enable after resume")
         root.withdraw()
         def wait_for_diagnostic():

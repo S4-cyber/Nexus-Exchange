@@ -139,3 +139,36 @@ class PreparationArchiveIntegrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 si.prepare_full_scenario(declarations, missing, halted=False, now=stamp)
             self.assertFalse(missing.exists())
+
+
+    def test_selected_declarations_file_round_trip(self):
+        from test_scenario_archive_scope import NOW as stamp, observation, party
+        from test_economics import terms
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive_path = root / 'archive.sqlite3'
+            item = observation()
+            with OpportunityArchive(archive_path) as archive:
+                archive.record([item])
+                pin = archive.match_latest_observation(item, now=stamp)
+            declarations = dict(opportunity_key=item.opportunity.key,
+                retrieved_at=stamp.isoformat(), archive_observation_sha256=pin,
+                buyer=party('buyer', 'b1'), supplier=party('supplier', 's1'),
+                classifications=[dict(scheme='CPV', code='30200000')],
+                region='US-CA', terms=terms())
+            path = root / 'declarations.json'
+            path.write_text(json.dumps(declarations), encoding='utf-8')
+            original = path.read_bytes()
+            archive_before = archive_path.read_bytes()
+            bundle = si.prepare_scenario_file(path, archive_path, halted=False, now=stamp)
+            raw = bundle['manifest_json'].encode('ascii')
+            prepared = root / 'prepared.json'
+            prepared.write_bytes(raw)
+            self.assertEqual(bundle['report'], si.evaluate_scenario(
+                prepared, archive_path, halted=False, now=stamp))
+            self.assertEqual(bundle['report']['input_sha256'], hashlib.sha256(raw).hexdigest())
+            self.assertFalse(bundle['external_authority'])
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(archive_path.read_bytes(), archive_before)

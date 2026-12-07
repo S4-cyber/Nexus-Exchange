@@ -209,3 +209,29 @@ def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
     if full_pinned:
         report.update(format="nexus-deal-report-v4", scenario_assertions_sha256=full_pin)
     return json.loads(json.dumps(report,default=_serialize,allow_nan=False))
+
+
+def prepare_scenario_file(path, archive_path, *, halted=None, now=None):
+    """Read explicit declarations and return an exportable offline review bundle.
+
+    The embedded manifest string preserves the exact prepared ASCII bytes;
+    the bundle itself is a report, not an importable scenario or approval.
+    """
+    now = _evaluation_time(halted, now)
+    with Path(path).open("rb") as file:
+        raw = file.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("scenario declarations exceed limit")
+    try:
+        declarations = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+            parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("invalid scenario declarations JSON") from exc
+    if type(declarations) is not dict:
+        raise ValueError("scenario declarations object required")
+    manifest, report = prepare_full_scenario(declarations, archive_path,
+                                             halted=halted, now=now)
+    return dict(format="nexus-prepared-deal-v1",
+                scope="Offline declarations; unverified assumptions; no commercial authority",
+                external_authority=False, manifest_json=manifest.decode("ascii"),
+                report=report)
