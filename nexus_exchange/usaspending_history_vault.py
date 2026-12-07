@@ -49,3 +49,27 @@ class TransactionHistory:
         report = history_for(state, award_id=award_id)
         self._permit()
         return report
+
+    def preview_retention(self, *, award_id, before):
+        from .history_retention import preview_retention
+        self._permit()
+        state = self._load()
+        plan = preview_retention(state, award_id=award_id, before=before)
+        self._permit()
+        return plan
+
+    def apply_retention(self, *, award_id, before, expected_plan_sha256, confirmed=None):
+        from .history_retention import apply_retention
+        if confirmed is not True:
+            raise PermissionError('explicit retention confirmation required')
+        self._permit()
+        state = self._load()
+        after = apply_retention(state, award_id=award_id, before=before,
+                                expected_plan_sha256=expected_plan_sha256,
+                                confirmed=confirmed)
+        report = dict(award_id=award_id, removed_count=len(state['batches']) - len(after['batches']),
+                      external_authority=False, execution_eligible=False)
+        self._permit()
+        if after != state:
+            self._vault.save(_KIND, after)
+        return report
