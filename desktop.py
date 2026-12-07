@@ -109,18 +109,22 @@ def archive_report(path, *, now, query=""):
     """Bounded historical search; screening is current, not permission."""
     if type(query) is not str or len(query) > 256:
         raise ValueError("invalid search")
-    with OpportunityArchive(path) as archive:
-        recent = archive.recent(now=now, limit=100)
     rows = []
-    for item in recent:
-        o = item.observation.opportunity
-        if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
-            continue
-        rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
-            external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
-            retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
-            currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
-            eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons)))
+    seen = set()
+    with OpportunityArchive.open_read_only(Path(path).absolute()) as archive:
+        for item in archive.recent(now=now, limit=100):
+            o = item.observation.opportunity
+            latest = o.key not in seen
+            seen.add(o.key)
+            if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
+                continue
+            pin = archive.match_latest_observation(item.observation, now=now) if latest else None
+            rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
+                external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
+                retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
+                currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
+                eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
+                archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
         evaluated_at=now.isoformat(), search_scope="Newest 100 observations", rows=rows)
 
@@ -1676,10 +1680,15 @@ def main(*, data_directory=None, gui_smoke=False):
                 rows = [r for r in snapshot["rows"] if any(needle in str(r[k]).casefold()
                         for k in ("title", "source", "key", "external_id"))]
                 displayed = dict(snapshot, rows=rows)
-                lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations."]
+                lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations.",
+                         "As of " + snapshot["evaluated_at"],
+                         "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
                     lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],
-                                  "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"]))
+                                  "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"],
+                                  "opportunity_key: " + r["key"], "retrieved_at: " + r["retrieved_at"],
+                                  "archive_observation_sha256: " + (r["archive_observation_sha256"]
+                                    or "Superseded within this release; no pin")))
                 value = "\n".join(lines)
             view.configure(state="normal")
             view.delete("1.0", "end")
