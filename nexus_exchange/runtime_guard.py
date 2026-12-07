@@ -230,6 +230,25 @@ class RuntimeGuard:
         return TransactionHistory(self._directory, permit=self._require_history_ready).record(
             pages, award_id=award_id, retrieved_at=retrieved_at)
 
+    def preview_transaction_retention(self, *, award_id, before, confirmed=None):
+        """Owner-only offline retention preview; never writes history."""
+        if confirmed is not True:
+            raise PermissionError("explicit local retention confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).preview_retention(
+            award_id=award_id, before=before)
+
+    def apply_transaction_retention(self, *, award_id, before, expected_plan_sha256, confirmed=None):
+        """Apply an explicitly confirmed exact-state retention plan under the session lock."""
+        if confirmed is not True:
+            raise PermissionError("explicit local retention confirmation required")
+        self._require_history_ready()
+        from .usaspending_history_vault import TransactionHistory
+        return TransactionHistory(self._directory, permit=self._require_history_ready).apply_retention(
+            award_id=award_id, before=before, expected_plan_sha256=expected_plan_sha256,
+            confirmed=True)
+
     def _council_path(self):
         path=self._directory/"council.sqlite3"
         if not os.path.lexists(path):
