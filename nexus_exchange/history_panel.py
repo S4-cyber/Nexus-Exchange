@@ -71,17 +71,30 @@ def install(parent, read, busy, *, preview_retention=None, apply_retention=None)
     label = ttk.Label(frame, text=INITIAL, wraplength=580, justify='left')
     label.pack(anchor='w', padx=6, pady=4)
     blocked = None
+    generation = 0
+    inspecting = False
 
     def clear_history(*args):
+        nonlocal generation
+        generation += 1
         label.configure(text=UNAVAILABLE if blocked is not False else INITIAL)
 
     def inspect_click():
-        if not sync_admission():
+        nonlocal inspecting
+        if inspecting:
+            clear_history()
             return
-        selected = award.get()
-        result = inspect_text(read, busy, selected)
-        if sync_admission() and award.get() == selected:
-            label.configure(text=result)
+        inspecting = True
+        try:
+            token = generation
+            if not sync_admission() or generation != token:
+                return
+            selected = award.get()
+            result = inspect_text(read, busy, selected)
+            if sync_admission() and generation == token and award.get() == selected:
+                label.configure(text=result)
+        finally:
+            inspecting = False
 
     award.trace_add('write', clear_history)
     inspect = ttk.Button(frame, text='Inspect selected local award', command=inspect_click)
