@@ -281,9 +281,11 @@ def main(*, data_directory=None, gui_smoke=False):
         review.activity.display(rows)
         version = revision
 
+    sync_history_admission = lambda: None  # Panel is installed after the first tick.
     def tick():
         nonlocal activity_tick
         try:
+            sync_history_admission()
             sec_dispatch.poll()
             refresh()
         finally:
@@ -401,6 +403,7 @@ def main(*, data_directory=None, gui_smoke=False):
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         halt_status.configure(text=message)
+        sync_history_admission()
         refresh_licensing()
     def halt():
         message="HALTED — new tasks blocked"
@@ -1878,10 +1881,11 @@ def main(*, data_directory=None, gui_smoke=False):
             council_inquiry=stop.council_corporate_inquiry,
             history_discovery=stop.council_corporate_correspondence_candidates,
             history_review=stop.council_corporate_correspondence)).pack(side="left", padx=5)
-    install_history_panel(research, stop.read_transaction_history,
-                          lambda: busy() is not False or stop.is_set(),
-                          preview_retention=stop.preview_transaction_retention,
-                          apply_retention=stop.apply_transaction_retention)
+    sync_history_admission = install_history_panel(
+        research, stop.read_transaction_history,
+        lambda: busy() is not False or stop.is_set(),
+        preview_retention=stop.preview_transaction_retention,
+        apply_retention=stop.apply_transaction_retention)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)

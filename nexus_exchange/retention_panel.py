@@ -96,13 +96,14 @@ def install_retention(parent, award, preview, apply, blocked, clear_history):
     check.pack(anchor='w', padx=6)
     actions = ttk.Frame(parent)
     actions.pack(anchor='w', padx=6, pady=(2, 5))
+    admission_blocked = False
     def refresh():
         check.configure(state='normal' if selection.ready else 'disabled')
         remove.configure(state='normal' if selection.ready and confirmed.get() else 'disabled')
     def reset(*args):
         selection.reset()
         confirmed.set(False)
-        result.configure(text=INITIAL)
+        result.configure(text=UNAVAILABLE if admission_blocked else INITIAL)
         refresh()
     def preview_click():
         confirmed.set(False)
@@ -114,9 +115,20 @@ def install_retention(parent, award, preview, apply, blocked, clear_history):
         result.configure(text=selection.apply(award.get(), cutoff.get(), confirmed.get()))
         confirmed.set(False)
         refresh()
-    ttk.Button(actions, text='Preview retention', command=preview_click).pack(side='left')
+    preview_button = ttk.Button(actions, text='Preview retention', command=preview_click)
+    preview_button.pack(side='left')
     remove = ttk.Button(actions, text='Remove previewed batches', command=apply_click, state='disabled')
     remove.pack(side='left', padx=5)
     check.configure(command=refresh)
     award.trace_add('write', reset)
     cutoff.trace_add('write', reset)
+
+    def sync_admission(denied):
+        nonlocal admission_blocked
+        denied = denied is not False
+        if denied != admission_blocked:
+            admission_blocked = denied
+            reset()
+            preview_button.configure(state='disabled' if denied else 'normal')
+
+    return sync_admission

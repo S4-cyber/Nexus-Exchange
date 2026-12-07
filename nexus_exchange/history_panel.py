@@ -57,7 +57,8 @@ def inspect_text(read, busy, award_id):
         if (type(award_id) is not str or not re.fullmatch(r'CONT_AWD_[A-Za-z0-9_-]{1,240}', award_id)
                 or busy() is not False):
             return UNAVAILABLE
-        return _render(read(award_id=award_id, confirmed=True), award_id)
+        result = _render(read(award_id=award_id, confirmed=True), award_id)
+        return result if busy() is False else UNAVAILABLE
     except Exception:
         return UNAVAILABLE
 
@@ -69,10 +70,42 @@ def install(parent, read, busy, *, preview_retention=None, apply_retention=None)
     ttk.Entry(frame, textvariable=award, width=48).pack(anchor='w', fill='x', padx=6, pady=4)
     label = ttk.Label(frame, text=INITIAL, wraplength=580, justify='left')
     label.pack(anchor='w', padx=6, pady=4)
-    award.trace_add('write', lambda *args: label.configure(text=INITIAL))
-    ttk.Button(frame, text='Inspect selected local award',
-               command=lambda: label.configure(text=inspect_text(read, busy, award.get()))).pack(anchor='w', padx=6, pady=(0, 5))
+    blocked = None
+
+    def clear_history(*args):
+        label.configure(text=UNAVAILABLE if blocked is not False else INITIAL)
+
+    def inspect_click():
+        if not sync_admission():
+            return
+        selected = award.get()
+        result = inspect_text(read, busy, selected)
+        if sync_admission() and award.get() == selected:
+            label.configure(text=result)
+
+    award.trace_add('write', clear_history)
+    inspect = ttk.Button(frame, text='Inspect selected local award', command=inspect_click)
+    inspect.pack(anchor='w', padx=6, pady=(0, 5))
+    retention_admission = None
     if preview_retention is not None and apply_retention is not None:
         from .retention_panel import install_retention
-        install_retention(frame, award, preview_retention, apply_retention, busy,
-                          lambda: label.configure(text=INITIAL))
+        retention_admission = install_retention(frame, award, preview_retention, apply_retention,
+                                                busy, clear_history)
+
+    def sync_admission():
+        """Owner-thread UI refresh only: no automatic history or retention calls."""
+        nonlocal blocked
+        try:
+            denied = busy() is not False
+        except Exception:
+            denied = True
+        if denied != blocked:
+            blocked = denied
+            clear_history()
+            inspect.configure(state='disabled' if blocked else 'normal')
+            if retention_admission is not None:
+                retention_admission(blocked)
+        return not blocked
+
+    sync_admission()
+    return sync_admission
