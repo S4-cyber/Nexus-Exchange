@@ -165,3 +165,9 @@ class AtlasTests(unittest.TestCase):
                 row = self.match([party("supplier","s1")], op=opportunity(source=source))[0]
                 self.assertFalse(row.eligible_for_review)
                 self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", row.reasons)
+
+    def test_award_hostname_hold_survives_conflicting_source_label(self):
+        row = self.match([party("supplier", "s1")], op=opportunity(
+            source="sam", source_url="https://www.usaspending.gov/award/SYNTHETIC"))[0]
+        self.assertFalse(row.eligible_for_review)
+        self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", row.reasons)

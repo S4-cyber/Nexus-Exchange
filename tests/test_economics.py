@@ -92,3 +92,11 @@ class EconomicsTests(unittest.TestCase):
         self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", result.reasons)
         self.assertFalse(result.eligible_for_review)
         self.assertFalse(result.external_authority)
+
+    def test_award_hostname_hold_survives_positive_modeled_return(self):
+        result = self.evaluate(op=opportunity(source="sam",
+            source_url="https://api.usaspending.gov/api/v2/awards/SYNTHETIC"))
+        self.assertGreater(result.expected_net, 0)
+        self.assertIn("OPPORTUNITY_CONTRACTOR_INTELLIGENCE_ONLY", result.reasons)
+        self.assertFalse(result.eligible_for_review)
+        self.assertFalse(result.external_authority)
