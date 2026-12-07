@@ -122,3 +122,63 @@ def history_for(state, *, award_id):
     return deepcopy(dict(award_id=award_id, observations=[{k: v for k, v in b.items() if k != 'transactions'} for b in batches],
                          transactions=[dict(event, batch_sha256=b['batch_sha256']) for b in batches for event in b['transactions']],
                          snapshot_verified=False, external_authority=False, execution_eligible=False))
+
+
+def compare_retained_observations(view, *, award_id):
+    """Compare the latest two retained batches, not successive provider snapshots.
+
+    Reconstruct the exact scoped view and validate its existing batch, page and
+    revision pins before counting. Absence is not deletion; no aggregate award
+    value, cash flow, publication chronology or current authority is inferred.
+    """
+    _identifier(award_id, _AWARD)
+    flags = ('snapshot_verified', 'external_authority', 'execution_eligible')
+    _shape(view, {'award_id', 'observations', 'transactions', *flags})
+    if view['award_id'] != award_id or any(view[k] is not False for k in flags):
+        raise ValueError('invalid comparison scope or authority')
+    observations, events = view['observations'], view['transactions']
+    if (type(observations) is not list or len(observations) > MAX_BATCHES or
+            type(events) is not list or len(events) > MAX_BATCHES * MAX_PAGES * PAGE_SIZE):
+        raise ValueError('invalid comparison capacity')
+    batches = {}
+    for row in observations:
+        _shape(row, _BATCH - {'transactions'})
+        pin = _identifier(row['batch_sha256'], _HASH)
+        if row['award_id'] != award_id or pin in batches:
+            raise ValueError('invalid comparison batch scope')
+        batches[pin] = dict(row, transactions=[])
+    for event in events:
+        _shape(event, _EVENT | _PROVENANCE | {'batch_sha256'})
+        pin = _identifier(event['batch_sha256'], _HASH)
+        if pin not in batches or event['award_id'] != award_id:
+            raise ValueError('invalid comparison transaction scope')
+        batches[pin]['transactions'].append({k: v for k, v in event.items() if k != 'batch_sha256'})
+    checked = validate_history(dict(format='nexus-usaspending-history-v1', batches=list(batches.values())))
+    if len(checked['batches']) < 2:
+        return None
+    previous, latest = checked['batches'][-2:]
+    first = {event['key']: event for event in previous['transactions']}
+    second = {event['key']: event for event in latest['transactions']}
+    result = dict(award_id=award_id, previous_batch_sha256=previous['batch_sha256'],
+                  latest_batch_sha256=latest['batch_sha256'], previous_retrieved_at=previous['retrieved_at'],
+                  latest_retrieved_at=latest['retrieved_at'], previous_coverage=previous['coverage'],
+                  latest_coverage=latest['coverage'], only_previous=len(first.keys() - second.keys()),
+                  only_latest=len(second.keys() - first.keys()), revised=0, unchanged=0,
+                  obligation_increased=0, obligation_decreased=0, obligation_unknown_transition=0,
+                  **dict.fromkeys(flags, False))
+    for key in first.keys() & second.keys():
+        old, new = first[key], second[key]
+        if old['revision_sha256'] == new['revision_sha256']:
+            result['unchanged'] += 1
+            continue
+        result['revised'] += 1
+        a, b = old['obligation_cents'], new['obligation_cents']
+        if a == b:
+            continue
+        if a is None or b is None:
+            result['obligation_unknown_transition'] += 1
+        elif b > a:
+            result['obligation_increased'] += 1
+        else:
+            result['obligation_decreased'] += 1
+    return result

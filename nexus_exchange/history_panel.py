@@ -46,10 +46,27 @@ def _render(view, award_id):
     if not batches:
         return 'No retained observations for this award. Not evidence of absence at source.'
     coverage = 'page cap reached' if batches[-1]['coverage'] == 'page_cap_reached' else 'pagination ended'
-    return (f'Local history (not live) · {len(batches)} retained batches\n'
+    summary = (f'Local history (not live) · {len(batches)} retained batches\n'
             f'Latest retrieval: {previous:%Y-%m-%d %H:%M:%S} UTC · {coverage}\n'
             f'Latest batch: {counts[latest]} transactions · {negative} negative · {unknown} unknown\n'
             'Observations may repeat or omit transactions. No complete snapshot, revenue or authority inferred.')
+
+
+    if len(batches) < 2:
+        return summary
+    from .usaspending_history import compare_retained_observations
+    try:
+        comparison = compare_retained_observations(view, award_id=award_id)
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        return summary + '\nComparison unavailable: exact retained batch validation required.'
+    prior_coverage = ('page cap reached' if comparison['previous_coverage'] == 'page_cap_reached'
+                      else 'pagination ended')
+    return (summary + f"\nCompared with retained batch {comparison['previous_retrieved_at']} ({prior_coverage}): "
+            f"{comparison['only_latest']} only latest · {comparison['only_previous']} only previous · "
+            f"{comparison['revised']} revised · {comparison['unchanged']} unchanged.\n"
+            f"Matched obligation changes: {comparison['obligation_increased']} increased · "
+            f"{comparison['obligation_decreased']} decreased · {comparison['obligation_unknown_transition']} unknown transitions. "
+            "Retained observations only; not proof of new or deleted transactions.")
 
 
 def inspect_text(read, busy, award_id):
