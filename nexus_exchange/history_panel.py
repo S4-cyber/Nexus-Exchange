@@ -62,7 +62,7 @@ def inspect_text(read, busy, award_id):
         return UNAVAILABLE
 
 
-def install(parent, read, busy):
+def install(parent, read, busy, *, preview_retention=None, apply_retention=None):
     frame = ttk.LabelFrame(parent, text='Scout transaction memory (local only)')
     frame.pack(fill='x', pady=(6, 4))
     award = tk.StringVar(master=frame)
@@ -72,3 +72,7 @@ def install(parent, read, busy):
     award.trace_add('write', lambda *args: label.configure(text=INITIAL))
     ttk.Button(frame, text='Inspect selected local award',
                command=lambda: label.configure(text=inspect_text(read, busy, award.get()))).pack(anchor='w', padx=6, pady=(0, 5))
+    if preview_retention is not None and apply_retention is not None:
+        from .retention_panel import install_retention
+        install_retention(frame, award, preview_retention, apply_retention, busy,
+                          lambda: label.configure(text=INITIAL))

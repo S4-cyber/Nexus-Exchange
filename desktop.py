@@ -1878,7 +1878,10 @@ def main(*, data_directory=None, gui_smoke=False):
             council_inquiry=stop.council_corporate_inquiry,
             history_discovery=stop.council_corporate_correspondence_candidates,
             history_review=stop.council_corporate_correspondence)).pack(side="left", padx=5)
-    install_history_panel(research, stop.read_transaction_history, busy)
+    install_history_panel(research, stop.read_transaction_history,
+                          lambda: busy() is not False or stop.is_set(),
+                          preview_retention=stop.preview_transaction_retention,
+                          apply_retention=stop.apply_transaction_retention)
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
