@@ -247,6 +247,16 @@ class AdvisoryAttemptStore:
         """
         if halted is not True:
             raise PermissionError("halted advisory recovery inspection required")
+        return self._inspect_latest_ticket(ticket)
+
+    def require_reserved_ticket(self, ticket):
+        """Read-only owner check of the exact active reservation, not a grant."""
+        row = self._inspect_latest_ticket(ticket)
+        if row["state"] != "RESERVED":
+            raise PermissionError("active advisory reservation required")
+
+    def _inspect_latest_ticket(self, ticket):
+        """Shared strict read, independent of recovery or launch authority."""
         if (type(ticket) is not dict or set(ticket) != _TICKET
                 or type(ticket["attempt"]) is not int
                 or not 1 <= ticket["attempt"] <= MAX_ATTEMPTS):
