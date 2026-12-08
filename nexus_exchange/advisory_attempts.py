@@ -185,17 +185,25 @@ class AdvisoryAttemptStore:
             raise
 
     def _read(self, plan):
+        # SQLite TEXT affinity does not coerce a BLOB key. A corrupt binary
+        # alias must never be mistaken for a missing plan or fresh budget.
+        plan = _pin(plan)
         rows = self.db.execute("""SELECT
+            CASE WHEN typeof(plan_id)='text' THEN 1 END,
             CASE WHEN typeof(payload)='text'
                  AND length(CAST(payload AS BLOB)) BETWEEN 1 AND ?
                  THEN CAST(payload AS BLOB) END,
             CASE WHEN typeof(digest)='text'
                  AND length(CAST(digest AS BLOB))=64
                  THEN CAST(digest AS BLOB) END
-            FROM main.advisory_attempts_v1 WHERE plan_id COLLATE BINARY=? LIMIT 2""", (MAX_PAYLOAD, _pin(plan))).fetchall()
-        if len(rows) > 1:
-            raise ValueError("duplicate advisory ledger identity")
-        return None if not rows else _decode(plan, *map(_ascii_field, rows[0]))
+            FROM main.advisory_attempts_v1
+            WHERE plan_id COLLATE BINARY=? OR plan_id COLLATE BINARY=? LIMIT 2""",
+            (MAX_PAYLOAD, plan, plan.encode('ascii'))).fetchall()
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0][0] != 1:
+            raise ValueError("invalid or ambiguous advisory ledger identity")
+        return _decode(plan, *map(_ascii_field, rows[0][1:]))
 
     def _require(self, plan):
         record = self._read(plan)
