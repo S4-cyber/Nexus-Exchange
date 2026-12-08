@@ -9,9 +9,11 @@ def require_ledger_table(db, *, reject_triggers=False):
     Diagnostic reads can inspect the main table even when triggers or
     foreign keys exist.
     """
-    if db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' "
+    # Virtual tables also report type=table, but have no ordinary b-tree.
+    # Deny module-backed storage before any ledger row read or mutation.
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND rootpage>0 "
                   "AND name COLLATE BINARY='advisory_attempts_v1' LIMIT 1").fetchone() is None:
-        raise ValueError("advisory ledger schema missing")
+        raise ValueError("advisory ledger schema missing or not an ordinary table")
     if db.execute("SELECT 1 FROM temp.sqlite_master WHERE type IN ('table','view') "
                   "AND name COLLATE NOCASE='advisory_attempts_v1' LIMIT 1").fetchone():
         raise ValueError("unexpected advisory ledger shadow")
