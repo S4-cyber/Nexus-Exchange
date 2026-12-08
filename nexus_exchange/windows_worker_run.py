@@ -67,6 +67,9 @@ class _BoundWorkerRun:
         self._timeout_ms = timeout_ms
         self._drain_ms = drain_ms
         self._used = False
+        self._finished = False
+        self._drained = False
+        self._inspecting = False
 
     def _poll(self, *, approved):
         last = monotonic_ns()
@@ -117,6 +120,12 @@ class _BoundWorkerRun:
             raise WorkerRunDenied('WORKER_RUN_DENIED')
         self._used = True
         try:
+            return self._run_once(approved=approved)
+        finally:
+            self._finished = True
+
+    def _run_once(self, *, approved):
+        try:
             try:
                 result = self._poll(approved=approved)
             except WorkerRunDenied:
@@ -131,8 +140,28 @@ class _BoundWorkerRun:
                 self._job.wait_empty(self._drain_ms, exited=self._exited)
                 if self._observe() is not True:
                     raise WorkerRunDenied('WORKER_DRAIN_UNCONFIRMED')
+                self._drained = True
             except Exception:
                 raise WorkerRunDenied('WORKER_DRAIN_UNCONFIRMED') from None
         if self._latch.halted() is not False:
             return 'CANCELLED'
         return result
+
+    def _require_drained(self):
+        """Fresh owner-only observation after the one-shot run has unwound.
+
+        Not a receipt or authorization to release persistent records. A failed
+        fresh observation permanently quarantines this instance.
+        """
+        if (current_thread() is not self._owner or not self._finished
+                or not self._drained or self._inspecting):
+            raise WorkerRunDenied('WORKER_DRAIN_UNCONFIRMED')
+        self._inspecting = True
+        try:
+            if self._observe() is not True:
+                raise WorkerRunDenied('WORKER_DRAIN_UNCONFIRMED')
+        except BaseException:
+            self._drained = False
+            raise
+        finally:
+            self._inspecting = False

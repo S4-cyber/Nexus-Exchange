@@ -8,7 +8,8 @@ from unittest.mock import Mock
 
 from nexus_exchange import advisory_launch_marker as marker
 from nexus_exchange.advisory_attempts import AdvisoryAttemptStore
-from nexus_exchange.windows_worker_reservation import _bind_reserved_member
+from nexus_exchange.windows_worker_reservation import (
+    _bind_reserved_member, _bind_reserved_member_with_recovery)
 from test_context_packet import snapshot, NOW, PLAN
 from test_local_advisory_integration import MODEL
 
@@ -89,7 +90,7 @@ class WorkerBindingTests(unittest.TestCase):
             self.bind(latch=latches[0])
         self.assertEqual(self.bind().run(approved=True), 'EXIT_OBSERVED')
 
-    def reserved_binding(self, *, change=None):
+    def reserved_binding(self, *, change=None, recovery_halt=None):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
         db = sqlite3.connect(Path(root.name) / 'events.sqlite3', isolation_level=None)
@@ -101,12 +102,15 @@ class WorkerBindingTests(unittest.TestCase):
         ticket = reserved['ticket']
         marker.arm(db, ticket['reservation_id'])
         supplied = dict(ticket, **(change or {}))
-        runner, latch = _bind_reserved_member(
-            marker_db=db, store=store, ticket=supplied, halt_check=lambda: False,
+        factory = (_bind_reserved_member if recovery_halt is None
+                   else _bind_reserved_member_with_recovery)
+        bound = factory(
+            marker_db=db, store=store, ticket=supplied,
+            halt_check=(lambda: False) if recovery_halt is None else recovery_halt,
             job=self.job, process_handle=20, thread_handle=30,
             contains=self.contains, resume=self.resume, exited=self.exited,
             timeout_ms=1000, drain_ms=1000)
-        return db, store, ticket, supplied, runner, latch
+        return db, store, ticket, supplied, *bound
 
     def test_reserved_binding_preserves_durable_records_and_pins_ticket(self):
         db, store, ticket, supplied, runner, latch = self.reserved_binding()
@@ -164,3 +168,37 @@ class WorkerBindingTests(unittest.TestCase):
         self.assertEqual(self.job.active(), 0)
         self.assertFalse(marker.live_pending(db))
         self.assertEqual(store.status(PLAN, halted=False)['state'], 'RESERVED')
+
+    def test_halted_recovery_inspects_exact_drained_reservation_without_writes(self):
+        halt = Mock(return_value=False)
+        db, store, ticket, supplied, runner, latch, inspect = self.reserved_binding(
+            recovery_halt=halt)
+        self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
+        with self.assertRaises(PermissionError):
+            inspect()
+        halt.return_value = True
+        supplied['request_sha256'] = 'f' * 64
+        before = db.total_changes, store.db.total_changes
+        report = inspect()
+        self.assertEqual(report, dict(state='RESERVED', attempt=1, historical_only=True,
+            independently_verified=False, execution_eligible=False,
+            external_authority=False, dispatch_enabled=False))
+        self.assertEqual((db.total_changes, store.db.total_changes), before)
+        marker.require_armed(db, ticket['reservation_id'])
+        self.assertEqual(store.inspect_recovery_ticket(ticket, halted=True)['state'], 'RESERVED')
+        self.job.close()
+        with self.assertRaises(PermissionError):
+            inspect()
+
+    def test_halted_recovery_denies_marker_loss(self):
+        halt = Mock(return_value=False)
+        db, store, ticket, supplied, runner, latch, inspect = self.reserved_binding(
+            recovery_halt=halt)
+        self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
+        halt.return_value = True
+        marker.clear(db, ticket['reservation_id'])
+        before = db.total_changes, store.db.total_changes
+        with self.assertRaises(PermissionError):
+            inspect()
+        self.assertEqual((db.total_changes, store.db.total_changes), before)
+        self.assertEqual(store.inspect_recovery_ticket(ticket, halted=True)['state'], 'RESERVED')
