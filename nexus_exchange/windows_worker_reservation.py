@@ -125,3 +125,47 @@ def _bind_reserved_member_with_recovery(*, marker_db, store, ticket,
             inspecting = False
 
     return runner, latch, inspect
+
+
+def _bind_claimed_member_with_recovery(*, marker_db, store, ticket, halt_check,
+                                     prepared_body, **worker):
+    """Inspect the same claimed attempt only after fresh owner-held drain.
+
+    Local child drain is not Ollama server drain. The returned historical
+    receipt never authorizes cleanup, replay, inference, or commercial action.
+    Original handles and exclusive ownership remain caller obligations.
+    """
+    from hashlib import sha256
+    from .ollama_recovery import inspect_claimed_recovery
+
+    if type(ticket) is not dict:
+        raise TypeError('owned advisory ticket required')
+    pinned = dict(ticket)
+    runner, latch = _bind_claimed_member(marker_db=marker_db, store=store,
+        ticket=pinned, halt_check=halt_check, prepared_body=prepared_body, **worker)
+    digest = sha256(prepared_body).hexdigest()
+    owner = current_thread()
+    inspecting = False
+
+    def inspect():
+        nonlocal inspecting
+        if current_thread() is not owner or inspecting:
+            raise PermissionError('advisory recovery inspection denied')
+        inspecting = True
+        try:
+            runner._require_drained()
+            if halt_check() is not True:
+                raise PermissionError('halted advisory recovery inspection required')
+            report = inspect_claimed_recovery(marker_db, store, pinned, halted=True)
+            if report['claim_state'] != 'CLAIM_RECORDED' or report['body_sha256'] != digest:
+                raise PermissionError('exact advisory dispatch claim required')
+            runner._require_drained()
+            if inspect_claimed_recovery(marker_db, store, pinned, halted=True) != report:
+                raise PermissionError('advisory recovery records changed')
+            if halt_check() is not True:
+                raise PermissionError('halted advisory recovery inspection required')
+            return report
+        finally:
+            inspecting = False
+
+    return runner, latch, inspect
