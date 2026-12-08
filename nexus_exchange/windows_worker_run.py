@@ -70,6 +70,35 @@ class _BoundWorkerRun:
         self._finished = False
         self._drained = False
         self._inspecting = False
+        self._staged_send = None
+
+    def _attach_staged_send(self, *, frame, ticket, expected_body_sha256,
+                            write_chunk, close_writer, timeout_ms=5000):
+        """Attach one validated sender before use, on the exclusive owner thread.
+
+        The caller owns the writer and the exact created member. A failed
+        transfer leaves closure/reconciliation to that owner after termination;
+        this is not native pipe creation, authenticated delivery or authority.
+        """
+        from .ollama_stage_send import _StagedSender
+
+        if current_thread() is not self._owner or self._used or self._staged_send is not None:
+            raise WorkerRunDenied('WORKER_STAGE_BIND_DENIED')
+        guard = None
+        sender = _StagedSender(frame=frame, ticket=ticket,
+            expected_body_sha256=expected_body_sha256, write_chunk=write_chunk,
+            close_writer=close_writer, halt_check=lambda: guard is None or guard(),
+            timeout_ms=timeout_ms)
+
+        def transfer(running_guard):
+            nonlocal guard
+            guard = running_guard
+            try:
+                sender.send(approved=True)
+            finally:
+                guard = None
+
+        self._staged_send = transfer
 
     def _poll(self, *, approved):
         last = monotonic_ns()
@@ -93,6 +122,16 @@ class _BoundWorkerRun:
         if expired():
             return 'TIMED_OUT'
         self._launch(approved=True)
+        if self._staged_send is not None:
+            if halted():
+                return 'CANCELLED'
+            if expired():
+                return 'TIMED_OUT'
+            transfer, self._staged_send = self._staged_send, None
+            # Every sender guard includes the original runtime budget and the
+            # same latch used by launch and exit polling. Ambiguous send errors
+            # go through the existing unconditional termination/drain path.
+            transfer(lambda: halted() or expired())
         while True:
             if halted():
                 return 'CANCELLED'
@@ -122,6 +161,7 @@ class _BoundWorkerRun:
         try:
             return self._run_once(approved=approved)
         finally:
+            self._staged_send = None
             self._finished = True
 
     def _run_once(self, *, approved):

@@ -203,11 +203,11 @@ class WorkerBindingTests(unittest.TestCase):
         self.assertEqual((db.total_changes, store.db.total_changes), before)
         self.assertEqual(store.inspect_recovery_ticket(ticket, halted=True)['state'], 'RESERVED')
 
-    def claimed_binding(self, *, recovery_halt=None):
+    def claimed_binding(self, *, recovery_halt=None, staged_writer=None):
         from datetime import timedelta
         from nexus_exchange.ollama_armed import initialize_dispatch_claims, claim_armed_generate
         from nexus_exchange.windows_worker_reservation import (
-            _bind_claimed_member, _bind_claimed_member_with_recovery)
+            _bind_claimed_member, _bind_claimed_member_with_recovery, _bind_staged_claimed_member)
         from test_advisory_current_scope_integration import refresh
 
         root = TemporaryDirectory()
@@ -223,13 +223,24 @@ class WorkerBindingTests(unittest.TestCase):
         reserved = store.reserve(original, MODEL, now=NOW, approved=True, halted=False)
         ticket = reserved['ticket']
         marker.arm(db, ticket['reservation_id'])
-        _, raw = claim_armed_generate(db, store, ticket, original, current, 'qwen3:14b', MODEL,
-            now=NOW+timedelta(microseconds=100), approved=True, halted=False)
-        factory = (_bind_claimed_member if recovery_halt is None
-                   else _bind_claimed_member_with_recovery)
+        if staged_writer is None:
+            _, raw = claim_armed_generate(db, store, ticket, original, current, 'qwen3:14b', MODEL,
+                now=NOW+timedelta(microseconds=100), approved=True, halted=False)
+            factory = (_bind_claimed_member if recovery_halt is None
+                       else _bind_claimed_member_with_recovery)
+            payload = dict(prepared_body=raw)
+        else:
+            from nexus_exchange.ollama_staging import claim_and_stage_generate, open_staged_generate
+            frame, pin = claim_and_stage_generate(db, store, ticket, original, current,
+                'qwen3:14b', MODEL, now=NOW+timedelta(microseconds=100),
+                approved=True, halt_check=lambda: False)
+            raw = open_staged_generate(frame, ticket, pin)
+            factory = _bind_staged_claimed_member
+            payload = dict(frame=frame, expected_body_sha256=pin,
+                write_chunk=staged_writer[0], close_writer=staged_writer[1])
         bound = factory(marker_db=db, store=store, ticket=ticket,
             halt_check=(lambda: False) if recovery_halt is None else recovery_halt,
-            prepared_body=raw, job=self.job,
+            **payload, job=self.job,
             process_handle=20, thread_handle=30, contains=self.contains, resume=self.resume,
             exited=self.exited, timeout_ms=1000, drain_ms=1000)
         return db, store, ticket, raw, *bound
@@ -303,5 +314,44 @@ class WorkerBindingTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             inspect()
         self.assertEqual((db.total_changes, store.db.total_changes), before)
+        marker.require_armed(db, ticket['reservation_id'])
+        store.require_reserved_ticket(ticket)
+
+    def test_staged_claimed_binding_sends_exact_frame_and_preserves_records(self):
+        from hashlib import sha256
+        from nexus_exchange.ollama_staging import open_staged_generate
+        from nexus_exchange.ollama_armed import inspect_armed_dispatch
+
+        sent = bytearray()
+        write = Mock(side_effect=lambda chunk: sent.extend(chunk) or len(chunk))
+        close = Mock(side_effect=self.finish)
+        self.resume.side_effect = lambda _: 1
+        db, store, ticket, raw, runner, latch = self.claimed_binding(staged_writer=(write, close))
+        before = db.total_changes, store.db.total_changes
+        self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
+        close.assert_called_once()
+        self.resume.assert_called_once_with(30)
+        self.assertEqual(open_staged_generate(bytes(sent), ticket, sha256(raw).hexdigest()), raw)
+        self.assertEqual((db.total_changes, store.db.total_changes), before)
+        self.assertEqual(inspect_armed_dispatch(db, ticket)['body_sha256'], sha256(raw).hexdigest())
+        store.require_reserved_ticket(ticket)
+
+    def test_staged_claimed_binding_receipt_drift_during_write_drains_without_eof(self):
+        write = Mock()
+        close = Mock(side_effect=self.finish)
+        self.resume.side_effect = lambda _: 1
+        db, store, ticket, _, runner, latch = self.claimed_binding(staged_writer=(write, close))
+
+        def changed(chunk):
+            db.execute('UPDATE main.advisory_dispatch_v1 SET body_sha256=?', ('f'*64,))
+            return len(chunk)
+
+        write.side_effect = changed
+        with self.assertRaises(WorkerRunDenied):
+            runner.run(approved=True)
+        write.assert_called_once()
+        close.assert_not_called()
+        self.assertTrue(latch.halted())
+        self.assertEqual(self.job.active(), 0)
         marker.require_armed(db, ticket['reservation_id'])
         store.require_reserved_ticket(ticket)
