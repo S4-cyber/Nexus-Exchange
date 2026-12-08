@@ -15,7 +15,8 @@ from .windows_worker_run import _BoundWorkerRun
 
 def _bind_reserved_member(*, marker_db, store, ticket, halt_check, job,
                           process_handle, thread_handle, contains, resume,
-                          exited, timeout_ms, drain_ms=5000):
+                          exited, timeout_ms, drain_ms=5000,
+                          _claim_body_sha256=None):
     """Bind one exact reservation to each owner-thread halt observation.
 
     A changed, missing, terminal, or unreadable reservation latches cancellation.
@@ -29,14 +30,26 @@ def _bind_reserved_member(*, marker_db, store, ticket, halt_check, job,
         raise TypeError('durable halt callback required')
     pinned = dict(ticket)
     token = pinned.get('reservation_id')
+    if _claim_body_sha256 is not None:
+        marker._validate(_claim_body_sha256)
+
+    def check_reservation():
+        if _claim_body_sha256 is None:
+            marker.require_armed(marker_db, token)
+        else:
+            from .ollama_armed import inspect_armed_dispatch
+            receipt = inspect_armed_dispatch(marker_db, pinned)
+            if (receipt['state'] != 'CLAIM_RECORDED'
+                    or receipt['body_sha256'] != _claim_body_sha256):
+                raise PermissionError('exact advisory dispatch claim required')
 
     def stopped():
         if halt_check() is not False:
             return True
-        marker.require_armed(marker_db, token)
+        check_reservation()
         store.require_reserved_ticket(pinned)
-        marker.require_armed(marker_db, token)
-        return False
+        check_reservation()
+        return _claim_body_sha256 is not None and halt_check() is not False
 
     latch = _CancellationLatch(stopped)
     runner = _BoundWorkerRun.bind_created_member(
@@ -44,6 +57,26 @@ def _bind_reserved_member(*, marker_db, store, ticket, halt_check, job,
         contains=contains, resume=resume, exited=exited, latch=latch,
         timeout_ms=timeout_ms, drain_ms=drain_ms)
     return runner, latch
+
+
+def _bind_claimed_member(*, marker_db, store, ticket, halt_check,
+                         prepared_body, **worker):
+    """Bind a claimed Ollama request digest to each owner-thread halt poll.
+
+    The caller must exclusively own the single acquired claim, the original
+    handles and exact immutable bytes staged for that worker. A matching
+    receipt cannot prove that the worker received those bytes, was launched
+    only once, or that a separate server has drained. No claim acquisition,
+    transmission, persistence change or authority is provided here.
+    """
+    from hashlib import sha256
+    from .ollama_request import MAX_GENERATE_BYTES
+
+    if type(prepared_body) is not bytes or not 1 <= len(prepared_body) <= MAX_GENERATE_BYTES:
+        raise ValueError('bounded immutable claimed request body required')
+    return _bind_reserved_member(marker_db=marker_db, store=store, ticket=ticket,
+        halt_check=halt_check, _claim_body_sha256=sha256(prepared_body).hexdigest(),
+        **worker)
 
 
 def _bind_reserved_member_with_recovery(*, marker_db, store, ticket,

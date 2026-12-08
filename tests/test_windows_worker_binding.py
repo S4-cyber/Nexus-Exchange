@@ -202,3 +202,69 @@ class WorkerBindingTests(unittest.TestCase):
             inspect()
         self.assertEqual((db.total_changes, store.db.total_changes), before)
         self.assertEqual(store.inspect_recovery_ticket(ticket, halted=True)['state'], 'RESERVED')
+
+    def claimed_binding(self):
+        from datetime import timedelta
+        from nexus_exchange.ollama_armed import initialize_dispatch_claims, claim_armed_generate
+        from nexus_exchange.windows_worker_reservation import _bind_claimed_member
+        from test_advisory_current_scope_integration import refresh
+
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        db = sqlite3.connect(Path(root.name) / 'events.sqlite3', isolation_level=None)
+        self.addCleanup(db.close)
+        marker.initialize(db)
+        initialize_dispatch_claims(db)
+        store = AdvisoryAttemptStore(Path(root.name) / 'ledger.sqlite3')
+        self.addCleanup(store.db.close)
+        original = snapshot(held=True, reference=True)
+        current = refresh(original)
+        reserved = store.reserve(original, MODEL, now=NOW, approved=True, halted=False)
+        ticket = reserved['ticket']
+        marker.arm(db, ticket['reservation_id'])
+        _, raw = claim_armed_generate(db, store, ticket, original, current, 'qwen3:14b', MODEL,
+            now=NOW+timedelta(microseconds=100), approved=True, halted=False)
+        runner, latch = _bind_claimed_member(marker_db=db, store=store, ticket=ticket,
+            halt_check=lambda: False, prepared_body=raw, job=self.job,
+            process_handle=20, thread_handle=30, contains=self.contains, resume=self.resume,
+            exited=self.exited, timeout_ms=1000, drain_ms=1000)
+        return db, store, ticket, raw, runner, latch
+
+    def test_claimed_binding_preserves_real_ledger_and_receipt(self):
+        from hashlib import sha256
+        from nexus_exchange.ollama_armed import inspect_armed_dispatch
+
+        db, store, ticket, raw, runner, latch = self.claimed_binding()
+        before = db.total_changes, store.db.total_changes
+        self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
+        self.resume.assert_called_once_with(30)
+        self.assertFalse(latch.halted())
+        self.assertEqual((db.total_changes, store.db.total_changes), before)
+        self.assertEqual(inspect_armed_dispatch(db, ticket)['body_sha256'], sha256(raw).hexdigest())
+        store.require_reserved_ticket(ticket)
+
+    def test_claimed_binding_missing_receipt_cancels_and_drains(self):
+        db, store, ticket, _, runner, latch = self.claimed_binding()
+        db.execute('DELETE FROM main.advisory_dispatch_v1')
+        self.assertEqual(runner.run(approved=True), 'CANCELLED')
+        self.resume.assert_not_called()
+        self.assertTrue(latch.halted())
+        self.assertEqual(self.job.active(), 0)
+        marker.require_armed(db, ticket['reservation_id'])
+        store.require_reserved_ticket(ticket)
+
+    def test_claimed_binding_receipt_drift_during_resume_denies_and_drains(self):
+        db, store, ticket, _, runner, latch = self.claimed_binding()
+
+        def resume(_):
+            db.execute('UPDATE main.advisory_dispatch_v1 SET body_sha256=?', ('f'*64,))
+            self.finish()
+            return 1
+
+        self.resume.side_effect = resume
+        with self.assertRaises(WorkerRunDenied):
+            runner.run(approved=True)
+        self.assertTrue(latch.halted())
+        self.assertEqual(self.job.active(), 0)
+        marker.require_armed(db, ticket['reservation_id'])
+        store.require_reserved_ticket(ticket)
