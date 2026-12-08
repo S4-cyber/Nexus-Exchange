@@ -85,6 +85,8 @@ class ArmedGenerateIntegrationTests(unittest.TestCase):
         from hashlib import sha256
         from nexus_exchange.ollama_armed import initialize_dispatch_claims, inspect_armed_dispatch
         from nexus_exchange.ollama_staging import claim_and_stage_generate, open_staged_generate
+        from nexus_exchange.ollama_stage_stream import receive_staged_generate
+        from io import BytesIO
 
         original = snapshot(held=True, reference=True)
         current = refresh(original)
@@ -111,6 +113,13 @@ class ArmedGenerateIntegrationTests(unittest.TestCase):
                     self.assertEqual(pin, receipt['body_sha256'])
                     self.assertEqual(pin, sha256(expected).hexdigest())
                     self.assertEqual(open_staged_generate(frame, ticket, receipt['body_sha256']), expected)
+                    with BytesIO(frame) as owned:
+                        self.assertEqual(receive_staged_generate(
+                            lambda n: owned.read(min(31, n)), ticket, receipt['body_sha256'],
+                            halt_check=lambda: False), expected)
+                    with BytesIO(frame+b'x') as extra, self.assertRaises(ValueError):
+                        receive_staged_generate(extra.read, ticket, receipt['body_sha256'],
+                                                halt_check=lambda: False)
                     with self.assertRaises(PermissionError):
                         stage()
                     self.assertEqual(store.status(original['plan_id'], halted=False), before)
