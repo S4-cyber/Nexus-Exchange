@@ -169,3 +169,30 @@ class WorkerStageTests(unittest.TestCase):
         self.write.assert_not_called()
         self.close.assert_not_called()
         self.runner._require_drained()
+
+    def test_owned_nonblocking_pipe_adapter_joined_to_staged_worker(self):
+        from nexus_exchange.ollama_stage_pipe import _OwnedPipeEndpoint, _supported
+        if not _supported():
+            self.skipTest('Windows pipe nonblocking support requires Python 3.12')
+        read_fd, write_fd = os.pipe()
+        remaining = {read_fd, write_fd}
+        self.addCleanup(lambda: [os.close(fd) for fd in remaining])
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.setmode(read_fd, os.O_BINARY)
+            msvcrt.setmode(write_fd, os.O_BINARY)
+        os.set_blocking(read_fd, False)
+        os.set_blocking(write_fd, False)
+        reader = _OwnedPipeEndpoint(read_fd, direction='read')
+        remaining.remove(read_fd)
+        self.addCleanup(reader.close)
+        writer = _OwnedPipeEndpoint(write_fd, direction='write')
+        remaining.remove(write_fd)
+        self.addCleanup(writer.close)
+        self.assertIsNone(reader.read_chunk(1))
+        self.assertLess(len(self.frame), 512)
+        self.attach(write_chunk=writer.write_chunk, close_writer=writer.close)
+        self.assertEqual(self.runner.run(approved=True), 'EXIT_OBSERVED')
+        self.assertEqual(receive_staged_generate(reader.read_chunk, self.ticket,
+            self.pin, halt_check=lambda: False), self.body)
+        self.runner._require_drained()
