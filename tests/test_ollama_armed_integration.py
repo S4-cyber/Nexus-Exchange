@@ -80,3 +80,74 @@ class ArmedGenerateIntegrationTests(unittest.TestCase):
                     marker.require_armed(db, ticket['reservation_id'])
             finally:
                 db.close()
+
+    def test_real_claim_stages_exact_body_and_cannot_be_reacquired(self):
+        from hashlib import sha256
+        from nexus_exchange.ollama_armed import initialize_dispatch_claims, inspect_armed_dispatch
+        from nexus_exchange.ollama_staging import claim_and_stage_generate, open_staged_generate
+
+        original = snapshot(held=True, reference=True)
+        current = refresh(original)
+        now = NOW + timedelta(microseconds=100)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            db = sqlite3.connect(path / 'events.sqlite3', isolation_level=None)
+            try:
+                marker.initialize(db)
+                initialize_dispatch_claims(db)
+                with AdvisoryAttemptStore(path / 'local-advisory.sqlite3') as store:
+                    ticket = store.reserve(original, MODEL, now=NOW, approved=True, halted=False)['ticket']
+                    marker.arm(db, ticket['reservation_id'])
+                    _, expected = prepare_armed_generate(db, store, ticket, original, current,
+                        'qwen3:14b', MODEL, now=now, approved=True, halted=False)
+                    before = store.status(original['plan_id'], halted=False)
+
+                    def stage():
+                        return claim_and_stage_generate(db, store, ticket, original, current,
+                            'qwen3:14b', MODEL, now=now, approved=True, halt_check=lambda: False)
+
+                    frame, pin = stage()
+                    receipt = inspect_armed_dispatch(db, ticket)
+                    self.assertEqual(pin, receipt['body_sha256'])
+                    self.assertEqual(pin, sha256(expected).hexdigest())
+                    self.assertEqual(open_staged_generate(frame, ticket, receipt['body_sha256']), expected)
+                    with self.assertRaises(PermissionError):
+                        stage()
+                    self.assertEqual(store.status(original['plan_id'], halted=False), before)
+                    self.assertEqual(inspect_armed_dispatch(db, ticket), receipt)
+                    marker.require_armed(db, ticket['reservation_id'])
+            finally:
+                db.close()
+
+    def test_halt_after_acquisition_retains_real_claim_without_frame(self):
+        from nexus_exchange.ollama_armed import initialize_dispatch_claims, inspect_armed_dispatch
+        from nexus_exchange.ollama_staging import claim_and_stage_generate
+
+        original = snapshot(held=True, reference=True)
+        current = refresh(original)
+        now = NOW + timedelta(microseconds=100)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            db = sqlite3.connect(path / 'events.sqlite3', isolation_level=None)
+            try:
+                marker.initialize(db)
+                initialize_dispatch_claims(db)
+                with AdvisoryAttemptStore(path / 'local-advisory.sqlite3') as store:
+                    ticket = store.reserve(original, MODEL, now=NOW, approved=True, halted=False)['ticket']
+                    marker.arm(db, ticket['reservation_id'])
+                    before = store.status(original['plan_id'], halted=False)
+                    states = iter((False, True))
+                    with self.assertRaises(PermissionError):
+                        claim_and_stage_generate(db, store, ticket, original, current,
+                            'qwen3:14b', MODEL, now=now, approved=True,
+                            halt_check=lambda: next(states))
+                    receipt = inspect_armed_dispatch(db, ticket)
+                    self.assertEqual(receipt['state'], 'CLAIM_RECORDED')
+                    with self.assertRaises(PermissionError):
+                        claim_and_stage_generate(db, store, ticket, original, current,
+                            'qwen3:14b', MODEL, now=now, approved=True, halt_check=lambda: False)
+                    self.assertEqual(inspect_armed_dispatch(db, ticket), receipt)
+                    self.assertEqual(store.status(original['plan_id'], halted=False), before)
+                    marker.require_armed(db, ticket['reservation_id'])
+            finally:
+                db.close()
