@@ -14,13 +14,48 @@ class WorkerRunDenied(PermissionError):
     pass
 
 
+def _validate_budgets(timeout_ms, drain_ms):
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300000:
+        raise ValueError('invalid worker runtime budget')
+    if type(drain_ms) is not int or not 1 <= drain_ms <= 5000:
+        raise ValueError('invalid worker drain budget')
+
+
 class _BoundWorkerRun:
+    @classmethod
+    def bind_created_member(cls, *, job, process_handle, thread_handle, contains,
+                            resume, exited, latch, timeout_ms, drain_ms=5000):
+        """Bind both observers and activation to one owner-held created member.
+
+        The owner supplies original creation handles and trusted native callbacks;
+        this does not verify primary-thread identity, process suspension or grant
+        authority. A failed binding requires owner cleanup, never a new launch.
+        """
+        from .windows_worker_job import _Job
+        from .windows_worker_cancel import _CancellationLatch
+
+        _validate_budgets(timeout_ms, drain_ms)
+        if type(job) is not _Job or type(latch) is not _CancellationLatch:
+            raise TypeError('owned job and cancellation latch required')
+        job._require_owner()
+        if latch._owner is not current_thread():
+            raise WorkerRunDenied('WORKER_RUN_DENIED')
+        if (type(thread_handle) is not int or thread_handle <= 0
+                or thread_handle == process_handle):
+            raise ValueError('distinct original primary-thread handle required')
+        if not all(callable(cb) for cb in (contains, resume, exited)):
+            raise TypeError('bound worker callbacks required')
+        observe = job._bind_exit_observer(process_handle, exited=exited)
+        launch = job._bind_created_resume(process_handle, thread_handle,
+                                          contains=contains, resume=resume,
+                                          halt_check=latch.halted)
+        return cls(job=job, launch=launch, observe=observe,
+                   exited=lambda: exited(process_handle), latch=latch,
+                   timeout_ms=timeout_ms, drain_ms=drain_ms)
+
     def __init__(self, *, job, launch, observe, exited, latch, timeout_ms,
                  drain_ms=5000):
-        if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300000:
-            raise ValueError('invalid worker runtime budget')
-        if type(drain_ms) is not int or not 1 <= drain_ms <= 5000:
-            raise ValueError('invalid worker drain budget')
+        _validate_budgets(timeout_ms, drain_ms)
         if not all(callable(cb) for cb in (launch, observe, exited, latch.halted)):
             raise TypeError('bound worker callbacks required')
         self._owner = current_thread()

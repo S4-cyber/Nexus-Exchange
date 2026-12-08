@@ -43,7 +43,16 @@ class NativeCreationTests(unittest.TestCase):
     def test_creation_time_member_single_resume_then_drain(self):
         self._exercise_creation(drain=True, resume=True)
 
-    def _exercise_creation(self, *, drain, resume=False):
+    def test_bound_runner_cancellation_before_resume(self):
+        self._exercise_creation(drain=True, runner_mode='before')
+
+    def test_bound_runner_cancellation_during_resume(self):
+        self._exercise_creation(drain=True, runner_mode='during')
+
+    def test_bound_runner_timeout_drains_native_member(self):
+        self._exercise_creation(drain=True, runner_mode='timeout')
+
+    def _exercise_creation(self, *, drain, resume=False, runner_mode=None):
         import _winapi
         from test_windows_worker_job import _NativeAPI
 
@@ -104,6 +113,49 @@ class NativeCreationTests(unittest.TestCase):
                 lifecycle = _Job(api, job)
                 lifecycle.adopt_created_member(info.process, contains=contains)
                 self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
+                if runner_mode is not None:
+                    from nexus_exchange.windows_worker_cancel import _CancellationLatch
+                    from nexus_exchange.windows_worker_run import _BoundWorkerRun, WorkerRunDenied
+
+                    latch = _CancellationLatch(lambda: False)
+                    native_resume = bind('ResumeThread', dword, wintypes.HANDLE)
+                    resumes = []
+
+                    def resume_member(handle):
+                        resumes.append(handle)
+                        result = native_resume(handle)
+                        if runner_mode == 'during':
+                            latch.request()
+                        return result
+
+                    def exited_member(handle):
+                        status = _winapi.WaitForSingleObject(handle, 0)
+                        if status not in (0, 258):
+                            raise OSError('unexpected native wait status')
+                        return status == 0
+
+                    runner = _BoundWorkerRun.bind_created_member(
+                        job=lifecycle, process_handle=info.process, thread_handle=info.thread,
+                        contains=contains, resume=resume_member, exited=exited_member,
+                        latch=latch, timeout_ms=2000)
+                    if runner_mode == 'before':
+                        latch.request()
+                        self.assertEqual(runner.run(approved=True), 'CANCELLED')
+                        self.assertEqual(resumes, [])
+                    elif runner_mode == 'during':
+                        with self.assertRaisesRegex(WorkerRunDenied, 'WORKER_RUN_FAILED'):
+                            runner.run(approved=True)
+                        self.assertEqual(resumes, [info.thread])
+                    else:
+                        self.assertEqual(runner.run(approved=True), 'TIMED_OUT')
+                        self.assertEqual(resumes, [info.thread])
+                    self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 0)
+                    self.assertEqual(lifecycle.active(), 0)
+                    with self.assertRaises(WorkerRunDenied):
+                        runner.run(approved=True)
+                    lifecycle.close()
+                    job = None
+                    return
                 if resume:
                     native_resume = bind('ResumeThread', dword, wintypes.HANDLE)
                     observe = lifecycle._bind_exit_observer(
