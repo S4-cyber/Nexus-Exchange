@@ -35,7 +35,7 @@ class WorkerBindingTests(unittest.TestCase):
         runner = self.bind()
         self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
         self.resume.assert_called_once_with(30)
-        self.assertEqual([c.args for c in self.exited.call_args_list], [(20,)] * 3)
+        self.assertEqual([c.args for c in self.exited.call_args_list], [(20,)] * 4)
         self.api.terminate.assert_called_once_with(10)
         with self.assertRaises(JobDenied):
             self.bind()
@@ -47,7 +47,16 @@ class WorkerBindingTests(unittest.TestCase):
         self.latch.request()
         self.assertEqual(runner.run(approved=True), 'CANCELLED')
         self.resume.assert_not_called()
-        self.assertEqual([c.args for c in self.exited.call_args_list], [(20,)] * 2)
+        self.assertEqual([c.args for c in self.exited.call_args_list], [(20,)] * 3)
+        self.assertEqual(self.job.active(), 0)
+
+    def test_zero_count_before_child_signal_still_drains(self):
+        runner = self.bind()
+        self.latch.request()
+        self.exited.side_effect = [False, True, True, True]
+        self.assertEqual(runner.run(approved=True), 'CANCELLED')
+        self.resume.assert_not_called()
+        self.assertEqual([c.args for c in self.exited.call_args_list], [(20,)] * 4)
         self.assertEqual(self.job.active(), 0)
 
     def test_wrong_handle_does_not_consume_valid_binding(self):

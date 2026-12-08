@@ -14,9 +14,11 @@ class JobDenied(PermissionError):
     pass
 
 
-def _wait_empty(query, timeout_ms, *, clock=monotonic_ns, pause=sleep):
+def _wait_empty(query, timeout_ms, *, clock=monotonic_ns, pause=sleep, exited=None):
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= 5000:
         raise ValueError('invalid drain budget')
+    if exited is not None and not callable(exited):
+        raise TypeError('exit observation must be callable')
     last = clock()
     deadline = last + timeout_ms * 1_000_000
     while True:
@@ -33,7 +35,20 @@ def _wait_empty(query, timeout_ms, *, clock=monotonic_ns, pause=sleep):
         if type(count) is not int or not 0 <= count <= 0xffffffff:
             raise JobDenied('JOB_QUERY_FAILED')
         if count == 0:
-            return
+            if exited is None:
+                return
+            try:
+                signaled = exited()
+            except Exception:
+                raise JobDenied('JOB_EXIT_UNCONFIRMED') from None
+            observed = clock()
+            if observed < last or observed >= deadline:
+                raise JobDenied('JOB_DRAIN_DEADLINE')
+            last = observed
+            if type(signaled) is not bool:
+                raise JobDenied('JOB_EXIT_UNCONFIRMED')
+            if signaled:
+                return
         pause(min(0.025, (deadline - last) / 1_000_000_000))
 
 
@@ -116,11 +131,12 @@ class _Job:
             raise JobDenied('JOB_TERMINATE_FAILED') from None
         self._terminated = True
 
-    def wait_empty(self, timeout_ms):
+    def wait_empty(self, timeout_ms, *, exited=None):
+        """Wait for zero job members and, if supplied, the bound child signal."""
         self._require_owner()
         if self._handle is None or not self._terminated:
             raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
-        _wait_empty(self.active, timeout_ms)
+        _wait_empty(self.active, timeout_ms, exited=exited)
 
     def _bind_exit_observer(self, process_handle, *, exited):
         """Bind one private observer before termination, never a reusable grant.

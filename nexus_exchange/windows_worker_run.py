@@ -126,7 +126,9 @@ class _BoundWorkerRun:
         finally:
             try:
                 self._job.terminate()
-                self._job.wait_empty(self._drain_ms)
+                # Job accounting may reach zero before the process handle signals.
+                # Use one bounded drain interval for both observations.
+                self._job.wait_empty(self._drain_ms, exited=self._exited)
                 if self._observe() is not True:
                     raise WorkerRunDenied('WORKER_DRAIN_UNCONFIRMED')
             except Exception:

@@ -12,7 +12,7 @@ class WorkerRunTests(unittest.TestCase):
         self.latch = _CancellationLatch(lambda: False)
         self.job = Mock()
         self.job.terminate.side_effect = lambda: self.events.append('terminate')
-        self.job.wait_empty.side_effect = lambda _: self.events.append('drain')
+        self.job.wait_empty.side_effect = lambda _, **kw: self.events.append('drain')
         self.launch = Mock(side_effect=lambda **_: self.events.append('launch'))
         self.observe = Mock(side_effect=self.observe_exit)
         self.exited = Mock(return_value=True)
@@ -62,7 +62,7 @@ class WorkerRunTests(unittest.TestCase):
         self.observe.return_value = False
         with self.assertRaisesRegex(WorkerRunDenied, 'WORKER_DRAIN_UNCONFIRMED'):
             run.run(approved=True)
-        self.job.wait_empty.assert_called_once_with(100)
+        self.job.wait_empty.assert_called_once_with(100, exited=self.exited)
 
     def test_cross_thread_cannot_consume_attempt(self):
         run = self.setup_run()

@@ -198,9 +198,17 @@ class NativeCreationTests(unittest.TestCase):
                     try:
                         if info.process:
                             try:
-                                if _winapi.WaitForSingleObject(info.process, 0) != 0:
-                                    _winapi.TerminateProcess(info.process, 1)
-                                    _winapi.WaitForSingleObject(info.process, 5000)
+                                # Closing the job requests asynchronous termination.
+                                if _winapi.WaitForSingleObject(info.process, 5000) != 0:
+                                    try:
+                                        _winapi.TerminateProcess(info.process, 1)
+                                    except PermissionError as exc:
+                                        # ERROR_ACCESS_DENIED also occurs after exit.
+                                        # Never accept it without the original handle signal.
+                                        if (exc.winerror != 5 or
+                                                _winapi.WaitForSingleObject(info.process, 5000) != 0):
+                                            raise
+                                    self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
                             finally:
                                 _winapi.CloseHandle(info.process)
                     finally:
