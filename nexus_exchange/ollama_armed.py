@@ -80,7 +80,7 @@ def _require_available_claim(db, token):
     _require_claim_schema(db)
     if marker._read(db) != token:
         raise PermissionError('exact advisory launch reservation required')
-    if db.execute('SELECT 1 FROM main.advisory_dispatch_v1 WHERE reservation_id=?', (token,)).fetchone():
+    if _read_dispatch_claim(db, token) is not None:
         raise PermissionError('advisory dispatch already claimed; reconcile without replay')
     count = db.execute('SELECT count(*) FROM (SELECT 1 FROM main.advisory_dispatch_v1 LIMIT ?)',
                        (_MAX_CLAIMS,)).fetchone()
@@ -126,3 +126,70 @@ def claim_armed_generate(db, store, ticket, original, current, model, model_sha2
                 'FROM main.advisory_dispatch_v1 WHERE reservation_id=?', (token,)).fetchone() != receipt:
             raise PermissionError('dispatch claim not persisted')
     return request, raw
+
+
+
+def _read_dispatch_claim(db, token):
+    # A corrupt BLOB primary key can compare unequal to the same TEXT token.
+    # Search both representations and bound every field before decoding.
+    rows = db.execute("""SELECT
+        CASE WHEN typeof(reservation_id)='text' AND length(CAST(reservation_id AS BLOB))=64
+             THEN CAST(reservation_id AS BLOB) END,
+        CASE WHEN typeof(request_sha256)='text' AND length(CAST(request_sha256 AS BLOB))=64
+             THEN CAST(request_sha256 AS BLOB) END,
+        CASE WHEN typeof(body_sha256)='text' AND length(CAST(body_sha256 AS BLOB))=64
+             THEN CAST(body_sha256 AS BLOB) END
+        FROM main.advisory_dispatch_v1
+        WHERE reservation_id=? OR reservation_id=? LIMIT 2""", (token, token.encode('ascii'))).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1 or type(rows[0]) is not tuple or len(rows[0]) != 3:
+        raise PermissionError('ambiguous dispatch claim; reconcile without replay')
+    try:
+        if any(type(value) is not bytes for value in rows[0]):
+            raise ValueError('invalid claim field')
+        receipt = tuple(marker._validate(value.decode('ascii')) for value in rows[0])
+        if receipt[0] != token:
+            raise ValueError('reservation mismatch')
+    except ValueError:
+        raise PermissionError('invalid dispatch claim; reconcile without replay') from None
+    return receipt
+
+
+def inspect_armed_dispatch(db, ticket):
+    """Inspect one armed receipt in a consistent read-only snapshot.
+
+    Neither presence nor absence proves that a request was transmitted, that
+    a process has drained, or that the separately stored ledger is current.
+    Never repair, clear, dispatch or retry from this result. Requires a trusted
+    original database; deletion or rollback cannot be detected here.
+    """
+    fields = {'reservation_id', 'plan_id', 'request_sha256', 'attempt'}
+    if (type(ticket) is not dict or set(ticket) != fields
+            or type(ticket['attempt']) is not int or not 1 <= ticket['attempt'] <= 3):
+        raise ValueError('invalid advisory ticket')
+    token = marker._validate(ticket['reservation_id'])
+    request_pin = marker._validate(ticket['request_sha256'])
+    marker._validate(ticket['plan_id'])
+    marker._autocommit(db)
+    db.execute('BEGIN')
+    try:
+        marker._require_durability(db)
+        marker._require_mutable_schema(db)
+        _require_claim_schema(db)
+        if marker._read(db) != token:
+            raise PermissionError('exact advisory launch reservation required')
+        receipt = _read_dispatch_claim(db, token)
+        if receipt is not None and receipt[1] != request_pin:
+            raise PermissionError('dispatch request mismatch; reconcile without replay')
+        result = dict(state='CLAIM_RECORDED' if receipt is not None else 'NO_CLAIM_RECORDED',
+                      reservation_id=token, request_sha256=request_pin,
+                      body_sha256=receipt[2] if receipt is not None else None,
+                      requires_reconciliation=True, dispatch_permitted=False,
+                      worker_drained=False, external_authority=False)
+        db.execute('COMMIT')
+        return result
+    except BaseException:
+        if db.in_transaction:
+            db.execute('ROLLBACK')
+        raise
