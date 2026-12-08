@@ -7,6 +7,8 @@ containment and validate the returned inventory against an independent pin.
 from time import monotonic_ns
 
 from .ollama_http_capture import capture_wire_json_response
+from .ollama_advisory_wire import _validate_inventory_pin, require_inventory_pin
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 
 _REQUEST = (b'GET /api/tags HTTP/1.1\r\nHost: 127.0.0.1:11434\r\n'
             b'Accept: application/json\r\nAccept-Encoding: identity\r\n'
@@ -98,3 +100,29 @@ def capture_connected_inventory(stream, *, deadline_ns, halt_check, approved=Non
             raise PermissionError('inventory stream close unconfirmed') from None
     _remaining(deadline_ns, halt_check)
     return body
+
+
+def inspect_connected_inventory(stream, *, expected_model, expected_sha256,
+                                deadline_ns, halt_check, approved=None):
+    """Consume the stream and return captured bytes only for an independent pin.
+
+    Validate the owner-selected pin before any stream I/O, including rejecting
+    the synthetic fixture identity. Close on every outcome. Matching a server
+    assertion does not attest weights, freshness, consent or server drain.
+    This read-only inspection grants no inference or commercial authority.
+    """
+    try:
+        _validate_inventory_pin(expected_model, expected_sha256)
+        if expected_sha256 == FIXTURE_MODEL_SHA256:
+            raise ValueError('fixture model cannot be used for Ollama')
+    except ValueError:
+        try:
+            stream.close()
+        except Exception:
+            raise PermissionError('inventory stream close unconfirmed') from None
+        raise
+    raw = capture_connected_inventory(stream, deadline_ns=deadline_ns,
+                                      halt_check=halt_check, approved=approved)
+    require_inventory_pin(raw, expected_model, expected_sha256)
+    _remaining(deadline_ns, halt_check)
+    return raw

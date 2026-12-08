@@ -56,17 +56,21 @@ def _model(model):
         raise ValueError('unsupported advisory model')
 
 
+def _validate_inventory_pin(expected_model, expected_sha256):
+    _model(expected_model)
+    if (type(expected_sha256) is not str or
+            not re.fullmatch('[0-9a-f]{64}', expected_sha256) or
+            expected_sha256 == '0' * 64):
+        raise ValueError('full nonzero manifest digest required')
+
+
 def require_inventory_pin(raw, expected_model, expected_sha256):
     """Check bounded /api/tags or /api/ps JSON against an existing pin.
 
     Do not derive approval from the response or accept shortened CLI IDs.
     Duplicate or inconsistent aliases are rejected even if one row matches.
     """
-    _model(expected_model)
-    if (type(expected_sha256) is not str or
-            not re.fullmatch('[0-9a-f]{64}', expected_sha256) or
-            expected_sha256 == '0' * 64):
-        raise ValueError('full nonzero manifest digest required')
+    _validate_inventory_pin(expected_model, expected_sha256)
     value = _object(raw)
     rows = value.get('models')
     if set(value) != {'models'} or type(rows) is not list or len(rows) > 256:
