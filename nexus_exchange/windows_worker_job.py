@@ -38,7 +38,11 @@ def _wait_empty(query, timeout_ms, *, clock=monotonic_ns, pause=sleep):
 
 
 class _Job:
-    """Single trusted owner; neither thread safe nor an authentication boundary."""
+    """Single trusted owner; neither thread safe nor an authentication boundary.
+
+    All handle access stays on the creating thread. Other threads must signal
+    the coordinator rather than closing, terminating, or observing the job.
+    """
 
     def __init__(self, api, handle):
         self._api = api
@@ -52,7 +56,12 @@ class _Job:
         self._owner = current_thread()
         self._resume_bound = False
 
+    def _require_owner(self):
+        if current_thread() is not self._owner:
+            raise JobDenied('JOB_OWNER_REQUIRED')
+
     def assign_suspended(self, process_handle):
+        self._require_owner()
         if (self._handle is None or self._assignment_attempted or
                 type(process_handle) is not int or process_handle <= 0):
             raise JobDenied('JOB_ASSIGN_DENIED')
@@ -70,6 +79,7 @@ class _Job:
         consumes the admission slot; the owner must close and clean up the job.
         Success enables only this local lifecycle, not execution or recovery.
         """
+        self._require_owner()
         if self._handle is None or self._assignment_attempted:
             raise JobDenied('JOB_ASSIGN_DENIED')
         self._assignment_attempted = True
@@ -85,6 +95,7 @@ class _Job:
         self._created_process = process_handle
 
     def active(self):
+        self._require_owner()
         if self._handle is None or not self._assigned:
             raise JobDenied('JOB_NOT_ASSIGNED')
         try:
@@ -96,6 +107,7 @@ class _Job:
         return count
 
     def terminate(self):
+        self._require_owner()
         if self._handle is None or not self._assigned:
             raise JobDenied('JOB_NOT_ASSIGNED')
         try:
@@ -105,6 +117,7 @@ class _Job:
         self._terminated = True
 
     def wait_empty(self, timeout_ms):
+        self._require_owner()
         if self._handle is None or not self._terminated:
             raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
         _wait_empty(self.active, timeout_ms)
@@ -116,6 +129,7 @@ class _Job:
         original handles and keep this job exclusive to one accounting attempt.
         This method cannot establish that the process is still suspended.
         """
+        self._require_owner()
         if (self._handle is None or not self._assigned or self._terminated
                 or self._recovery_bound or self._observing_exit
                 or type(process_handle) is not int or process_handle <= 0
@@ -210,6 +224,7 @@ class _Job:
         and prevent new job membership. Exited is a trusted nonblocking native
         observation, not a user assertion. No result is cached.
         """
+        self._require_owner()
         if (self._observing_exit or self._handle is None or not self._terminated
                 or type(process_handle) is not int or process_handle <= 0
                 or process_handle != self._created_process):
@@ -228,6 +243,7 @@ class _Job:
             self._observing_exit = False
 
     def close(self):
+        self._require_owner()
         if self._handle is not None:
             try:
                 self._api.close(self._handle)
