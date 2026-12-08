@@ -40,7 +40,10 @@ class NativeCreationTests(unittest.TestCase):
     def test_creation_time_member_adopted_and_drained(self):
         self._exercise_creation(drain=True)
 
-    def _exercise_creation(self, *, drain):
+    def test_creation_time_member_single_resume_then_drain(self):
+        self._exercise_creation(drain=True, resume=True)
+
+    def _exercise_creation(self, *, drain, resume=False):
         import _winapi
         from test_windows_worker_job import _NativeAPI
 
@@ -101,6 +104,15 @@ class NativeCreationTests(unittest.TestCase):
                 lifecycle = _Job(api, job)
                 lifecycle.adopt_created_member(info.process, contains=contains)
                 self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
+                if resume:
+                    native_resume = bind('ResumeThread', dword, wintypes.HANDLE)
+                    observe = lifecycle._bind_exit_observer(
+                        info.process, exited=lambda h: _winapi.WaitForSingleObject(h, 0) == 0)
+                    launch = lifecycle._bind_created_resume(
+                        info.process, info.thread, contains=contains,
+                        resume=native_resume, halt_check=lambda: False)
+                    launch(approved=True)
+                    self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
                 lifecycle.terminate()
                 self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
                 lifecycle.wait_empty(5000)
@@ -110,6 +122,8 @@ class NativeCreationTests(unittest.TestCase):
                     return _winapi.WaitForSingleObject(handle, 0) == 0
                 self.assertIs(lifecycle.confirm_created_exit(info.process, exited=exited), True)
                 self.assertEqual(observations, [info.process, info.process])
+                if resume:
+                    self.assertTrue(observe())
                 lifecycle.close()
                 job = None
                 return
