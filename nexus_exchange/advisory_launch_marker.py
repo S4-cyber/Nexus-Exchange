@@ -109,21 +109,33 @@ def validate_snapshot(db):
     return _schema_present(db) and pending(db)
 
 
-def live_pending(db):
-    """Check an initialized live interlock, not an optional legacy snapshot."""
+def _live_token(db):
+    """Read the durable marker from one initialized live snapshot."""
     _autocommit(db)
     db.execute("BEGIN")
     try:
         _require_durability(db)
         if not _schema_present(db):
             raise ValueError("missing advisory launch schema")
-        result = pending(db)
+        result = _read(db)
         db.execute("COMMIT")
         return result
     except BaseException:
         if db.in_transaction:
             db.execute("ROLLBACK")
         raise
+
+
+def live_pending(db):
+    """Check an initialized live interlock, not an optional legacy snapshot."""
+    return _live_token(db) is not None
+
+
+def require_armed(db, token):
+    """Require the exact durable reservation, without granting launch authority."""
+    _validate(token)
+    if _live_token(db) != token:
+        raise PermissionError("exact advisory launch reservation required")
 
 
 def _require_mutable_schema(db):
