@@ -108,3 +108,51 @@ class BindingRecoveryTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.inspect()
         self.assertFalse(self.db.in_transaction)
+
+    def test_active_binding_requires_exact_consumed_record(self):
+        from nexus_exchange.ollama_binding_recovery import require_active_worker_binding
+        check = lambda pin: require_active_worker_binding(self.db, self.ticket, pin)
+        for setup in (lambda: None, self.dispatch):
+            setup()
+            with self.assertRaises(PermissionError):
+                check(self.receipt[2])
+        self.binding()
+        before = self.db.total_changes
+        self.assertIsNone(check(self.receipt[2]))
+        self.assertEqual(self.db.total_changes, before)
+        with self.assertRaises(PermissionError):
+            check('e'*64)
+
+    def test_staged_admission_consumes_real_slot_before_creation(self):
+        from hashlib import sha256
+        from unittest.mock import Mock
+        from nexus_exchange.ollama_staging import _frame, _ticket_prefix
+        from nexus_exchange.ollama_staged_admission import consume_staged_worker_admission
+        body = b'synthetic staged request'
+        pin = sha256(body).hexdigest()
+        self.receipt = (self.receipt[0], self.receipt[1], pin)
+        self.dispatch()
+        frame = _frame(_ticket_prefix(self.ticket), body, pin)
+        store = Mock()
+        def consume():
+            return consume_staged_worker_admission(self.db, store, self.ticket,
+                frame, pin, approved=True, halt_check=lambda: False)
+        self.assertIsNone(consume())
+        self.assertEqual(self.inspect()['state'], 'BINDING_RECORDED')
+        with self.assertRaises(PermissionError):
+            consume()
+
+    def test_staged_admission_halt_after_commit_keeps_slot(self):
+        from hashlib import sha256
+        from unittest.mock import Mock
+        from nexus_exchange.ollama_staging import _frame, _ticket_prefix
+        from nexus_exchange.ollama_staged_admission import consume_staged_worker_admission
+        body = b'synthetic staged request'
+        pin = sha256(body).hexdigest()
+        self.receipt = (self.receipt[0], self.receipt[1], pin)
+        self.dispatch()
+        frame = _frame(_ticket_prefix(self.ticket), body, pin)
+        with self.assertRaises(PermissionError):
+            consume_staged_worker_admission(self.db, Mock(), self.ticket,
+                frame, pin, approved=True, halt_check=Mock(side_effect=[False, False, True]))
+        self.assertEqual(self.inspect()['state'], 'BINDING_RECORDED')

@@ -37,6 +37,22 @@ def inspect_worker_binding(db, ticket, *, halted=None):
     """
     if halted is not True:
         raise PermissionError('halted worker recovery inspection required')
+    return _inspect_worker_binding(db, ticket)
+
+
+def require_active_worker_binding(db, ticket, expected_body_sha256):
+    """Require a recorded exact binding; this is not a running-state attestation.
+
+    No authority, drain, or proof that a native worker exists. The owner must
+    independently revalidate halt state and hold exclusive runtime ownership.
+    """
+    pin = marker._validate(expected_body_sha256)
+    receipt = _inspect_worker_binding(db, ticket)
+    if receipt['state'] != 'BINDING_RECORDED' or receipt['body_sha256'] != pin:
+        raise PermissionError('exact consumed worker binding required')
+
+
+def _inspect_worker_binding(db, ticket):
     if (type(ticket) is not dict or set(ticket) != {'reservation_id', 'request_sha256', 'plan_id', 'attempt'}
             or type(ticket['attempt']) is not int or not 1 <= ticket['attempt'] <= 3):
         raise ValueError('invalid advisory ticket')
