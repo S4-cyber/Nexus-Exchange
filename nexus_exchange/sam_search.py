@@ -148,6 +148,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
     calls=0
     retried=False
     page_digests=[]
+    last_observed=now
     while calls<MAX_REQUESTS:
         if calls:
             sleep(1)
@@ -190,7 +191,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
             if type(observed) is not datetime or observed.utcoffset() is None:
                 raise ValueError("invalid retrieval time")
             observed=observed.astimezone(timezone.utc)
-            if observed<now:
+            if observed<last_observed:
                 raise ValueError("clock moved backward")
             for item in page:
                 lead=_notice(item,observed)
@@ -199,6 +200,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
                 records[lead["notice_id"]]=lead
             total=count
             page_digests.append(hashlib.sha256(raw).hexdigest())
+            last_observed=observed
         except (ValueError,TypeError,KeyError,RecursionError,UnicodeError,OverflowError):
             raise SearchError("SAM_RESPONSE_INVALID_OR_INCONSISTENT") from None
         offset+=1
