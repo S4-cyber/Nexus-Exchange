@@ -8,6 +8,9 @@ from nexus_exchange import advisory_launch_marker as marker
 from nexus_exchange.advisory_attempts import AdvisoryAttemptStore
 from nexus_exchange.ollama_armed import initialize_dispatch_claims, claim_armed_generate
 from nexus_exchange.ollama_recovery import inspect_claimed_recovery
+from nexus_exchange.ollama_bound_reconciliation import inspect_bound_reconciliation
+from nexus_exchange.ollama_worker_admission import initialize_worker_bindings, claim_worker_binding
+from hashlib import sha256
 from test_context_packet import NOW, snapshot
 from test_advisory_current_scope_integration import refresh
 from test_local_advisory_integration import MODEL, wire
@@ -22,6 +25,7 @@ class ClaimedRecoveryIntegrationTests(unittest.TestCase):
         self.addCleanup(self.db.close)
         marker.initialize(self.db)
         initialize_dispatch_claims(self.db)
+        initialize_worker_bindings(self.db)
         self.store = AdvisoryAttemptStore(self.path / 'local-advisory.sqlite3')
         self.addCleanup(self.store.db.close)
         self.original = snapshot(held=True, reference=True)
@@ -107,3 +111,30 @@ class ClaimedRecoveryIntegrationTests(unittest.TestCase):
         self.assertEqual(result['ledger_state'], 'REVIEWED')
         self.assertEqual(result['claim_state'], 'CLAIM_RECORDED')
         self.assert_held(result)
+
+    def test_bound_reconciliation_across_real_databases(self):
+        before = inspect_bound_reconciliation(self.db, self.store, self.ticket, halted=True)
+        self.assertEqual(before['binding_state'], 'NO_DISPATCH')
+        _, raw = self.claim()
+        claimed = inspect_bound_reconciliation(self.db, self.store, self.ticket, halted=True)
+        self.assertEqual(claimed['binding_state'], 'DISPATCH_ONLY')
+        claim_worker_binding(self.db, self.ticket, sha256(raw).hexdigest(),
+                             approved=True, halted=False)
+        self.db.execute('PRAGMA query_only=ON')
+        self.store.db.execute('PRAGMA query_only=ON')
+        counts = self.db.total_changes, self.store.db.total_changes
+        bound = inspect_bound_reconciliation(self.db, self.store, self.ticket, halted=True)
+        self.assertEqual(bound['binding_state'], 'BINDING_RECORDED')
+        self.assertEqual(bound['body_sha256'], sha256(raw).hexdigest())
+        self.assert_held(bound)
+        self.assertEqual(counts, (self.db.total_changes, self.store.db.total_changes))
+
+    def test_bound_reconciliation_rejects_review_without_binding(self):
+        request, raw = self.claim()
+        self.store.complete_current(self.ticket, request, self.original, self.current,
+            wire(request, []), now=self.now, approved=True, halted=False, worker_drained=True)
+        with self.assertRaises(PermissionError):
+            inspect_bound_reconciliation(self.db, self.store, self.ticket, halted=True)
+        # This is diagnostic rejection, not a repair. Never add a retroactive binding.
+        self.assertIsNone(self.db.execute(
+            'SELECT 1 FROM main.advisory_worker_binding_v1').fetchone())
