@@ -74,6 +74,37 @@ class GenesisDiagnosticTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
                 run_diagnostic(confirmed=True)
 
+    def test_diagnostic_detects_backup_verifier_accepting_corruption(self):
+        from nexus_exchange.database_backup import verify_backup
+        def bypass(directory):
+            if directory.name=="damaged-backup":
+                return {}
+            return verify_backup(directory)
+        with patch("nexus_exchange.genesis_diagnostic.verify_backup",side_effect=bypass):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
+
+    def test_diagnostic_detects_restore_accepting_corruption(self):
+        from nexus_exchange.database_backup import restore_backup
+        def bypass(source,destination,**kwargs):
+            if source.name=="damaged-backup":
+                return {}
+            return restore_backup(source,destination,**kwargs)
+        with patch("nexus_exchange.genesis_diagnostic.restore_backup",side_effect=bypass):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
+
+    def test_diagnostic_detects_partial_output_on_rejected_restore(self):
+        from nexus_exchange.database_backup import restore_backup
+        def bypass(source,destination,**kwargs):
+            if source.name=="damaged-backup":
+                destination.mkdir()
+                raise ValueError("owned failed restore with partial output")
+            return restore_backup(source,destination,**kwargs)
+        with patch("nexus_exchange.genesis_diagnostic.restore_backup",side_effect=bypass):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_DAMAGED_RESTORE_NO_OUTPUT"):
+                run_diagnostic(confirmed=True)
+
     def test_requires_exact_confirmation_before_filesystem(self):
         with patch("nexus_exchange.genesis_diagnostic.TemporaryDirectory") as directory:
             for value in (None,False,1,"true"):

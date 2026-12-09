@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 
 from . import sam_search
@@ -280,6 +281,16 @@ def run_diagnostic(*,confirmed=None):
         backup=root/"backup"
         restored=root/"restored"
         manifest=create_backup(directory,backup,confirmed=True)
+        # Exercise recovery rejection on a separate owned copy, leaving the
+        # original snapshot available for the positive restore below.
+        damaged=copytree(backup,root/"damaged-backup")
+        with (damaged/"events.sqlite3").open("ab") as handle:
+            handle.write(b"owned-diagnostic-corruption")
+        rejected=root/"rejected-restore"
+        _denied(lambda:verify_backup(damaged),ValueError)
+        _denied(lambda:restore_backup(damaged,rejected,confirmed=True),ValueError)
+        _check(not rejected.exists(),"DAMAGED_RESTORE_NO_OUTPUT")
+        _check(verify_backup(backup)==manifest,"ORIGINAL_BACKUP_UNCHANGED")
         recovery=restore_backup(backup,restored,confirmed=True)
         pass_check("CORRESPONDENCE_BACKUP_INVENTORY",
             {"operator.sqlite3","operator-recipients.sqlite3","operator-threads.sqlite3"}
