@@ -292,6 +292,18 @@ def verify_backup(directory):
                                  validate_journal=manifest["format"]==REPORT_FORMAT)
         if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
             raise ValueError("backup halt state mismatch")
+    # Semantic checks open SQLite separately from the first byte pass. Detect
+    # observed drift during those checks, including changes to earlier files.
+    # This is bounded revalidation, not an atomic hostile-filesystem snapshot.
+    for row in manifest["files"]:
+        observed,_=_stream(path/row["name"],_maximum(row["name"]))
+        if observed!={k:row[k] for k in ("bytes","sha256")}:
+            raise ValueError("backup file changed during verification")
+    _,final_raw=_stream(path/MANIFEST,MAX_MANIFEST_BYTES,retain=True)
+    if final_raw!=raw:
+        raise ValueError("backup manifest changed during verification")
+    if _scan(path,backup=True,include_report=manifest["format"]==REPORT_FORMAT)!=[row["name"] for row in manifest["files"]]:
+        raise ValueError("backup inventory changed during verification")
     return manifest
 
 

@@ -101,6 +101,50 @@ class DatabaseBackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_backup(self.backup)
 
+    def test_verification_rejects_earlier_database_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/"events.sqlite3"
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b"owned drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"backup file changed during verification"):
+                verify_backup(self.backup)
+        self.assertTrue(target.read_bytes().endswith(b"owned drift"))
+
+    def test_verification_rejects_manifest_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/MANIFEST
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b" ")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"backup manifest changed during verification"):
+                verify_backup(self.backup)
+        self.assertTrue(target.read_bytes().endswith(b" "))
+
+    def test_verification_rejects_inventory_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/"unexpected.txt"
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                target.write_bytes(b"owned drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"unexpected file in backup directory"):
+                verify_backup(self.backup)
+        self.assertEqual(target.read_bytes(),b"owned drift")
+
     def test_failed_copy_removes_only_new_owned_files(self):
         with patch("nexus_exchange.database_backup._copy_new",side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):
