@@ -170,6 +170,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     if type(now) is not datetime or now.utcoffset() is None:
         raise ValueError("aware clock required")
     now=now.astimezone(timezone.utc)
+    last_observed=now
     base=query.parameters(now)
     request=_request if transport is None else transport
     cursor=None
@@ -215,7 +216,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
             if type(observed) is not datetime or observed.utcoffset() is None:
                 raise ValueError("invalid retrieval time")
             observed=observed.astimezone(timezone.utc)
-            if observed<now:
+            if observed<last_observed:
                 raise ValueError("clock moved backward")
             for item in releases:
                 lead=_notice(item,observed)
@@ -235,6 +236,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                     raise ValueError("repeated or empty continuation")
                 seen_cursors.add(cursor)
             digests.append(hashlib.sha256(raw).hexdigest())
+            last_observed=observed
         except (ValueError,TypeError,KeyError,RecursionError,UnicodeError,OverflowError):
             raise SearchError("FTS_RESPONSE_INVALID_OR_INCONSISTENT") from None
         if cursor is None:

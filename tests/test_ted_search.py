@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import date,datetime,timezone
+from datetime import date,datetime,timezone,timedelta
 from unittest.mock import Mock,patch
 from nexus_exchange.governor import Action,decide,decide_ted_read
 from nexus_exchange.ted_search import (TedQuery,search,notice_url,_request,
@@ -127,6 +127,36 @@ class TedTests(unittest.TestCase):
         self.assertEqual(result["returned"],0)
         self.assertFalse(result["truncated"])
         self.assertEqual(len(result["page_sha256"][0]),64)
+
+
+    def test_rejects_first_page_clock_rollback(self):
+        with self.assertRaisesRegex(SearchError,"TED_RESPONSE_INVALID_OR_INCONSISTENT"):
+            self.evaluate(Mock(return_value=(200,page([notice()]))),
+                          clock=Mock(side_effect=[NOW,NOW-timedelta(seconds=1)]))
+
+    def test_rejects_inter_page_clock_rollback(self):
+        first=[notice(i+1) for i in range(PAGE_SIZE)]
+        transport=Mock(side_effect=[(200,page(first,PAGE_SIZE+1)),
+                                    (200,page([notice(PAGE_SIZE+1)],PAGE_SIZE+1))])
+        with self.assertRaisesRegex(SearchError,"TED_RESPONSE_INVALID_OR_INCONSISTENT"):
+            self.evaluate(transport,clock=Mock(side_effect=[
+                NOW,NOW+timedelta(seconds=2),NOW+timedelta(seconds=1)]))
+        self.assertEqual(transport.call_count,2)
+
+    def test_allows_equal_and_forward_page_observations(self):
+        first=[notice(i+1) for i in range(PAGE_SIZE)]
+        for offset in (0,1):
+            with self.subTest(offset=offset):
+                observed=NOW+timedelta(seconds=2)
+                later=observed+timedelta(seconds=offset)
+                transport=Mock(side_effect=[(200,page(first,PAGE_SIZE+1)),
+                                            (200,page([notice(PAGE_SIZE+1)],PAGE_SIZE+1))])
+                report=self.evaluate(transport,clock=Mock(side_effect=[NOW,observed,later]))
+                stamps={row["notice_id"]:row["retrieved_at"] for row in report["leads"]}
+                self.assertEqual(stamps["1-2026"],observed.isoformat())
+                self.assertEqual(stamps[f"{PAGE_SIZE+1}-2026"],later.isoformat())
+                self.assertEqual(report["returned"],PAGE_SIZE+1)
+                self.assertFalse(report["truncated"])
 
     def test_fixed_origin_no_redirect(self):
         with patch("nexus_exchange.ted_search.http.client.HTTPSConnection") as factory:
