@@ -69,7 +69,16 @@ class NativeStagedChildTests(unittest.TestCase):
     def test_claimed_job_member_receipt_drift_during_write_drains_without_eof(self):
         self._exercise(cancel=False, claimed=True, drift=True)
 
-    def _exercise(self, *, cancel, claimed=False, drift=False):
+    def test_admitted_job_member_receives_real_ledger_frame(self):
+        self._exercise(cancel=False, claimed=True, admitted=True)
+
+    def test_admitted_job_member_cancelled_before_resume(self):
+        self._exercise(cancel=True, claimed=True, admitted=True)
+
+    def test_admitted_job_member_claim_drift_during_write(self):
+        self._exercise(cancel=False, claimed=True, drift=True, admitted=True)
+
+    def _exercise(self, *, cancel, claimed=False, drift=False, admitted=False):
         import ctypes
         from ctypes import wintypes
         import msvcrt
@@ -108,6 +117,12 @@ class NativeStagedChildTests(unittest.TestCase):
             self.addCleanup(db.close)
             marker.initialize(db)
             initialize_dispatch_claims(db)
+            if admitted:
+                from nexus_exchange.ollama_worker_admission import initialize_worker_bindings
+                from nexus_exchange.ollama_staged_admission import _create_admitted_staged_worker
+                from nexus_exchange.ollama_binding_recovery import require_active_worker_binding
+                from nexus_exchange.windows_worker_admitted import _bind_admitted_staged_member
+                initialize_worker_bindings(db)
             store = AdvisoryAttemptStore(Path(root.name) / 'ledger.sqlite3')
             self.addCleanup(store.db.close)
             original = snapshot(held=True, reference=True)
@@ -193,9 +208,22 @@ class NativeStagedChildTests(unittest.TestCase):
                 sys.executable, '-I', '-S', '-c', _CHILD, 'handle', str(inherited),
                 sha256(frame).hexdigest(), str(len(frame))]))
             environment = ctypes.create_unicode_buffer('SystemRoot=' + os.environ['SystemRoot'] + '\0\0')
-            require(create(sys.executable, command, None, None, True,
-                           0x00000004 | 0x08000000 | 0x00000400 | 0x00080000,
-                           environment, None, ctypes.byref(startup), ctypes.byref(info)))
+            def create_suspended():
+                require(create(sys.executable, command, None, None, True,
+                               0x00000004 | 0x08000000 | 0x00000400 | 0x00080000,
+                               environment, None, ctypes.byref(startup), ctypes.byref(info)))
+
+            if admitted:
+                _create_admitted_staged_worker(db, store, ticket, frame, pin,
+                    create_suspended=create_suspended, approved=True, halt_check=lambda: False)
+                replay = Mock()
+                with self.assertRaises(PermissionError):
+                    _create_admitted_staged_worker(db, store, ticket, frame, pin,
+                        create_suspended=replay, approved=True, halt_check=lambda: False)
+                replay.assert_not_called()
+                before = db.total_changes, store.db.total_changes
+            else:
+                create_suspended()
             handle, inherited = inherited, None
             _winapi.CloseHandle(handle)
             reader.close()
@@ -208,7 +236,14 @@ class NativeStagedChildTests(unittest.TestCase):
             worker = dict(job=lifecycle, process_handle=info.process,
                 thread_handle=info.thread, contains=contains, resume=native_resume,
                 exited=exited, timeout_ms=10000)
-            if claimed:
+            if admitted:
+                durable_halt = Mock(return_value=False)
+                runner, latch = _bind_admitted_staged_member(marker_db=db,
+                    store=store, ticket=ticket, halt_check=durable_halt,
+                    frame=frame, expected_body_sha256=pin, write_chunk=write,
+                    close_writer=close_writer, send_timeout_ms=5000,
+                    approved=True, **worker)
+            elif claimed:
                 durable_halt = Mock(return_value=False)
                 runner, latch, inspect = _bind_staged_claimed_member(marker_db=db,
                     store=store, ticket=ticket, halt_check=durable_halt,
@@ -256,7 +291,21 @@ class NativeStagedChildTests(unittest.TestCase):
             runner._require_drained()
             self.assertEqual(lifecycle.active(), 0)
             self.assertTrue(exited(info.process))
-            if claimed:
+            if admitted:
+                marker.require_armed(db, ticket['reservation_id'])
+                store.require_reserved_ticket(ticket)
+                after_receipt = inspect_armed_dispatch(db, ticket)
+                if drift:
+                    with self.assertRaises(PermissionError):
+                        require_active_worker_binding(db, ticket, pin)
+                    self.assertEqual(after_receipt, dict(receipt, body_sha256='f'*64))
+                    self.assertEqual((db.total_changes, store.db.total_changes),
+                                     (before[0]+1, before[1]))
+                else:
+                    require_active_worker_binding(db, ticket, pin)
+                    self.assertEqual(after_receipt, receipt)
+                    self.assertEqual((db.total_changes, store.db.total_changes), before)
+            elif claimed:
                 marker.require_armed(db, ticket['reservation_id'])
                 store.require_reserved_ticket(ticket)
                 after_receipt = inspect_armed_dispatch(db, ticket)

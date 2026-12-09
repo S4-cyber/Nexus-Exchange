@@ -29,3 +29,29 @@ def consume_staged_worker_admission(db, store, ticket, frame, expected_body_sha2
     store.require_reserved_ticket(pinned)
     require_active_worker_binding(db, pinned, expected_body_sha256)
     _require_running(halt_check)
+
+
+def _create_admitted_staged_worker(db, store, ticket, frame, expected_body_sha256, *,
+                                    create_suspended, approved=None, halt_check=None):
+    """Private owner-side bridge from durable admission to one creation callback.
+
+    The trusted exclusive owner must supply a fixed suspended, contained
+    creation operation and retain its original handles even on an exception.
+    It must terminate, drain and quarantine on any failure. A callback return
+    is not OS proof of creation, suspension, containment or server drain.
+    Never retry a consumed slot. No runtime entry point or authority is granted.
+    """
+    if approved is not True or not callable(halt_check):
+        raise PermissionError('explicit worker creation consent required')
+    if not callable(create_suspended) or type(ticket) is not dict:
+        raise TypeError('owned creation operation and ticket required')
+    pinned = dict(ticket)
+    consume_staged_worker_admission(db, store, pinned, frame, expected_body_sha256,
+                                    approved=True, halt_check=halt_check)
+    _require_running(halt_check)
+    create_suspended()
+    _require_running(halt_check)
+    require_active_worker_binding(db, pinned, expected_body_sha256)
+    store.require_reserved_ticket(pinned)
+    require_active_worker_binding(db, pinned, expected_body_sha256)
+    _require_running(halt_check)
