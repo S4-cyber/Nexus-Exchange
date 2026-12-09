@@ -82,10 +82,13 @@ class _Job:
                 type(process_handle) is not int or process_handle <= 0):
             raise JobDenied('JOB_ASSIGN_DENIED')
         self._assignment_attempted = True
+        handle = self._handle
         try:
-            self._api.assign(self._handle, process_handle)
+            self._api.assign(handle, process_handle)
         except Exception:
             raise JobDenied('JOB_ASSIGN_FAILED') from None
+        if self._handle != handle:
+            raise JobDenied('JOB_ASSIGN_FAILED')
         self._assigned = True
 
     def adopt_created_member(self, process_handle, *, contains):
@@ -114,10 +117,13 @@ class _Job:
         self._require_owner()
         if self._handle is None or not self._assigned:
             raise JobDenied('JOB_NOT_ASSIGNED')
+        handle = self._handle
         try:
-            count = self._api.active(self._handle)
+            count = self._api.active(handle)
         except Exception:
             raise JobDenied('JOB_QUERY_FAILED') from None
+        if self._handle != handle:
+            raise JobDenied('JOB_QUERY_FAILED')
         if type(count) is not int or not 0 <= count <= 0xffffffff:
             raise JobDenied('JOB_QUERY_FAILED')
         return count
@@ -126,10 +132,13 @@ class _Job:
         self._require_owner()
         if self._handle is None or not self._assigned:
             raise JobDenied('JOB_NOT_ASSIGNED')
+        handle = self._handle
         try:
-            self._api.terminate(self._handle)
+            self._api.terminate(handle)
         except Exception:
             raise JobDenied('JOB_TERMINATE_FAILED') from None
+        if self._handle != handle:
+            raise JobDenied('JOB_TERMINATE_FAILED')
         self._terminated = True
 
     def wait_empty(self, timeout_ms, *, exited=None):
@@ -137,7 +146,10 @@ class _Job:
         self._require_owner()
         if self._handle is None or not self._terminated:
             raise JobDenied('JOB_TERMINATION_NOT_REQUESTED')
+        handle = self._handle
         _wait_empty(self.active, timeout_ms, exited=exited)
+        if self._handle != handle:
+            raise JobDenied('JOB_EXIT_UNCONFIRMED')
 
     def _bind_exit_observer(self, process_handle, *, exited):
         """Bind one private observer before termination, never a reusable grant.
