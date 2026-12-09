@@ -51,6 +51,29 @@ class GenesisDiagnosticTests(unittest.TestCase):
         self.assertEqual(first["report_sha256"],
             _digest(_json({k:v for k,v in first.items() if k!="report_sha256"})))
 
+    def test_diagnostic_rejects_export_boundary_that_ignores_pins(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real=RuntimeGuard.export_scoped_service_files
+        def bypass(guard,plan_id,**kwargs):
+            pins=kwargs["expected_pins"]
+            if pins["expected_artifact"]=="0"*64:
+                return {"exported":True}
+            return real(guard,plan_id,**kwargs)
+        with patch.object(RuntimeGuard,"export_scoped_service_files",bypass):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
+
+    def test_diagnostic_rejects_export_boundary_that_ignores_confirmation(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real=RuntimeGuard.export_scoped_service_files
+        def bypass(guard,plan_id,**kwargs):
+            if kwargs["confirmed"] is False:
+                return {"exported":True}
+            return real(guard,plan_id,**kwargs)
+        with patch.object(RuntimeGuard,"export_scoped_service_files",bypass):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
+
     def test_requires_exact_confirmation_before_filesystem(self):
         with patch("nexus_exchange.genesis_diagnostic.TemporaryDirectory") as directory:
             for value in (None,False,1,"true"):

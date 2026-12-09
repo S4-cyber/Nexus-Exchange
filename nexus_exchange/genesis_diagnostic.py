@@ -227,6 +227,16 @@ def run_diagnostic(*,confirmed=None):
                 and scoped["sample"]==preview and scoped["external_authority"] is False)
             scoped_pins=preview_pins(scoped["sample"])
             scoped_output=directory/"owned-scoped-output.csv"
+            # Negative controls exercise the real export boundary before any file is published.
+            denied_output=directory/"owned-denied-output.csv"
+            wrong_pins=dict(scoped_pins,expected_artifact="0"*64)
+            _denied(lambda:guard.export_scoped_service_files(plan_id,**scoped_args,
+                destination_path=denied_output,expected_pins=wrong_pins),ValueError)
+            _check(not denied_output.exists(),"SCOPED_CHANGED_PIN_NO_OUTPUT")
+            _denied(lambda:guard.export_scoped_service_files(plan_id,
+                **dict(scoped_args,confirmed=False),destination_path=denied_output,
+                expected_pins=scoped_pins),PermissionError)
+            _check(not denied_output.exists(),"SCOPED_UNCONFIRMED_NO_OUTPUT")
             receipt=guard.export_scoped_service_files(plan_id,**scoped_args,
                 destination_path=scoped_output,expected_pins=scoped_pins)
             pass_check("SCOPED_LOCAL_EXPORT",receipt["review_scope_sha256"]==service_scope
