@@ -209,10 +209,14 @@ class NativeStagedChildTests(unittest.TestCase):
                 thread_handle=info.thread, contains=contains, resume=native_resume,
                 exited=exited, timeout_ms=10000)
             if claimed:
-                runner, latch = _bind_staged_claimed_member(marker_db=db,
-                    store=store, ticket=ticket, halt_check=lambda: False,
+                durable_halt = Mock(return_value=False)
+                runner, latch, inspect = _bind_staged_claimed_member(marker_db=db,
+                    store=store, ticket=ticket, halt_check=durable_halt,
                     frame=frame, expected_body_sha256=pin, write_chunk=write,
-                    close_writer=close_writer, send_timeout_ms=5000, **worker)
+                    close_writer=close_writer, send_timeout_ms=5000,
+                    with_recovery=True, **worker)
+                with self.assertRaises(WorkerRunDenied):
+                    inspect()
             else:
                 latch = _CancellationLatch(lambda: False)
                 runner = _BoundWorkerRun.bind_created_member(latch=latch, **worker)
@@ -256,6 +260,24 @@ class NativeStagedChildTests(unittest.TestCase):
                 marker.require_armed(db, ticket['reservation_id'])
                 store.require_reserved_ticket(ticket)
                 after_receipt = inspect_armed_dispatch(db, ticket)
+                # A cooperative cancellation is not a durable halt. Recovery
+                # is read-only, owner-bound and available only after drain.
+                with self.assertRaises(PermissionError):
+                    inspect()
+                durable_halt.return_value = True
+                if drift:
+                    with self.assertRaises(PermissionError):
+                        inspect()
+                else:
+                    report = inspect()
+                    self.assertEqual(report['body_sha256'], pin)
+                    self.assertEqual(report['reservation_id'], ticket['reservation_id'])
+                    self.assertEqual(report['ledger_state'], 'RESERVED')
+                    self.assertEqual(report['claim_state'], 'CLAIM_RECORDED')
+                    self.assertIs(report['requires_reconciliation'], True)
+                    for flag in ('dispatch_permitted', 'worker_drained', 'clear_permitted',
+                                 'retry_permitted', 'external_authority'):
+                        self.assertIs(report[flag], False)
                 if drift:
                     self.assertEqual(after_receipt, dict(receipt, body_sha256='f'*64))
                     self.assertEqual((db.total_changes, store.db.total_changes),

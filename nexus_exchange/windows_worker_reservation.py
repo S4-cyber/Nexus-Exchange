@@ -173,7 +173,8 @@ def _bind_claimed_member_with_recovery(*, marker_db, store, ticket, halt_check,
 
 def _bind_staged_claimed_member(*, marker_db, store, ticket, halt_check,
                                 frame, expected_body_sha256, write_chunk,
-                                close_writer, send_timeout_ms=5000, **worker):
+                                close_writer, send_timeout_ms=5000,
+                                with_recovery=False, **worker):
     """Attach an exact acquired frame to one existing claimed worker lifecycle.
 
     The same durable claim and halt latch guard resume and every send. The
@@ -181,9 +182,13 @@ def _bind_staged_claimed_member(*, marker_db, store, ticket, halt_check,
     handles, close/terminate after failure, and never recreate the attempt.
     This does not prove authenticated delivery or server drain; no new
     process creation, claim acquisition, model call or authority is provided.
+    With recovery enabled, also return the same runner's halted read-only
+    inspection; it does not establish separate model-server drain.
     """
     from .ollama_staging import open_staged_generate
 
+    if type(with_recovery) is not bool:
+        raise TypeError('explicit recovery selection required')
     if type(ticket) is not dict:
         raise TypeError('owned advisory ticket required')
     if not callable(write_chunk) or not callable(close_writer):
@@ -192,9 +197,10 @@ def _bind_staged_claimed_member(*, marker_db, store, ticket, halt_check,
         raise ValueError('invalid staged send budget')
     pinned = dict(ticket)
     body = open_staged_generate(frame, pinned, expected_body_sha256)
-    runner, latch = _bind_claimed_member(marker_db=marker_db, store=store,
+    bind = _bind_claimed_member_with_recovery if with_recovery else _bind_claimed_member
+    bound = bind(marker_db=marker_db, store=store,
         ticket=pinned, halt_check=halt_check, prepared_body=body, **worker)
-    runner._attach_staged_send(frame=frame, ticket=pinned,
+    bound[0]._attach_staged_send(frame=frame, ticket=pinned,
         expected_body_sha256=expected_body_sha256, write_chunk=write_chunk,
         close_writer=close_writer, timeout_ms=send_timeout_ms)
-    return runner, latch
+    return bound
