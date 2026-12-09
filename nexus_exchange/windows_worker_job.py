@@ -103,9 +103,20 @@ class _Job:
             raise JobDenied('JOB_ASSIGN_DENIED')
         self._assignment_attempted = True
         handle = self._handle
+        def guarded(callback, *args):
+            if self._handle != handle:
+                raise JobDenied('JOB_CREATION_DENIED')
+            value = callback(*args)
+            if self._handle != handle:
+                raise JobDenied('JOB_CREATION_DENIED')
+            return value
+
         try:
-            verify_created_member(handle, process_handle, contains=contains,
-                                  active=self._api.active)
+            verify_created_member(
+                handle, process_handle,
+                contains=lambda *args: guarded(contains, *args),
+                active=lambda *args: guarded(self._api.active, *args),
+            )
         except Exception:
             raise JobDenied('JOB_CREATION_DENIED') from None
         if self._handle != handle:
