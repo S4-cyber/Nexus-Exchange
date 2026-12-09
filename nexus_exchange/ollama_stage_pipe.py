@@ -1,8 +1,9 @@
-"""Private bounded adapter for an already owned nonblocking binary pipe.
+"""Private bounded adapter and local factory for nonblocking binary pipes.
 
-No pipe creation, mode changes, descriptor duplication, child launch or model
-calls. The trusted owner must transfer an original exclusive descriptor, keep
-it binary and prevent aliases, external close/reuse and concurrent mode changes.
+No descriptor duplication, child launch or model calls. The factory creates
+only a fresh anonymous pair; the adapter also accepts an already owned original
+descriptor. The trusted owner must prevent aliases, external close/reuse and
+concurrent mode changes and keep descriptors binary.
 Metadata is only a drift check, not identity or authentication (especially on
 Windows). Uncertain I/O is terminal; no replay or automatic descriptor repair.
 """
@@ -118,3 +119,43 @@ class _OwnedPipeEndpoint:
             raise PermissionError('owned pipe close unconfirmed') from None
         finally:
             self._busy = False
+
+
+def _create_owned_pipe_pair():
+    """Create one private binary nonblocking anonymous pipe, or deny.
+
+    Publish neither endpoint until both are configured and admitted. Only
+    fresh descriptors are changed; no inheritable handles, child creation,
+    dispatch or authority. On setup failure attempt each original close once;
+    an uncertain close requires owner reconciliation, never automatic retry.
+    The owner must retain both ends and arrange independent child-handle
+    inheritance and lifetime separately. This is not a process sandbox.
+    """
+    if not _supported():
+        raise PermissionError('nonblocking pipe runtime unsupported')
+    owned = ()
+    try:
+        owned = os.pipe()
+        read_fd, write_fd = owned
+        if any(os.get_inheritable(fd) is not False for fd in owned):
+            raise PermissionError('fresh private pipe required')
+        for fd in owned:
+            if os.name == 'nt':
+                import msvcrt
+                msvcrt.setmode(fd, os.O_BINARY)
+            os.set_blocking(fd, False)
+        reader = _OwnedPipeEndpoint(read_fd, direction='read')
+        writer = _OwnedPipeEndpoint(write_fd, direction='write')
+        return reader, writer
+    except BaseException as exc:
+        uncertain = False
+        for fd in owned:
+            try:
+                os.close(fd)
+            except BaseException:
+                uncertain = True
+        if uncertain:
+            raise PermissionError('owned pipe setup cleanup unconfirmed') from None
+        if isinstance(exc, Exception):
+            raise PermissionError('owned pipe setup denied') from None
+        raise

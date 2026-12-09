@@ -171,23 +171,11 @@ class WorkerStageTests(unittest.TestCase):
         self.runner._require_drained()
 
     def test_owned_nonblocking_pipe_adapter_joined_to_staged_worker(self):
-        from nexus_exchange.ollama_stage_pipe import _OwnedPipeEndpoint, _supported
+        from nexus_exchange.ollama_stage_pipe import _create_owned_pipe_pair, _supported
         if not _supported():
             self.skipTest('Windows pipe nonblocking support requires Python 3.12')
-        read_fd, write_fd = os.pipe()
-        remaining = {read_fd, write_fd}
-        self.addCleanup(lambda: [os.close(fd) for fd in remaining])
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.setmode(read_fd, os.O_BINARY)
-            msvcrt.setmode(write_fd, os.O_BINARY)
-        os.set_blocking(read_fd, False)
-        os.set_blocking(write_fd, False)
-        reader = _OwnedPipeEndpoint(read_fd, direction='read')
-        remaining.remove(read_fd)
+        reader, writer = _create_owned_pipe_pair()
         self.addCleanup(reader.close)
-        writer = _OwnedPipeEndpoint(write_fd, direction='write')
-        remaining.remove(write_fd)
         self.addCleanup(writer.close)
         self.assertIsNone(reader.read_chunk(1))
         self.assertLess(len(self.frame), 512)
