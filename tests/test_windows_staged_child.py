@@ -60,7 +60,16 @@ class NativeStagedChildTests(unittest.TestCase):
     def test_created_job_member_cancelled_before_resume_transfers_nothing(self):
         self._exercise(cancel=True)
 
-    def _exercise(self, *, cancel):
+    def test_claimed_job_member_receives_real_ledger_staged_frame(self):
+        self._exercise(cancel=False, claimed=True)
+
+    def test_claimed_job_member_cancelled_before_resume_preserves_claim(self):
+        self._exercise(cancel=True, claimed=True)
+
+    def test_claimed_job_member_receipt_drift_during_write_drains_without_eof(self):
+        self._exercise(cancel=False, claimed=True, drift=True)
+
+    def _exercise(self, *, cancel, claimed=False, drift=False):
         import ctypes
         from ctypes import wintypes
         import msvcrt
@@ -79,6 +88,42 @@ class NativeStagedChildTests(unittest.TestCase):
         body = bytes(range(256)) * 256
         pin = sha256(body).hexdigest()
         frame = staging._frame(staging._ticket_prefix(ticket), body, pin)
+        if claimed:
+            import sqlite3
+            from datetime import timedelta
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from nexus_exchange import advisory_launch_marker as marker
+            from nexus_exchange.advisory_attempts import AdvisoryAttemptStore
+            from nexus_exchange.ollama_armed import (
+                initialize_dispatch_claims, inspect_armed_dispatch)
+            from nexus_exchange.windows_worker_reservation import _bind_staged_claimed_member
+            from test_context_packet import snapshot, NOW
+            from test_advisory_current_scope_integration import refresh
+            from test_local_advisory_integration import MODEL
+
+            root = TemporaryDirectory()
+            self.addCleanup(root.cleanup)
+            db = sqlite3.connect(Path(root.name) / 'events.sqlite3', isolation_level=None)
+            self.addCleanup(db.close)
+            marker.initialize(db)
+            initialize_dispatch_claims(db)
+            store = AdvisoryAttemptStore(Path(root.name) / 'ledger.sqlite3')
+            self.addCleanup(store.db.close)
+            original = snapshot(held=True, reference=True)
+            current_snapshot = refresh(original)
+            reserved = store.reserve(original, MODEL, now=NOW, approved=True, halted=False)
+            ticket = reserved['ticket']
+            marker.arm(db, ticket['reservation_id'])
+            frame, pin = staging.claim_and_stage_generate(db, store, ticket,
+                original, current_snapshot, 'qwen3:14b', MODEL,
+                now=NOW+timedelta(microseconds=100), approved=True,
+                halt_check=lambda: False)
+            before = db.total_changes, store.db.total_changes
+            receipt = inspect_armed_dispatch(db, ticket)
+            self.assertEqual(receipt['body_sha256'], pin)
+            self.assertEqual(receipt['state'], 'CLAIM_RECORDED')
+
         reader, writer = _create_owned_pipe_pair()
         self.addCleanup(reader.close)
         self.addCleanup(writer.close)
@@ -157,27 +202,67 @@ class NativeStagedChildTests(unittest.TestCase):
             lifecycle = _Job(api, job)
             lifecycle.adopt_created_member(info.process, contains=contains)
             self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
-            latch = _CancellationLatch(lambda: False)
             native_resume = Mock(side_effect=resume)
             write = Mock(side_effect=writer.write_chunk)
-            runner = _BoundWorkerRun.bind_created_member(job=lifecycle,
-                process_handle=info.process, thread_handle=info.thread, contains=contains,
-                resume=native_resume, exited=exited, latch=latch, timeout_ms=10000)
-            runner._attach_staged_send(frame=frame, ticket=ticket, expected_body_sha256=pin,
-                write_chunk=write, close_writer=writer.close, timeout_ms=5000)
+            close_writer = Mock(side_effect=writer.close)
+            worker = dict(job=lifecycle, process_handle=info.process,
+                thread_handle=info.thread, contains=contains, resume=native_resume,
+                exited=exited, timeout_ms=10000)
+            if claimed:
+                runner, latch = _bind_staged_claimed_member(marker_db=db,
+                    store=store, ticket=ticket, halt_check=lambda: False,
+                    frame=frame, expected_body_sha256=pin, write_chunk=write,
+                    close_writer=close_writer, send_timeout_ms=5000, **worker)
+            else:
+                latch = _CancellationLatch(lambda: False)
+                runner = _BoundWorkerRun.bind_created_member(latch=latch, **worker)
+                runner._attach_staged_send(frame=frame, ticket=ticket, expected_body_sha256=pin,
+                    write_chunk=write, close_writer=close_writer, timeout_ms=5000)
+            changed = []
+            if drift:
+                def write_then_change(chunk):
+                    count = writer.write_chunk(chunk)
+                    if count is not None:
+                        db.execute('UPDATE main.advisory_dispatch_v1 SET body_sha256=? '
+                                   'WHERE reservation_id=?', ('f'*64, ticket['reservation_id']))
+                        changed.append(count)
+                    return count
+                write.side_effect = write_then_change
             if cancel:
                 latch.request()
                 self.assertEqual(runner.run(approved=True), 'CANCELLED')
                 native_resume.assert_not_called()
                 write.assert_not_called()
+                close_writer.assert_not_called()
+            elif drift:
+                with self.assertRaises(WorkerRunDenied):
+                    runner.run(approved=True)
+                native_resume.assert_called_once_with(info.thread)
+                self.assertEqual(len(changed), 1)
+                self.assertGreater(changed[0], 0)
+                self.assertTrue(latch.halted())
+                close_writer.assert_not_called()
+                self.assertFalse(writer._closed)
             else:
                 self.assertEqual(runner.run(approved=True), 'EXIT_OBSERVED')
                 native_resume.assert_called_once_with(info.thread)
                 self.assertEqual(_winapi.GetExitCodeProcess(info.process), 0)
                 self.assertTrue(writer._closed)
+                close_writer.assert_called_once_with()
             runner._require_drained()
             self.assertEqual(lifecycle.active(), 0)
             self.assertTrue(exited(info.process))
+            if claimed:
+                marker.require_armed(db, ticket['reservation_id'])
+                store.require_reserved_ticket(ticket)
+                after_receipt = inspect_armed_dispatch(db, ticket)
+                if drift:
+                    self.assertEqual(after_receipt, dict(receipt, body_sha256='f'*64))
+                    self.assertEqual((db.total_changes, store.db.total_changes),
+                                     (before[0]+1, before[1]))
+                else:
+                    self.assertEqual(after_receipt, receipt)
+                    self.assertEqual((db.total_changes, store.db.total_changes), before)
             with self.assertRaises(WorkerRunDenied):
                 runner.run(approved=True)
         finally:
