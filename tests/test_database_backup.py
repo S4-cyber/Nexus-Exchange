@@ -145,6 +145,41 @@ class DatabaseBackupTests(unittest.TestCase):
                 verify_backup(self.backup)
         self.assertEqual(target.read_bytes(),b"owned drift")
 
+    def test_restore_rejects_earlier_destination_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.dest/"events.sqlite3"
+        original=(self.backup/"events.sqlite3").read_bytes()
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if path.parent==self.dest and name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b"owned restore drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"restored file changed during verification"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((self.backup/"events.sqlite3").read_bytes(),original)
+        self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
+
+    def test_restore_rejects_destination_drift_during_final_source_verification(self):
+        self.create(build_id="a"*40)
+        original=(self.backup/"events.sqlite3").read_bytes()
+        target=self.dest/"events.sqlite3"
+        def change(path):
+            result=verify_backup(path)
+            if self.dest.exists():
+                with target.open("ab") as handle:
+                    handle.write(b"owned late drift")
+            return result
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"restored file changed during verification"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((self.backup/"events.sqlite3").read_bytes(),original)
+        self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
+
     def test_failed_copy_removes_only_new_owned_files(self):
         with patch("nexus_exchange.database_backup._copy_new",side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):

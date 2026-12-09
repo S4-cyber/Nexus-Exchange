@@ -401,6 +401,15 @@ def restore_backup(source,destination,*,confirmed=None):
                 raise ValueError("restored halt state mismatch")
         if verify_backup(source)!=manifest or _scan(destination,include_report=manifest["format"]==REPORT_FORMAT)!=[r["name"] for r in manifest["files"]]:
             raise ValueError("restore inventory changed")
+        # Later semantic checks and source revalidation can take time. Rehash
+        # every destination file before reporting success, not just at copy.
+        # Bounded drift detection on a cooperating filesystem, not isolation.
+        for row in manifest["files"]:
+            observed,_=_stream(destination/row["name"],_maximum(row["name"]))
+            if observed!={k:row[k] for k in ("bytes","sha256")}:
+                raise ValueError("restored file changed during verification")
+        if sorted(entry.name for entry in destination.iterdir())!=[r["name"] for r in manifest["files"]]:
+            raise ValueError("restore inventory changed")
         # Lock file is deliberately not copied; RuntimeGuard creates it on
         # first launch and persists halted startup before any operation.
         return dict(backup_manifest_sha256=manifest["manifest_sha256"],
