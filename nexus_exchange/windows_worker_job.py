@@ -70,6 +70,7 @@ class _Job:
         self._recovery_bound = False
         self._owner = current_thread()
         self._resume_bound = False
+        self._close_uncertain = False
 
     def _require_owner(self):
         if current_thread() is not self._owner:
@@ -259,10 +260,23 @@ class _Job:
             self._observing_exit = False
 
     def close(self):
+        """Consume the owned handle before a potentially ambiguous OS close.
+
+        Never retry an uncertain close: the numeric handle may have been
+        released and recycled. The coordinator must retain quarantine and
+        independently reconcile the original process; this is not drain proof.
+        """
         self._require_owner()
-        if self._handle is not None:
-            try:
-                self._api.close(self._handle)
-            except Exception:
-                raise JobDenied('JOB_CLOSE_FAILED') from None
-            self._handle = None
+        if self._close_uncertain:
+            raise JobDenied('JOB_CLOSE_UNCONFIRMED')
+        if self._handle is None:
+            return
+        handle = self._handle
+        self._close_uncertain = True
+        self._handle = None
+        try:
+            self._api.close(handle)
+        except Exception:
+            raise JobDenied('JOB_CLOSE_FAILED') from None
+        # BaseException also leaves the handle consumed and uncertainty set.
+        self._close_uncertain = False
