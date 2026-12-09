@@ -109,6 +109,24 @@ def validate_snapshot(db):
     return _schema_present(db) and pending(db)
 
 
+def _require_no_worker_binding(db):
+    """Hold the entire marker database until admitted workers are reconciled.
+
+    A binding row is not evidence of drain. Legacy databases without this
+    optional schema retain their existing behavior; deletion/rollback of
+    the schema cannot be detected by this compatibility guard.
+    """
+    if db.execute("SELECT 1 FROM main.sqlite_master WHERE "
+                  "name='advisory_worker_binding_v1' COLLATE NOCASE LIMIT 1").fetchone() is None:
+        return
+    # Import lazily: worker admission itself depends on this marker module.
+    from .ollama_worker_admission import _require_schema
+    _require_schema(db)
+    # Never decode receipt fields or treat malformed rows as clearance.
+    if db.execute('SELECT 1 FROM main.advisory_worker_binding_v1 LIMIT 1').fetchone() is not None:
+        raise PermissionError('admitted worker cleanup unconfirmed; reconcile without replay')
+
+
 def _live_token(db):
     """Read the durable marker from one initialized live snapshot."""
     _autocommit(db)
@@ -118,6 +136,8 @@ def _live_token(db):
         if not _schema_present(db):
             raise ValueError("missing advisory launch schema")
         result = _read(db)
+        if result is None:
+            _require_no_worker_binding(db)
         db.execute("COMMIT")
         return result
     except BaseException:
@@ -170,6 +190,7 @@ def _mutation(db):
 def arm(db, token):
     _validate(token)
     with _mutation(db):
+        _require_no_worker_binding(db)
         if pending(db):
             raise PermissionError("previous advisory cleanup unconfirmed")
         result = db.execute("INSERT INTO main.advisory_launch_v1 VALUES (1,?)", (token,))
@@ -184,6 +205,7 @@ def clear(db, token):
     with _mutation(db):
         if _read(db) != token:
             raise PermissionError("advisory launch reservation mismatch")
+        _require_no_worker_binding(db)
         result = db.execute("DELETE FROM main.advisory_launch_v1 WHERE slot=1 AND reservation_id=?", (token,))
         if result.rowcount != 1 or pending(db):
             raise PermissionError("advisory launch marker changed")
