@@ -78,7 +78,14 @@ class NativeStagedChildTests(unittest.TestCase):
     def test_admitted_job_member_claim_drift_during_write(self):
         self._exercise(cancel=False, claimed=True, drift=True, admitted=True)
 
-    def _exercise(self, *, cancel, claimed=False, drift=False, admitted=False):
+    def test_scoped_native_delivery(self):
+        self._exercise(cancel=False, claimed=True, admitted=True, scoped=True)
+
+    def test_scoped_partial_creation_cleanup(self):
+        self._exercise(cancel=False, claimed=True, admitted=True, scoped=True, partial=True)
+
+    def _exercise(self, *, cancel, claimed=False, drift=False, admitted=False,
+                  scoped=False, partial=False):
         import ctypes
         from ctypes import wintypes
         import msvcrt
@@ -180,6 +187,41 @@ class NativeStagedChildTests(unittest.TestCase):
         info = _ProcessInfo()
         inherited = None
         initialized = False
+        cleanup_started = False
+        cleanup_observations = []
+
+        def cleanup_native():
+            nonlocal cleanup_started
+            if cleanup_started:
+                raise RuntimeError('fixture cleanup already consumed')
+            cleanup_started = True
+            try:
+                if initialized:
+                    delete(buffer)
+            finally:
+                try:
+                    if inherited is not None:
+                        _winapi.CloseHandle(inherited)
+                finally:
+                    try:
+                        api.close(job)
+                    finally:
+                        try:
+                            if info.process:
+                                try:
+                                    if _winapi.WaitForSingleObject(info.process, 5000) != 0:
+                                        try:
+                                            _winapi.TerminateProcess(info.process, 1)
+                                        except PermissionError as exc:
+                                            if exc.winerror != 5 or _winapi.WaitForSingleObject(info.process, 5000) != 0:
+                                                raise
+                                        self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
+                                    cleanup_observations.append(exited(info.process))
+                                finally:
+                                    _winapi.CloseHandle(info.process)
+                        finally:
+                            if info.thread:
+                                _winapi.CloseHandle(info.thread)
         try:
             # Only a temporary duplicate of the read end is inheritable. The
             # original private endpoints and job are never made inheritable.
@@ -212,6 +254,74 @@ class NativeStagedChildTests(unittest.TestCase):
                 require(create(sys.executable, command, None, None, True,
                                0x00000004 | 0x08000000 | 0x00000400 | 0x00080000,
                                environment, None, ctypes.byref(startup), ctypes.byref(info)))
+
+            if scoped:
+                from nexus_exchange.windows_worker_scope import _AdmittedWorkerScope
+
+                native_resume = Mock(side_effect=resume)
+                write = Mock(side_effect=writer.write_chunk)
+                close_writer = Mock(side_effect=writer.close)
+
+                def scope_create():
+                    nonlocal inherited
+                    create_suspended()
+                    if partial:
+                        raise OSError('fixture partial creation')
+                    handle, inherited = inherited, None
+                    _winapi.CloseHandle(handle)
+                    reader.close()
+                    lifecycle = _Job(api, job)
+                    lifecycle.adopt_created_member(info.process, contains=contains)
+                    self.assertEqual(_winapi.WaitForSingleObject(info.process, 0), 258)
+                    return dict(job=lifecycle, process_handle=info.process,
+                        thread_handle=info.thread, contains=contains, resume=native_resume,
+                        exited=exited, timeout_ms=10000, write_chunk=write,
+                        close_writer=close_writer)
+
+                def scope_cleanup():
+                    try:
+                        if not partial:
+                            self.assertEqual(api.active(job), 0)
+                            self.assertTrue(exited(info.process))
+                            self.assertEqual(_winapi.GetExitCodeProcess(info.process), 0)
+                    finally:
+                        try:
+                            reader.close()
+                        finally:
+                            try:
+                                writer.close()
+                            finally:
+                                cleanup_native()
+                    return True
+
+                scope = _AdmittedWorkerScope(create_suspended=scope_create,
+                                            cleanup_owned=scope_cleanup)
+                def run_scope():
+                    return scope.run(marker_db=db, store=store, ticket=ticket,
+                        frame=frame, expected_body_sha256=pin,
+                        halt_check=lambda: False, approved=True)
+
+                if partial:
+                    with self.assertRaisesRegex(OSError, 'fixture partial creation'):
+                        run_scope()
+                    native_resume.assert_not_called()
+                    write.assert_not_called()
+                    close_writer.assert_not_called()
+                else:
+                    self.assertEqual(run_scope(), 'EXIT_OBSERVED')
+                    native_resume.assert_called_once_with(info.thread)
+                    close_writer.assert_called_once_with()
+                self.assertTrue(cleanup_started)
+                self.assertEqual(cleanup_observations, [True])
+                self.assertTrue(reader._closed)
+                self.assertTrue(writer._closed)
+                with self.assertRaises(WorkerRunDenied):
+                    run_scope()
+                marker.require_armed(db, ticket['reservation_id'])
+                store.require_reserved_ticket(ticket)
+                require_active_worker_binding(db, ticket, pin)
+                self.assertEqual(inspect_armed_dispatch(db, ticket), receipt)
+                return
 
             if admitted:
                 _create_admitted_staged_worker(db, store, ticket, frame, pin,
@@ -337,29 +447,5 @@ class NativeStagedChildTests(unittest.TestCase):
             with self.assertRaises(WorkerRunDenied):
                 runner.run(approved=True)
         finally:
-            try:
-                if initialized:
-                    delete(buffer)
-            finally:
-                try:
-                    if inherited is not None:
-                        _winapi.CloseHandle(inherited)
-                finally:
-                    try:
-                        api.close(job)
-                    finally:
-                        try:
-                            if info.process:
-                                try:
-                                    if _winapi.WaitForSingleObject(info.process, 5000) != 0:
-                                        try:
-                                            _winapi.TerminateProcess(info.process, 1)
-                                        except PermissionError as exc:
-                                            if exc.winerror != 5 or _winapi.WaitForSingleObject(info.process, 5000) != 0:
-                                                raise
-                                        self.assertEqual(_winapi.WaitForSingleObject(info.process, 5000), 0)
-                                finally:
-                                    _winapi.CloseHandle(info.process)
-                        finally:
-                            if info.thread:
-                                _winapi.CloseHandle(info.thread)
+            if not cleanup_started:
+                cleanup_native()

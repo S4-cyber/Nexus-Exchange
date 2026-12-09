@@ -44,18 +44,29 @@ class _AdmittedWorkerScope:
                 raise ValueError('invalid staged send budget')
             pinned = dict(ticket)
             worker = None
+            creation_open = True
+            creation_used = False
 
             def create_once():
-                nonlocal worker
+                nonlocal worker, creation_used
+                if (current_thread() is not self._owner or not creation_open
+                        or creation_used):
+                    raise WorkerRunDenied('WORKER_CREATION_DENIED')
+                creation_used = True
                 created = self._create()
                 if (type(created) is not dict or set(created) not in
                         (_REQUIRED, _REQUIRED | {'drain_ms'})):
                     raise WorkerRunDenied('WORKER_CREATION_INVALID')
                 worker = dict(created)
 
-            _create_admitted_staged_worker(marker_db, store, pinned, frame,
-                expected_body_sha256, create_suspended=create_once,
-                approved=True, halt_check=halt_check)
+            try:
+                _create_admitted_staged_worker(marker_db, store, pinned, frame,
+                    expected_body_sha256, create_suspended=create_once,
+                    approved=True, halt_check=halt_check)
+            finally:
+                creation_open = False
+            if worker is None:
+                raise WorkerRunDenied('WORKER_CREATION_UNCONFIRMED')
             runner, _ = _bind_admitted_staged_member(marker_db=marker_db,
                 store=store, ticket=pinned, frame=frame,
                 expected_body_sha256=expected_body_sha256, halt_check=halt_check,
