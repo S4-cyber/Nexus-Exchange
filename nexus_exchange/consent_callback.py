@@ -1,12 +1,43 @@
 """A single local callback for provider consent, with no request logging."""
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import re
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from .account_providers import REDIRECT
 
 
+def _callback_result(target, hosts, expected):
+    """Reject ambiguous, malformed or non-loopback responses without retaining them."""
+    if (hosts != ['127.0.0.1:54381'] or len(target) > 16384
+            or not target.startswith('/callback?') or '#' in target
+            or not re.fullmatch(r'[!-~]+', target)
+            or re.search(r'%(?![0-9a-fA-F]{2})', target)):
+        return None
+    try:
+        params = parse_qs(urlsplit(target).query, keep_blank_values=True,
+                         strict_parsing=True, encoding='ascii', errors='strict',
+                         max_num_fields=12)
+    except ValueError:
+        return None
+    if any(len(values) != 1 for values in params.values()):
+        return None
+    state = params.get('state', [''])[0]
+    if not state or not state.isascii() or not compare_digest(state, expected):
+        return None
+    if ('code' in params) == ('error' in params):
+        return None
+    if 'code' in params:
+        code = params['code'][0]
+        return ('code', code) if re.fullmatch(r'[!-~]{1,4095}', code) else None
+    error = params['error'][0]
+    return ('denied', None) if re.fullmatch(r'[!-~]{1,256}', error) else None
+
+
 def listener(expected):
+    if type(expected) is not str or not re.fullmatch(r'[!-~]{1,256}', expected):
+        raise ValueError('Invalid local consent state.')
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(0.6)
@@ -16,17 +47,16 @@ def listener(expected):
             pass
 
         def do_GET(self):
-            url = urlsplit(self.path)
-            params = parse_qs(url.query, max_num_fields=12)
-            state = params.get("state", [])
-            valid = (self.headers.get("Host") == "127.0.0.1:54381" and url.path == "/callback"
-                     and len(state) == 1 and state[0].isascii() and compare_digest(state[0], expected))
-            codes = params.get("code", [])
-            if valid and len(codes) == 1 and 0 < len(codes[0]) < 4096:
-                self.server.code = codes[0]
-            elif valid and params.get("error"):
-                self.server.denied = True
-            self.send_response(200 if valid else 400)
+            result = None
+            if not (self.server.code or self.server.denied or self.server.delivered):
+                result = _callback_result(self.path, self.headers.get_all('Host'), expected)
+            if result is not None:
+                kind, code = result
+                if kind == 'code':
+                    self.server.code = code
+                else:
+                    self.server.denied = True
+            self.send_response(200 if result is not None else 400)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -39,14 +69,21 @@ def listener(expected):
     uri = urlsplit(REDIRECT)
     server = Callback((uri.hostname, uri.port), Handler)
     server.timeout = 0.25
-    server.code, server.denied = None, False
+    server.code, server.denied, server.delivered = None, False, False
     return server
 
 
 def receive(server, stopped):
+    if server.delivered:
+        raise ValueError("Consent was cancelled or timed out.")
     until = monotonic() + 180
-    while not stopped() and monotonic() < until and not server.denied:
-        server.handle_request()
-        if server.code and not stopped():
-            return server.code
-    raise ValueError("Consent was cancelled or timed out.")
+    try:
+        while not stopped() and monotonic() < until and not server.denied:
+            if server.code:
+                return server.code
+            server.handle_request()
+        raise ValueError("Consent was cancelled or timed out.")
+    finally:
+        # A successful, denied, expired or cancelled receive is terminal.
+        server.code = None
+        server.delivered = True
