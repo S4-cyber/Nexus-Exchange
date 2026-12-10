@@ -43,7 +43,11 @@ class RegistrationConsent:
         self._busy = True
         try:
             revision, stamp = self._state(), self._clock()
-            if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
+            # A halt or revision change during the clock callback must not
+            # leave a stale admission sample usable.
+            current = self._state()
+            if (type(revision) is not int or type(current) is not int
+                    or current != revision or not 1 <= revision <= 1_000_000_000
                     or type(stamp) is not int or stamp < 0):
                 raise ValueError(_DENIED)
             return revision, stamp
