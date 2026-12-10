@@ -2,6 +2,7 @@
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
+from threading import Lock
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from .account_providers import REDIRECT
@@ -48,7 +49,11 @@ def listener(expected):
 
         def do_GET(self):
             result = None
-            if not (self.server.code or self.server.denied or self.server.delivered):
+            # BaseHTTPRequestHandler can normalize a leading double slash.
+            # Require the original request target to match the parsed path.
+            words = self.requestline.split()
+            if (len(words) == 3 and words[1] == self.path
+                    and not (self.server.code or self.server.denied or self.server.delivered)):
                 result = _callback_result(self.path, self.headers.get_all('Host'), expected)
             if result is not None:
                 kind, code = result
@@ -69,21 +74,28 @@ def listener(expected):
     uri = urlsplit(REDIRECT)
     server = Callback((uri.hostname, uri.port), Handler)
     server.timeout = 0.25
+    server.receive_lock = Lock()
     server.code, server.denied, server.delivered = None, False, False
     return server
 
 
 def receive(server, stopped):
-    if server.delivered:
-        raise ValueError("Consent was cancelled or timed out.")
-    until = monotonic() + 180
+    # A rejected concurrent or reentrant call must not clear the active receipt.
+    if not server.receive_lock.acquire(blocking=False):
+        raise ValueError("Consent reception is already active.")
     try:
-        while not stopped() and monotonic() < until and not server.denied:
-            if server.code:
-                return server.code
-            server.handle_request()
-        raise ValueError("Consent was cancelled or timed out.")
+        if server.delivered:
+            raise ValueError("Consent was cancelled or timed out.")
+        try:
+            until = monotonic() + 180
+            while not stopped() and monotonic() < until and not server.denied:
+                if server.code:
+                    return server.code
+                server.handle_request()
+            raise ValueError("Consent was cancelled or timed out.")
+        finally:
+            # A successful, denied, expired or cancelled receive is terminal.
+            server.code = None
+            server.delivered = True
     finally:
-        # A successful, denied, expired or cancelled receive is terminal.
-        server.code = None
-        server.delivered = True
+        server.receive_lock.release()

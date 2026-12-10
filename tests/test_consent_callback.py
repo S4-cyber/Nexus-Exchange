@@ -1,6 +1,6 @@
 """Synthetic loopback-only OAuth callback tests; no provider access."""
 from http.client import HTTPConnection
-from threading import Thread
+from threading import Event, Thread
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -83,4 +83,53 @@ class ConsentCallbackTests(TestCase):
         self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
         with self.assertRaises(ValueError):
             callback.receive(self.server, lambda: True)
+        self.assertIsNone(self.server.code)
+
+    def test_normalized_network_path_is_not_a_callback(self):
+        self.assertEqual(self.request('//callback?state=test-state&code=abc')[0], 400)
+        self.assertIsNone(self.server.code)
+        self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
+        self.assertEqual(callback.receive(self.server, lambda: False), 'abc')
+
+    def test_nested_receive_cannot_consume_active_receipt(self):
+        self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
+
+        def stopped():
+            with self.assertRaises(ValueError):
+                callback.receive(self.server, lambda: False)
+            self.assertEqual(self.server.code, 'abc')
+            return False
+
+        self.assertEqual(callback.receive(self.server, stopped), 'abc')
+        self.assertIsNone(self.server.code)
+
+    def test_competing_receiver_cannot_consume_active_receipt(self):
+        self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
+        entered, release = Event(), Event()
+        results = []
+
+        def stopped():
+            entered.set()
+            if not release.wait(3):
+                return True
+            return not self.server.code
+
+        def owner():
+            try:
+                results.append(callback.receive(self.server, stopped))
+            except Exception as exc:
+                results.append(exc)
+
+        worker = Thread(target=owner, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            with self.assertRaises(ValueError):
+                callback.receive(self.server, lambda: False)
+            self.assertEqual(self.server.code, 'abc')
+        finally:
+            release.set()
+            worker.join(4)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(results, ['abc'])
         self.assertIsNone(self.server.code)
