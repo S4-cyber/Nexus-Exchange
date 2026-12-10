@@ -94,12 +94,17 @@ class HandoffJournalTests(unittest.TestCase):
                                   [NextStep.ADVANCE, 'rejected'])
 
     def test_storage_failure_rolls_back_and_recovers(self):
-        self.db.execute("CREATE TRIGGER reject_review BEFORE INSERT ON handoff_reviews_v1 "
-                        "BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.review()
-        self.assertFalse(self.db.in_transaction)
-        self.db.execute('DROP TRIGGER reject_review')
+        def authorize(action, arg1, arg2, database, source):
+            if action == sqlite3.SQLITE_INSERT and arg1 == 'handoff_reviews_v1':
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        self.db.set_authorizer(authorize)
+        try:
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.review()
+            self.assertFalse(self.db.in_transaction)
+        finally:
+            self.db.set_authorizer(None)
         self.assertEqual(self.review(), NextStep.ADVANCE)
 
     def test_only_digest_metadata_retained(self):
@@ -109,3 +114,40 @@ class HandoffJournalTests(unittest.TestCase):
         self.assertEqual(row[-1], 'ADVANCE')
         for digest in row[2:-1]:
             self.assertRegex(digest, r'^[0-9a-f]{64}$')
+
+    def test_temp_shadow_cannot_reset_terminal_attempt(self):
+        self.assertEqual(self.review(), NextStep.ADVANCE)
+        self.db.execute('CREATE TEMP TABLE handoff_reviews_v1 AS SELECT * FROM main.handoff_reviews_v1 WHERE 0')
+        with self.assertRaises(ValueError):
+            self.review()
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM main.handoff_reviews_v1').fetchone(), (1,))
+
+    def test_ignored_insert_cannot_report_advance(self):
+        self.db.execute('CREATE TRIGGER ignore_review BEFORE INSERT ON handoff_reviews_v1 '
+                        'BEGIN SELECT RAISE(IGNORE); END')
+        with self.assertRaises(ValueError):
+            self.review()
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM handoff_reviews_v1').fetchone(), (0,))
+
+    def test_unsafe_disk_durability_denies_without_changing_settings(self):
+        self.db.execute('PRAGMA synchronous=OFF')
+        with self.assertRaises(PermissionError):
+            self.review()
+        self.assertEqual(self.db.execute('PRAGMA synchronous').fetchone(), (0,))
+        self.assertFalse(self.db.in_transaction)
+        self.db.execute('PRAGMA synchronous=FULL')
+        self.assertEqual(self.review(), NextStep.ADVANCE)
+
+    def test_canonical_council_namespace_is_reserved(self):
+        with self.assertRaises(ValueError):
+            self.review(replace(task(), task_id='COUNCIL.' + 'a'*64))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM handoff_reviews_v1').fetchone(), (0,))
+
+    def test_foreign_key_relationship_denies_review(self):
+        self.db.execute('CREATE TABLE linked (task_id TEXT, attempt INTEGER, '
+                        'FOREIGN KEY(task_id, attempt) REFERENCES handoff_reviews_v1(task_id, attempt))')
+        with self.assertRaises(ValueError):
+            self.review()
+        self.assertFalse(self.db.in_transaction)
