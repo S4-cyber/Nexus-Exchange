@@ -224,6 +224,36 @@ class RuntimeGuard:
                 raise PermissionError('SAM_CONSENT_NOT_MATCHED')
             return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
 
+    def preview_sam_registration_readiness(self, uei, api_key):
+        """Owner-only local readiness; never consent, quota or dispatch.
+
+        Invalidates any existing consent preview. The history pin is derived
+        internally and checked again under the sealed ledger transaction.
+        This observation must not be cached as admission for a later action.
+        """
+        with self._sam_consent_operation():
+            revision = self._sam_consent_revision()
+            from .sam_registration_seal import SealedRegistrationBudget
+            try:
+                now = self._clock()
+                if self._sam_consent_revision() != revision:
+                    raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+                budget = SealedRegistrationBudget(self._directory)
+                pin = budget.preview_consent_scope(uei, api_key)['binding']
+                result = budget.preview_reservation_readiness(
+                    uei, api_key, expected_binding=pin, now=now)
+                if (type(result) is not dict or set(result) != {
+                        'local_readiness', 'external_authority', 'dispatch_enabled'}
+                        or result['local_readiness'] is not True
+                        or result['external_authority'] is not False
+                        or result['dispatch_enabled'] is not False):
+                    raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+            except (OSError, ValueError, KeyError, TypeError):
+                raise PermissionError('SAM_READINESS_NOT_AVAILABLE') from None
+            if self._sam_consent_revision() != revision:
+                raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+            return dict(local_readiness=True, external_authority=False, dispatch_enabled=False)
+
     def sam_accounting_status(self):
         """Inspect canonical local accounting under exclusive idle ownership.
 
