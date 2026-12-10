@@ -310,6 +310,10 @@ def verify_backup(directory):
 def _copy_new(source,destination,expected=None,*,created,remaining=None):
     """Register ownership after exclusive creation; enforce the copy budget."""
     maximum=_maximum(source.name)
+    # A restored file must never consume more than its verified manifest size.
+    # Reject growth before writing excess bytes, not after copying and hashing.
+    if expected is not None:
+        maximum=min(maximum,expected["bytes"])
     if remaining is not None:
         maximum=min(maximum,remaining)
     if maximum<1:

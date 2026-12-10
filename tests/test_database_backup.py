@@ -283,6 +283,39 @@ class DatabaseBackupTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
         self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
 
+    def test_restore_rejects_source_growth_before_copying_excess(self):
+        from nexus_exchange.database_backup import _cleanup
+        manifest=self.create()
+        source_profile=self.backup/"owner-profile.sqlite3"
+        original=source_profile.read_bytes()
+        copied=[]
+        def grow(path):
+            result=verify_backup(path)
+            with source_profile.open("ab") as handle:
+                handle.write(b"synthetic growth after verification")
+            return result
+        def inspect_cleanup(path,created):
+            copied.extend((item.name,item.stat().st_size) for item in created)
+            return _cleanup(path,created)
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=grow), \
+             patch("nexus_exchange.database_backup._cleanup",side_effect=inspect_cleanup):
+            with self.assertRaisesRegex(ValueError,"backup file outside size bound"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(copied,[(manifest["files"][0]["name"],manifest["files"][0]["bytes"]),
+                                 ("owner-profile.sqlite3",0)])
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(source_profile.read_bytes(),original+b"synthetic growth after verification")
+        self.assertEqual((self.source/"owner-profile.sqlite3").read_bytes(),original)
+
+    def test_restore_accepts_exact_verified_inventory_budget(self):
+        manifest=self.create(build_id="a"*40)
+        with patch("nexus_exchange.database_backup.MAX_TOTAL_BYTES",manifest["total_bytes"]):
+            result=restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(result["restored_files"],len(manifest["files"]))
+        self.assertEqual(sum(p.stat().st_size for p in self.dest.iterdir()),manifest["total_bytes"])
+        self.assertFalse(result["automatic_resume"])
+        self.assertFalse(result["external_authority"])
+
     def test_failed_copy_removes_only_new_owned_files(self):
         with patch("nexus_exchange.database_backup._copy_new",side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):
