@@ -235,11 +235,17 @@ class CouncilAttemptStore:
         digest=_digest(payload)
         _decode(record["task_id"],payload,digest)
         if new:
-            self.db.execute("INSERT INTO council_attempts_v1 VALUES (?,?,?)",
-                            (record["task_id"],payload,digest))
+            cursor=self.db.execute("INSERT INTO council_attempts_v1 VALUES (?,?,?)",
+                                   (record["task_id"],payload,digest))
         else:
-            self.db.execute("UPDATE council_attempts_v1 SET payload=?,digest=? WHERE task_id=?",
-                            (payload,digest,record["task_id"]))
+            cursor=self.db.execute("UPDATE council_attempts_v1 SET payload=?,digest=? WHERE task_id=?",
+                                   (payload,digest,record["task_id"]))
+        if cursor.rowcount!=1:
+            raise ValueError("Council task write did not affect exactly one row")
+        # Verify the persisted task and its audit relationships before the
+        # enclosing transaction can report a reservation or completion.
+        if self._require(record["task_id"])!=record:
+            raise ValueError("Council task write read-back mismatch")
 
     @staticmethod
     def _clock(record,now):

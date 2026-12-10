@@ -246,3 +246,14 @@ class CouncilAuditTests(unittest.TestCase):
                              (self.task,2,payload,digest))
             with self.assertRaises(ValueError):
                 store.status(self.task,halted=False)
+
+    def test_ignored_audit_insert_never_reports_completion(self):
+        with CouncilAttemptStore(self.db) as store:
+            store.db.execute("""CREATE TRIGGER ignore_audit BEFORE INSERT ON council_review_audit_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+        with self.assertRaises(ValueError):
+            self.run_review()
+        with CouncilAttemptStore(self.db) as store:
+            self.assertEqual(store.status(self.task,halted=False)["state"],"RESERVED")
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM council_review_audit_v1").fetchone()[0],0)
+        self.assertEqual(self.history()["attempts"][0]["audit_state"],"RESERVED_NO_REPORT")

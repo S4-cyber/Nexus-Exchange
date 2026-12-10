@@ -253,3 +253,59 @@ class CouncilAttemptTests(unittest.TestCase):
             self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
             store.db.execute("DROP TRIGGER reject_completion")
             self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_ignored_registration_never_reports_ready(self):
+        with CouncilAttemptStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER ignore_registration BEFORE INSERT ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.register(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM council_attempts_v1").fetchone(),(0,))
+            store.db.execute("DROP TRIGGER ignore_registration")
+            self.assertEqual(self.register(store)["state"],"READY")
+
+    def test_ignored_reservation_and_completion_do_not_report_success(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            store.db.execute("""CREATE TRIGGER ignore_update BEFORE UPDATE ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+            store.db.execute("DROP TRIGGER ignore_update")
+            ticket=self.reserve(store)
+            store.db.execute("""CREATE TRIGGER ignore_update BEFORE UPDATE ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.finish(store,ticket,"ADVANCE_REVIEW_ONLY")
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            store.db.execute("DROP TRIGGER ignore_update")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_after_trigger_mutation_rolls_back_reservation(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            store.db.execute("""CREATE TRIGGER rewrite_update AFTER UPDATE ON council_attempts_v1
+                BEGIN UPDATE council_attempts_v1 SET payload='{}' WHERE task_id=NEW.task_id; END""")
+            with self.assertRaises(ValueError):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+
+    def test_failed_multi_task_recovery_rolls_back_all_changes(self):
+        with CouncilAttemptStore(self.path) as store:
+            for task_id in ("TASK.1","TASK.2"):
+                self.register(store,handoff(task_id=task_id))
+                self.reserve(store,h=handoff(task_id=task_id))
+            store.db.execute("""CREATE TRIGGER ignore_second BEFORE UPDATE ON council_attempts_v1
+                WHEN OLD.task_id='TASK.2' BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                store._runtime_recover_all(now=self.now)
+            self.assertFalse(store.db.in_transaction)
+            for task_id in ("TASK.1","TASK.2"):
+                self.assertEqual(store.status(task_id,halted=False)["state"],"RESERVED")
+            store.db.execute("DROP TRIGGER ignore_second")
+            self.assertEqual(store._runtime_recover_all(now=self.now),dict(recovered=2,escalated=0))
