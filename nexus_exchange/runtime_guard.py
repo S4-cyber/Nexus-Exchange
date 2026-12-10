@@ -134,7 +134,15 @@ class RuntimeGuard:
                 or self._council_pending() or self._advisory_pending()
                 or self.is_set()):
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return status['revision']
+        # Pending-store inspection may invoke a trusted clock callback. Recheck
+        # idle ownership and durable admission after those reads, not just halt.
+        self._require_idle()
+        latest = self.status()
+        if (self._faulted or self.is_set() or latest['state'] != 'offline_ready'
+                or latest['advisory_cleanup_unconfirmed']
+                or latest['revision'] != status['revision']):
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return latest['revision']
 
     def preview_sam_registration_scope(self, uei, api_key):
         """Owner-only offline derivation against existing authenticated history.
