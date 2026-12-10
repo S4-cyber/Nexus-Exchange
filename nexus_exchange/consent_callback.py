@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 from .account_providers import REDIRECT
 
 _REQUEST_LIMIT_SECONDS = 2.0
+_SESSION_LIMIT_SECONDS = 180.0
 
 
 def _callback_result(target, hosts, expected):
@@ -45,7 +46,8 @@ def listener(expected):
     class Handler(BaseHTTPRequestHandler):
         def __init__(self, request, client_address, server):
             # An idle socket timeout alone cannot bound a slowly trickling request.
-            self.deadline = monotonic() + _REQUEST_LIMIT_SECONDS
+            self.deadline = min(monotonic() + _REQUEST_LIMIT_SECONDS,
+                                server.session_deadline)
 
             def interrupt():
                 try:
@@ -97,6 +99,7 @@ def listener(expected):
             pass
     uri = urlsplit(REDIRECT)
     server = Callback((uri.hostname, uri.port), Handler)
+    server.session_deadline = monotonic() + _SESSION_LIMIT_SECONDS
     server.timeout = 0.25
     server.receive_lock = Lock()
     server.code, server.denied, server.delivered = None, False, False
@@ -111,10 +114,14 @@ def receive(server, stopped):
         if server.delivered:
             raise ValueError("Consent was cancelled or timed out.")
         try:
-            until = monotonic() + 180
-            while not stopped() and monotonic() < until and not server.denied:
+            # A delayed consumer cannot restart the original consent lifetime.
+            while not stopped() and not server.denied:
+                remaining = server.session_deadline - monotonic()
+                if remaining <= 0:
+                    break
                 if server.code:
                     return server.code
+                server.timeout = min(0.25, remaining)
                 server.handle_request()
             raise ValueError("Consent was cancelled or timed out.")
         finally:

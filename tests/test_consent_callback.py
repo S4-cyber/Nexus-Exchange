@@ -71,11 +71,11 @@ class ConsentCallbackTests(TestCase):
         self.assertTrue(self.server.denied)
 
     def test_late_callback_cannot_return_code(self):
-        server = Mock(code=None, denied=False, delivered=False)
+        server = Mock(code=None, denied=False, delivered=False, session_deadline=180)
         def arrive():
             server.code = 'abc'
         server.handle_request.side_effect = arrive
-        with patch.object(callback, 'monotonic', side_effect=[0, 179, 180]):
+        with patch.object(callback, 'monotonic', side_effect=[179, 180]):
             with self.assertRaises(ValueError):
                 callback.receive(server, lambda: False)
         self.assertIsNone(server.code)

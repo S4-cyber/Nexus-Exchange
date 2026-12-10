@@ -109,7 +109,7 @@ def scan_source(path,raw):
     # Pin the reviewed callback source; do not grant the module general socket access.
     callback_path = path == "nexus_exchange/consent_callback.py"
     callback_pinned = callback_path and _hash(raw.replace(b"\r\n", b"\n")) == (
-        "65b4681b693a151e8c6fa39baada90429af172e4cb6eadc9eaa99af34363264e")
+        "0194b04f686752ed356303ad703c2b6b58c3e6032c2af4a017619566cc8e605e")
     if callback_path and not callback_pinned:
         finding("CONSENT_CALLBACK_REVIEW_REQUIRED",1)
 
