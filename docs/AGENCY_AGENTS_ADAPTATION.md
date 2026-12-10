@@ -41,3 +41,8 @@ Imported third-party instructions are data/reference material, not governing com
 - Operator -> draft-only correspondence and mock document handling until explicit permission gating and applicable licenses.
 
 This increment is **supporting scaffolding** for roadmap E13-E16, not acceptance of those gates. Scout PR #1 and its separate CI remain independent; do not merge both blindly.
+
+
+## 2026-12-10 — criterion-specific artifact admission (E15/E27/E38)
+
+The optional `review_verified_handoff` checks a versioned SHA-256 binding of the validated entire handoff (including attempt) and exact criterion-to-artifact digest matches. The caller must provide independently trusted pins and verdict; never obtain these from the proposing agent. Only bounded immutable byte artifacts (1 MiB per criterion, at most 16 criteria) are accepted; incomplete or changed evidence holds, final unresolved attempt escalates. The legacy reference-count API is unchanged and is not an evidence verifier. No runtime wiring, authentication, semantic validation, persistence, replay prevention, network or commercial authority is provided. Eight new focused fixture tests passed locally against the reconstructed exact predecessor module; eight initially errored on missing API. Python 3.10 grammar checked; full checkout DNS unavailable; hosted regression and independent review pending. Formal acceptance remains 0/42. Next: bind trusted reviewer provenance and durable attempt journal to the actual Council runtime; preserve default-deny Governor. Operative PR #116 was read-only audited; its reference count is not independent verification, so no code ported.

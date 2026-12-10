@@ -100,3 +100,57 @@ def action_authorized_by_handoff(action: object) -> bool:
     """Agent handoffs are never credentials or grants of side-effect authority."""
     _nonblank(action, 128)
     return False
+
+
+def handoff_sha256(handoff: AgentHandoff) -> str:
+    """Versioned digest of the entire validated handoff, including its attempt."""
+    import hashlib
+    import json
+
+    if type(handoff) is not AgentHandoff:
+        raise ValueError("invalid handoff")
+    canonical = parse_handoff(asdict(handoff))
+    payload = json.dumps(asdict(canonical), sort_keys=True, ensure_ascii=True,
+                         separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(b"nexus-handoff-v1\0" + payload).hexdigest()
+
+
+def review_verified_handoff(handoff: AgentHandoff, *, verdict: str,
+                            expected_handoff_sha256: str,
+                            expected_evidence_sha256: dict,
+                            evidence_artifacts: dict) -> NextStep:
+    """Check criterion-specific artifact bytes against independently trusted pins.
+
+    The caller must obtain the pins and verdict from an independent trusted
+    reviewer, not the proposing agent. No storage, I/O, semantic validation,
+    reviewer authentication or external action authorization is provided here.
+    ADVANCE refers only to a non-privileged workflow stage.
+    """
+    import hashlib
+
+    if type(handoff) is not AgentHandoff or type(verdict) is not str or verdict not in _ALLOWED_VERDICTS:
+        raise ValueError("invalid handoff or verdict")
+    handoff = parse_handoff(asdict(handoff))
+    criteria = set(handoff.acceptance_criteria)
+
+    def valid_digest(value):
+        return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+    if not valid_digest(expected_handoff_sha256):
+        raise ValueError("invalid handoff digest")
+    if (type(expected_evidence_sha256) is not dict or len(expected_evidence_sha256) != len(criteria)
+            or any(type(k) is not str or k not in criteria or not valid_digest(v)
+                   for k, v in expected_evidence_sha256.items())):
+        raise ValueError("invalid criterion pins")
+    if (type(evidence_artifacts) is not dict or len(evidence_artifacts) > len(criteria)
+            or any(type(k) is not str or k not in criteria or type(v) is not bytes
+                   or not 1 <= len(v) <= 1048576 for k, v in evidence_artifacts.items())):
+        raise ValueError("invalid evidence artifacts")
+    if verdict == "FAIL":
+        return NextStep.ESCALATE if handoff.attempt == MAX_ATTEMPTS else NextStep.RETRY
+    if (handoff_sha256(handoff) != expected_handoff_sha256
+            or len(evidence_artifacts) != len(criteria)
+            or any(hashlib.sha256(v).hexdigest() != expected_evidence_sha256[k]
+                   for k, v in evidence_artifacts.items())):
+        return NextStep.ESCALATE if handoff.attempt == MAX_ATTEMPTS else NextStep.NEEDS_EVIDENCE
+    return NextStep.ADVANCE
