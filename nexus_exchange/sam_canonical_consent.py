@@ -27,7 +27,6 @@ class CanonicalRegistrationConsent:
             raise PermissionError(_DENIED)
 
     def _derive(self, uei, api_key):
-        self._busy = True
         try:
             result = self._scope(uei, api_key)
             if (type(result) is not dict or set(result) != {
@@ -38,22 +37,29 @@ class CanonicalRegistrationConsent:
             return result['task'], result['binding']
         except Exception:
             raise PermissionError(_DENIED) from None
-        finally:
-            self._busy = False
 
     def prepare(self, uei, api_key):
         self._require_owner()
         self._consent = None
-        task, binding = self._derive(uei, api_key)
-        consent = RegistrationConsent(self._state, clock=self._clock)
-        token = consent.prepare(task, binding)
-        self._consent = consent
-        return token
+        # Hold the guard through scope, state and clock callbacks.
+        self._busy = True
+        try:
+            task, binding = self._derive(uei, api_key)
+            consent = RegistrationConsent(self._state, clock=self._clock)
+            token = consent.prepare(task, binding)
+            self._consent = consent
+            return token
+        finally:
+            self._busy = False
 
     def consume(self, token, *, uei, api_key, confirmed=None):
         self._require_owner()
         consent, self._consent = self._consent, None
         if consent is None or confirmed is not True:
             raise PermissionError(_DENIED)
-        task, binding = self._derive(uei, api_key)
-        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+        self._busy = True
+        try:
+            task, binding = self._derive(uei, api_key)
+            return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+        finally:
+            self._busy = False
