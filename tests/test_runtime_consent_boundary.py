@@ -1,7 +1,8 @@
 """Isolate RuntimeGuard's consent entrypoints with synthetic owner callbacks."""
-from threading import get_ident
+from threading import Thread, current_thread, get_ident
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from nexus_exchange.runtime_guard import RuntimeGuard
 
@@ -11,7 +12,7 @@ class RuntimeConsentBoundaryTests(TestCase):
         self.guard = RuntimeGuard.__new__(RuntimeGuard)
         self.guard._closed = False
         self.guard._lock = SimpleNamespace(closed=False)
-        self.guard._owner_thread = get_ident()
+        self.guard._owner_thread = current_thread()
         self.guard._sam_consent = None
         self.guard._sam_consent_busy = False
         self.task, self.binding = 'a' * 32, 'b' * 64
@@ -88,3 +89,26 @@ class RuntimeConsentBoundaryTests(TestCase):
         with self.assertRaises(PermissionError):
             self.consume(True, token)
         self.assertTrue(self.consume(False, self.prepare(False))['consent_matched'])
+
+    def test_recycled_thread_id_cannot_prepare_or_consume(self):
+        token = self.prepare(False)
+        preview = self.guard._sam_consent
+        # Simulate a distinct thread object carrying a recycled numeric ID.
+        with patch('nexus_exchange.runtime_guard.get_ident', return_value=get_ident(), create=True), \
+                patch('nexus_exchange.runtime_guard.current_thread', return_value=Thread()):
+            with self.assertRaisesRegex(PermissionError, 'exclusive runtime owner thread required'):
+                self.prepare(False)
+            with self.assertRaisesRegex(PermissionError, 'exclusive runtime owner thread required'):
+                self.consume(False, token)
+        self.assertIs(self.guard._sam_consent, preview)
+        self.assertTrue(self.consume(False, token)['consent_matched'])
+
+    def test_recycled_thread_id_cannot_invalidate_owner_preview(self):
+        token = self.prepare(True)
+        preview = self.guard._sam_consent
+        with patch('nexus_exchange.runtime_guard.get_ident', return_value=get_ident(), create=True), \
+                patch('nexus_exchange.runtime_guard.current_thread', return_value=Thread()):
+            with self.assertRaisesRegex(PermissionError, 'exclusive runtime owner thread required'):
+                self.guard._require_owner()
+        self.assertIs(self.guard._sam_consent, preview)
+        self.assertTrue(self.consume(True, token)['consent_matched'])

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, get_ident
+from threading import Event, current_thread
 from uuid import uuid4
 import os
 
@@ -50,7 +50,7 @@ class RuntimeGuard:
         self._stop.set()
         self._faulted=False
         self._closed=False
-        self._owner_thread=get_ident()
+        self._owner_thread=current_thread()
         self._council_active=False
         self._operator_active=False
         self._browser_active=False
@@ -110,7 +110,9 @@ class RuntimeGuard:
         return self._stop.is_set()
 
     def _require_owner(self, *, preserve_sam_consent=False):
-        if self._closed or self._lock.closed or get_ident()!=self._owner_thread:
+        # Thread identifiers can be recycled after an owner exits. Keep the
+        # original thread object, not its numeric identifier.
+        if self._closed or self._lock.closed or current_thread() is not self._owner_thread:
             raise PermissionError("exclusive runtime owner thread required")
         # Conservative invalidation on another owner operation. A foreign
         # thread cannot burn an owner-held preview through this check.
