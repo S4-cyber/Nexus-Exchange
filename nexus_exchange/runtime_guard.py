@@ -5,6 +5,7 @@ threading.Event. The OS lock is held until workers have drained and close
 returns. No external authorization or automatic task replay.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, get_ident
@@ -61,6 +62,7 @@ class RuntimeGuard:
         self._advisory_reservation=None
         self._advisory_preview=None
         self._sam_consent = None
+        self._sam_consent_busy = False
         self.council_recovered_count=0
         self.council_escalated_count=0
         self.advisory_recovered_count=0
@@ -149,42 +151,59 @@ class RuntimeGuard:
             raise PermissionError('SAM_SCOPE_NOT_AVAILABLE')
         return dict(scope, external_authority=False, dispatch_enabled=False)
 
+    @contextmanager
+    def _sam_consent_operation(self):
+        # The helper instances are replaced per preview; guard the shared slot
+        # before any nested call can invalidate it or create another helper.
+        self._require_owner(preserve_sam_consent=True)
+        if self._sam_consent_busy:
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        self._sam_consent_busy = True
+        try:
+            yield
+        finally:
+            self._sam_consent_busy = False
+
     def prepare_sam_registration_consent(self, task, binding):
         """Offline owner preview for an opaque task and binding; no dispatch."""
-        self._require_owner()
-        from .sam_registration_consent import RegistrationConsent
-        consent = RegistrationConsent(self._sam_consent_revision)
-        token = consent.prepare(task, binding)
-        self._sam_consent = consent
-        return token
+        with self._sam_consent_operation():
+            self._require_owner()
+            from .sam_registration_consent import RegistrationConsent
+            consent = RegistrationConsent(self._sam_consent_revision)
+            token = consent.prepare(task, binding)
+            self._sam_consent = consent
+            return token
 
     def consume_sam_registration_consent(self, token, *, task, binding, confirmed=None):
         """Burn an owner preview before rechecking runtime; return no authority."""
-        self._require_owner(preserve_sam_consent=True)
-        consent, self._sam_consent = self._sam_consent, None
-        from .sam_registration_consent import RegistrationConsent
-        if type(consent) is not RegistrationConsent:
-            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+        with self._sam_consent_operation():
+            self._require_owner(preserve_sam_consent=True)
+            consent, self._sam_consent = self._sam_consent, None
+            from .sam_registration_consent import RegistrationConsent
+            if type(consent) is not RegistrationConsent:
+                raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+            return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
 
     def prepare_canonical_sam_registration_consent(self, uei, api_key):
         """Offline canonical preview; never accept a caller-selected task ID."""
-        self._require_owner()
-        from .sam_canonical_consent import CanonicalRegistrationConsent
-        consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
-                                               self._sam_consent_revision)
-        token = consent.prepare(uei, api_key)
-        self._sam_consent = consent
-        return token
+        with self._sam_consent_operation():
+            self._require_owner()
+            from .sam_canonical_consent import CanonicalRegistrationConsent
+            consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
+                                                   self._sam_consent_revision)
+            token = consent.prepare(uei, api_key)
+            self._sam_consent = consent
+            return token
 
     def consume_canonical_sam_registration_consent(self, token, *, uei, api_key, confirmed=None):
         """Burn the preview and rederive authenticated scope; no dispatch."""
-        self._require_owner(preserve_sam_consent=True)
-        consent, self._sam_consent = self._sam_consent, None
-        from .sam_canonical_consent import CanonicalRegistrationConsent
-        if type(consent) is not CanonicalRegistrationConsent:
-            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
+        with self._sam_consent_operation():
+            self._require_owner(preserve_sam_consent=True)
+            consent, self._sam_consent = self._sam_consent, None
+            from .sam_canonical_consent import CanonicalRegistrationConsent
+            if type(consent) is not CanonicalRegistrationConsent:
+                raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+            return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
 
     def sam_accounting_status(self):
         """Inspect canonical local accounting under exclusive idle ownership.
