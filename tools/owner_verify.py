@@ -48,7 +48,8 @@ def verify(root, expected_commit, *, platform=None, run=None):
                   external_authority=False)
 
     def git(*args):
-        result = run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', *args],
+        result = run(['git', '--no-replace-objects', '--no-optional-locks',
+                      '-c', 'core.fsmonitor=false', *args],
                      cwd=root, shell=False, timeout=15, capture_output=True,
                      encoding='utf-8', errors='replace', check=False, env=env)
         if result.returncode != 0:
@@ -67,6 +68,9 @@ def verify(root, expected_commit, *, platform=None, run=None):
         try:
             return (Path(git('rev-parse', '--show-toplevel').strip()).resolve() == root
                     and git('rev-parse', '--verify', 'HEAD^{commit}').strip() == expected_commit
+                    # A replacement object may retain the pinned HEAD name while
+                    # changing the tree it denotes. Reject even benign replacements.
+                    and git('for-each-ref', '--format=%(refname)', 'refs/replace') == ''
                     and git('status', '--porcelain=v1', '--untracked-files=all',
                             '--ignored=matching', '--ignore-submodules=none') == ''
                     and ordinary_index())
