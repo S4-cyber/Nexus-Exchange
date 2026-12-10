@@ -131,3 +131,28 @@ class SealedScopePreflightTests(TestCase):
                 guard.consume_canonical_sam_registration_consent(
                     token, uei=UEI, api_key=KEY, confirmed=True)
             self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
+
+    def test_completed_retry_invalidates_old_consent_even_when_query_unchanged(self):
+        self.budget.initialize(approved=True)
+        with RuntimeGuard(self.root, clock=lambda: NOW) as guard:
+            guard.resume()
+            before = self.budget.path.read_bytes()
+            pin = self.budget.preview_consent_scope(UEI, KEY)
+            self.assertEqual(pin, self.budget.preview_consent_scope(UEI, KEY))
+            self.assertNotEqual(pin['binding'], SCOPE['binding'])
+            self.assertEqual(self.budget.path.read_bytes(), before)
+            token = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            reservation = self.budget.reserve(NOW, **SCOPE, **PERMIT)
+            self.budget.finish(reservation, NOW, 'FAILED', **SCOPE)
+            self.assertEqual(self.budget.preview_scope(UEI, KEY), SCOPE)
+            self.assertNotEqual(self.budget.preview_consent_scope(UEI, KEY), pin)
+            with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+                guard.consume_canonical_sam_registration_consent(
+                    token, uei=UEI, api_key=KEY, confirmed=True)
+            fresh = guard.prepare_canonical_sam_registration_consent(UEI, KEY)
+            before = self.budget.path.read_bytes()
+            self.assertEqual(guard.consume_canonical_sam_registration_consent(
+                fresh, uei=UEI, api_key=KEY, confirmed=True),
+                dict(consent_matched=True, external_authority=False, dispatch_enabled=False))
+            self.assertEqual(self.budget.path.read_bytes(), before)
+            self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)

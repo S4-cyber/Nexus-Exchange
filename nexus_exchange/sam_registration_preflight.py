@@ -3,6 +3,10 @@
 Only the sealed ledger may supply validated history. A matching result is
 not quota, consent, permission or a reservation. Never log the scope.
 """
+from hashlib import sha256
+import hmac
+import json
+
 from .sam_registration_scope import canonical_registration_scope
 from .sam_registration_binding import MAX_TASK_ATTEMPTS
 
@@ -24,3 +28,17 @@ def check_scope_history(secret, uei, api_key, rows):
             or any(row[3] is None or row[4] != 'FAILED' for row in rows)):
         raise PermissionError('SAM_SCOPE_TASK_BLOCKED')
     return scope
+
+
+def check_consent_scope_history(secret, uei, api_key, rows):
+    """Bind an offline preview to exact authenticated history, not just the query.
+
+    Only the sealed ledger supplies validated ordered rows. This domain is
+    deliberately distinct from the request binding used by reservations.
+    It is not a durable approval or a dispatch permit. Never log the result.
+    """
+    scope = check_scope_history(secret, uei, api_key, rows)
+    payload = json.dumps([scope['task'], scope['binding'], rows],
+                         ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+    binding = hmac.new(secret, b'nexus.sam-registration-consent.v1\0' + payload, sha256).hexdigest()
+    return {'task': scope['task'], 'binding': binding}

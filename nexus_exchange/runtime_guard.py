@@ -151,10 +151,19 @@ class RuntimeGuard:
         result stays in trusted coordinator memory and must never be logged.
         Revalidate before any future reservation; no scope is persisted here.
         """
+        return self._preview_sam_scope(uei, api_key, for_consent=False)
+
+    def _preview_sam_registration_consent_scope(self, uei, api_key):
+        """Private canonical consent scope includes the sealed retry history."""
+        return self._preview_sam_scope(uei, api_key, for_consent=True)
+
+    def _preview_sam_scope(self, uei, api_key, *, for_consent):
         revision = self._sam_consent_revision()
         from .sam_registration_seal import SealedRegistrationBudget
         try:
-            scope = SealedRegistrationBudget(self._directory).preview_scope(uei, api_key)
+            budget = SealedRegistrationBudget(self._directory)
+            scope = (budget.preview_consent_scope(uei, api_key) if for_consent
+                     else budget.preview_scope(uei, api_key))
         except (OSError, ValueError):
             raise PermissionError('SAM_SCOPE_NOT_AVAILABLE') from None
         if self._sam_consent_revision() != revision:
@@ -199,7 +208,7 @@ class RuntimeGuard:
         with self._sam_consent_operation():
             self._require_owner()
             from .sam_canonical_consent import CanonicalRegistrationConsent
-            consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
+            consent = CanonicalRegistrationConsent(self._preview_sam_registration_consent_scope,
                                                    self._sam_consent_revision)
             token = consent.prepare(uei, api_key)
             self._sam_consent = consent

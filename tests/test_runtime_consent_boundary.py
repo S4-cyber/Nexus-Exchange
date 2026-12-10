@@ -20,7 +20,7 @@ class RuntimeConsentBoundaryTests(TestCase):
         self.phase = None
         self.callback = None
         self.guard._sam_consent_revision = self.state
-        self.guard.preview_sam_registration_scope = self.scope
+        self.guard._preview_sam_registration_consent_scope = self.scope
 
     def state(self):
         if self.phase == 'state':
