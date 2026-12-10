@@ -307,9 +307,10 @@ def verify_backup(directory):
     return manifest
 
 
-def _copy_new(source,destination,expected=None):
-    """Create only a new file. Partial outputs are removed by the caller."""
+def _copy_new(source,destination,expected=None,*,created):
+    """Register ownership only after exclusive creation succeeds."""
     with destination.open("xb") as handle:
+        created.append(destination)
         observed,_=_stream(source,_maximum(source.name),output=handle)
         handle.flush()
         os.fsync(handle.fileno())
@@ -352,8 +353,7 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
             files=[]
             for name in names:
                 target=destination/name
-                created.append(target)
-                observed=_copy_new(source/name,target)
+                observed=_copy_new(source/name,target,created=created)
                 if _validate_snapshot(target,name,validate_journal=include_report)!= (state if name==REQUIRED else None):
                     raise ValueError("copied runtime state mismatch")
                 files.append(dict(name=name,**observed))
@@ -366,8 +366,8 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
                     raise ValueError("source changed during backup")
             manifest=_manifest(files,state,build_id)
             target=destination/MANIFEST
-            created.append(target)
             with target.open("xb") as handle:
+                created.append(target)
                 handle.write((_json(manifest)+"\n").encode("ascii"))
                 handle.flush()
                 os.fsync(handle.fileno())
@@ -389,9 +389,8 @@ def restore_backup(source,destination,*,confirmed=None):
     try:
         for row in manifest["files"]:
             target=destination/row["name"]
-            created.append(target)
             expected={k:row[k] for k in ("bytes","sha256")}
-            _copy_new(source/row["name"],target,expected)
+            _copy_new(source/row["name"],target,expected,created=created)
             observed,_=_stream(target,_maximum(row["name"]))
             if observed!=expected:
                 raise ValueError("restored file digest mismatch")

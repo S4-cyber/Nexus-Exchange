@@ -180,6 +180,64 @@ class DatabaseBackupTests(unittest.TestCase):
         self.assertEqual((self.backup/"events.sqlite3").read_bytes(),original)
         self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
 
+    def test_backup_preserves_file_that_preempts_exclusive_copy(self):
+        target=self.backup/"owner-profile.sqlite3"
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent writer")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                self.create()
+        self.assertEqual(target.read_bytes(),b"independent writer")
+        self.assertFalse((self.backup/"events.sqlite3").exists())
+
+    def test_backup_preserves_file_that_preempts_exclusive_manifest(self):
+        target=self.backup/MANIFEST
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent manifest")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                self.create()
+        self.assertEqual(target.read_bytes(),b"independent manifest")
+        self.assertFalse((self.backup/"events.sqlite3").exists())
+        self.assertFalse((self.backup/"owner-profile.sqlite3").exists())
+
+    def test_restore_preserves_file_that_preempts_exclusive_copy(self):
+        self.create()
+        target=self.dest/"owner-profile.sqlite3"
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent writer")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(target.read_bytes(),b"independent writer")
+        self.assertFalse((self.dest/"events.sqlite3").exists())
+        self.assertEqual(verify_backup(self.backup)["files"][0]["name"],"events.sqlite3")
+
+    def test_partial_owned_copy_is_removed_after_write_failure(self):
+        from nexus_exchange.database_backup import _stream
+        def fail(path,maximum,**kwargs):
+            output=kwargs.get("output")
+            if output is not None:
+                output.write(b"partial owned output")
+                raise OSError("synthetic partial write")
+            return _stream(path,maximum,**kwargs)
+        with patch("nexus_exchange.database_backup._stream",side_effect=fail):
+            with self.assertRaisesRegex(OSError,"synthetic partial write"):
+                self.create()
+        self.assertFalse(self.backup.exists())
+
     def test_failed_copy_removes_only_new_owned_files(self):
         with patch("nexus_exchange.database_backup._copy_new",side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):
