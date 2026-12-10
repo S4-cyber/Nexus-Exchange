@@ -307,11 +307,16 @@ def verify_backup(directory):
     return manifest
 
 
-def _copy_new(source,destination,expected=None,*,created):
-    """Register ownership only after exclusive creation succeeds."""
+def _copy_new(source,destination,expected=None,*,created,remaining=None):
+    """Register ownership after exclusive creation; enforce the copy budget."""
+    maximum=_maximum(source.name)
+    if remaining is not None:
+        maximum=min(maximum,remaining)
+    if maximum<1:
+        raise ValueError("backup total size limit")
     with destination.open("xb") as handle:
         created.append(destination)
-        observed,_=_stream(source,_maximum(source.name),output=handle)
+        observed,_=_stream(source,maximum,output=handle)
         handle.flush()
         os.fsync(handle.fileno())
     if expected is not None and observed!=expected:
@@ -351,9 +356,11 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         destination.mkdir(mode=0o700)
         try:
             files=[]
+            remaining=MAX_TOTAL_BYTES
             for name in names:
                 target=destination/name
-                observed=_copy_new(source/name,target,created=created)
+                observed=_copy_new(source/name,target,created=created,remaining=remaining)
+                remaining-=observed["bytes"]
                 if _validate_snapshot(target,name,validate_journal=include_report)!= (state if name==REQUIRED else None):
                     raise ValueError("copied runtime state mismatch")
                 files.append(dict(name=name,**observed))
@@ -371,7 +378,10 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
                 handle.write((_json(manifest)+"\n").encode("ascii"))
                 handle.flush()
                 os.fsync(handle.fileno())
-            return verify_backup(destination)
+            verified=verify_backup(destination)
+            if verified!=manifest:
+                raise ValueError("created backup manifest changed")
+            return verified
         except BaseException:
             _cleanup(destination,created)
             raise
