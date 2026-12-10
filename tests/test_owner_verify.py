@@ -26,6 +26,8 @@ def fake_runner(*, status='', head=PIN, fail=None, timeout=None, drift=False):
                 output = str(ROOT) + '\n'
             elif 'rev-parse' in args:
                 output = ('b' * 40 if drift and stages else head) + '\n'
+            elif 'ls-files' in args:
+                output = 'H desktop.py\0'
             else:
                 output = status
             return subprocess.CompletedProcess(args, 0, output, '')
