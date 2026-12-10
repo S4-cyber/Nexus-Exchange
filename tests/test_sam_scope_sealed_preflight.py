@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -156,3 +156,27 @@ class SealedScopePreflightTests(TestCase):
                 dict(consent_matched=True, external_authority=False, dispatch_enabled=False))
             self.assertEqual(self.budget.path.read_bytes(), before)
             self.assertEqual(self.budget.inspect(NOW)['reservation_count'], 1)
+
+    def test_reservation_readiness_is_read_only_and_rejects_stale_pin(self):
+        self.budget.initialize(approved=True)
+        old = self.budget.preview_consent_scope(UEI, KEY)['binding']
+        before = self.budget.path.read_bytes()
+        self.assertEqual(self.budget.preview_reservation_readiness(
+            UEI, KEY, expected_binding=old, now=NOW),
+            dict(local_readiness=True, external_authority=False, dispatch_enabled=False))
+        self.assertEqual(self.budget.path.read_bytes(), before)
+        token = self.budget.reserve(NOW, **SCOPE, **PERMIT)
+        self.budget.finish(token, NOW, 'FAILED', **SCOPE)
+        later = NOW + timedelta(seconds=60)
+        before = self.budget.path.read_bytes()
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            self.budget.preview_reservation_readiness(
+                UEI, KEY, expected_binding=old, now=later)
+        fresh = self.budget.preview_consent_scope(UEI, KEY)['binding']
+        with self.assertRaisesRegex(PermissionError, '^SAM_BUDGET_OPEN_OR_COOLDOWN$'):
+            self.budget.preview_reservation_readiness(
+                UEI, KEY, expected_binding=fresh, now=later - timedelta(seconds=1))
+        self.assertTrue(self.budget.preview_reservation_readiness(
+            UEI, KEY, expected_binding=fresh, now=later)['local_readiness'])
+        self.assertEqual(self.budget.path.read_bytes(), before)
+        self.assertEqual(self.budget.inspect(later)['reservation_count'], 1)

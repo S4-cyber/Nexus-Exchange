@@ -13,7 +13,8 @@ import stat
 from .sam_registration_binding import BoundRegistrationBudget, _SCHEMA, _DIGEST
 from .sam_registration_budget import COOLDOWN, MAX_ROWS, WINDOW, _stamp
 from .sam_registration_key import RegistrationKeyVault, _exists
-from .sam_registration_preflight import check_scope_history, check_consent_scope_history
+from .sam_registration_preflight import (check_scope_history, check_consent_scope_history,
+                                         check_consent_reservation_readiness)
 
 _SEAL_SCHEMA = 'CREATE TABLE ledger_seal (id INTEGER PRIMARY KEY, mac TEXT NOT NULL)'
 _DOMAIN = b'nexus.sam-registration-ledger.v1\0'
@@ -102,10 +103,25 @@ class SealedRegistrationBudget(BoundRegistrationBudget):
         """
         return self._preview_scope(uei, api_key, for_consent=True)
 
-    def _preview_scope(self, uei, api_key, *, for_consent):
+    def _require_no_recovery_sidecars(self):
         if any(_exists(self.path.with_name(self.path.name + suffix))
                for suffix in ('-journal', '-wal', '-shm')):
             raise PermissionError('SAM_SCOPE_HISTORY_REVIEW_REQUIRED')
+
+    def preview_reservation_readiness(self, uei, api_key, *, expected_binding, now):
+        """Read-only observation, not consent, quota, reservation or dispatch.
+
+        Checks the sealed history and the same pacing predicate as reserve
+        under one transaction. No admission is carried into a later call.
+        """
+        self._require_no_recovery_sidecars()
+        with self._authenticated_transaction() as (db, secret):
+            return check_consent_reservation_readiness(
+                secret, uei, api_key, self._history(db),
+                expected_binding=expected_binding, now=now)
+
+    def _preview_scope(self, uei, api_key, *, for_consent):
+        self._require_no_recovery_sidecars()
         with self._authenticated_transaction() as (db, secret):
             checker = check_consent_scope_history if for_consent else check_scope_history
             return checker(secret, uei, api_key, self._history(db))
