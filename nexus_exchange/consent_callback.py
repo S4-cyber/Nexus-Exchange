@@ -2,10 +2,13 @@
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
-from threading import Lock
+from socket import SHUT_RDWR
+from threading import Lock, Timer
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from .account_providers import REDIRECT
+
+_REQUEST_LIMIT_SECONDS = 2.0
 
 
 def _callback_result(target, hosts, expected):
@@ -40,6 +43,25 @@ def listener(expected):
         raise ValueError('Invalid local consent state.')
 
     class Handler(BaseHTTPRequestHandler):
+        def __init__(self, request, client_address, server):
+            # An idle socket timeout alone cannot bound a slowly trickling request.
+            self.deadline = monotonic() + _REQUEST_LIMIT_SECONDS
+
+            def interrupt():
+                try:
+                    request.shutdown(SHUT_RDWR)
+                except OSError:
+                    pass
+
+            watchdog = Timer(_REQUEST_LIMIT_SECONDS, interrupt)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                super().__init__(request, client_address, server)
+            finally:
+                watchdog.cancel()
+                watchdog.join()
+
         def setup(self):
             self.request.settimeout(0.6)
             super().setup()
@@ -55,6 +77,8 @@ def listener(expected):
             if (len(words) == 3 and words[1] == self.path
                     and not (self.server.code or self.server.denied or self.server.delivered)):
                 result = _callback_result(self.path, self.headers.get_all('Host'), expected)
+            if result is not None and monotonic() >= self.deadline:
+                result = None
             if result is not None:
                 kind, code = result
                 if kind == 'code':

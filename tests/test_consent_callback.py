@@ -1,5 +1,6 @@
 """Synthetic loopback-only OAuth callback tests; no provider access."""
 from http.client import HTTPConnection
+from socket import create_connection
 from threading import Event, Thread
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -133,3 +134,47 @@ class ConsentCallbackTests(TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(results, ['abc'])
         self.assertIsNone(self.server.code)
+
+    def test_trickling_header_has_absolute_service_budget(self):
+        done = Event()
+
+        def serve():
+            try:
+                self.server.handle_request()
+            finally:
+                done.set()
+
+        with patch.object(callback, '_REQUEST_LIMIT_SECONDS', 0.2, create=True):
+            with create_connection(('127.0.0.1', self.server.server_port), timeout=2) as peer:
+                peer.sendall(b'GET /callback?state=test-state&code=abc HTTP/1.1\r\nX-Slow: ')
+                worker = Thread(target=serve, daemon=True)
+                worker.start()
+                try:
+                    for _ in range(40):
+                        if done.wait(0.05):
+                            break
+                        try:
+                            peer.sendall(b'x')
+                        except OSError:
+                            break
+                    self.assertTrue(done.wait(0.1))
+                finally:
+                    peer.close()
+                    worker.join(3)
+                self.assertFalse(worker.is_alive())
+        self.assertIsNone(self.server.code)
+        self.assertFalse(self.server.denied)
+        self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
+
+    def test_expired_parsed_request_cannot_latch_code(self):
+        with patch.object(callback, 'monotonic', side_effect=[0, 3]):
+            self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 400)
+        self.assertIsNone(self.server.code)
+        self.assertFalse(self.server.denied)
+
+    def test_watchdog_is_cancelled_and_joined_after_normal_request(self):
+        with patch.object(callback, 'Timer', create=True) as timer:
+            self.assertEqual(self.request('/callback?state=test-state&code=abc')[0], 200)
+        timer.return_value.start.assert_called_once_with()
+        timer.return_value.cancel.assert_called_once_with()
+        timer.return_value.join.assert_called_once_with()
