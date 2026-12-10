@@ -94,18 +94,28 @@ class HandoffJournalTests(unittest.TestCase):
                                   [NextStep.ADVANCE, 'rejected'])
 
     def test_storage_failure_rolls_back_and_recovers(self):
+        denied = []
+
         def authorize(action, arg1, arg2, database, source):
             if action == sqlite3.SQLITE_INSERT and arg1 == 'handoff_reviews_v1':
+                denied.append(action)
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
         self.db.set_authorizer(authorize)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.review()
+        self.assertTrue(denied)
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM handoff_reviews_v1').fetchone(), (0,))
+        # The owned fixture uses a fresh connection for recovery: disabling an
+        # authorizer with None is supported only starting in Python 3.11.
+        self.db.close()
+        reopened = sqlite3.connect(self.path)
         try:
-            with self.assertRaises(sqlite3.DatabaseError):
-                self.review()
-            self.assertFalse(self.db.in_transaction)
+            self.assertEqual(self.review(db=reopened), NextStep.ADVANCE)
+            self.assertEqual(reopened.execute('SELECT count(*) FROM handoff_reviews_v1').fetchone(), (1,))
         finally:
-            self.db.set_authorizer(None)
-        self.assertEqual(self.review(), NextStep.ADVANCE)
+            reopened.close()
 
     def test_only_digest_metadata_retained(self):
         self.review()
