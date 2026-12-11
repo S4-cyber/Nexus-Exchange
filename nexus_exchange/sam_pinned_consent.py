@@ -28,11 +28,14 @@ class PinnedRegistrationConsent:
         if current_thread() is not self._owner or self._busy:
             raise PermissionError(_DENIED)
 
-    def _sample(self):
-        revision, stamp = self._state(), self._clock()
+    def _sample(self, clock):
+        revision, stamp = self._state(), clock()
         if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
                 or type(stamp) is not int or stamp < 0
                 or self._halt_check() is not False):
+            raise PermissionError(_DENIED)
+        current = self._state()
+        if type(current) is not int or current != revision:
             raise PermissionError(_DENIED)
         return revision, stamp
 
@@ -45,17 +48,35 @@ class PinnedRegistrationConsent:
         self._preview = None
         self._busy = True
         try:
-            revision, created = self._sample()
+            revision, created = self._sample(self._clock)
+            last = created
+
+            def checked_clock():
+                nonlocal last
+                stamp = self._clock()
+                if (type(stamp) is not int or stamp < last
+                        or stamp - created >= _LIFETIME_NS):
+                    raise PermissionError(_DENIED)
+                last = stamp
+                return stamp
+
+            def pinned_state():
+                current = self._state()
+                if (type(current) is not int or current != revision
+                        or self._halt_check() is not False):
+                    raise PermissionError(_DENIED)
+                return current
+
             pin = preview_admission(self._budget, uei, api_key, now)
             if not _hex(pin, 64):
                 raise PermissionError(_DENIED)
-            current, stamp = self._sample()
-            if current != revision or not 0 <= stamp - created < _LIFETIME_NS:
+            current, _ = self._sample(checked_clock)
+            if current != revision:
                 raise PermissionError(_DENIED)
-            consent = RegistrationConsent(self._state, clock=self._clock)
+            consent = RegistrationConsent(pinned_state, clock=checked_clock)
             # The prefix is an internal slot identifier, not a ledger task ID.
             token = consent.prepare(pin[:32], pin)
-            self._preview = consent, pin, revision, created
+            self._preview = consent, pin, revision, checked_clock
             return token
         except Exception:
             raise PermissionError(_DENIED) from None
@@ -68,19 +89,21 @@ class PinnedRegistrationConsent:
         preview, self._preview = self._preview, None
         if preview is None or confirmed is not True or quota_confirmed is not True:
             raise PermissionError(_DENIED)
-        consent, pin, revision, created = preview
+        consent, pin, revision, checked_clock = preview
         self._busy = True
         try:
             consent.consume(token, task=pin[:32], binding=pin, confirmed=True)
-            current, stamp = self._sample()
-            if current != revision or not 0 <= stamp - created < _LIFETIME_NS:
+            current, _ = self._sample(checked_clock)
+            if current != revision:
                 raise PermissionError(_DENIED)
 
             def stopped():
                 # Called inside the accounting transaction: no DB/state reads.
-                stamp = self._clock()
-                return (type(stamp) is not int or not 0 <= stamp - created < _LIFETIME_NS
-                        or self._halt_check() is not False)
+                try:
+                    checked_clock()
+                    return self._halt_check() is not False
+                except Exception:
+                    return True
 
             # The original pin, never a refreshed one, is checked under lock.
             return reserve_and_claim(self._budget, uei, api_key, now, pin=pin,
