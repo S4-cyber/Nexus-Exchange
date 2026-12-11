@@ -90,18 +90,35 @@ def record_review(db, handoff, *, verdict, expected_handoff_sha256,
     db.execute('BEGIN IMMEDIATE')
     try:
         _require_storage(db)
-        rows = db.execute('SELECT attempt, scope_sha256, handoff_sha256, review_sha256, next_step '
-                          'FROM main.handoff_reviews_v1 WHERE task_id=? ORDER BY attempt LIMIT 4',
-                          (handoff.task_id,)).fetchall()
+        # Read bounded bytes rather than asking sqlite3 to decode corrupt TEXT.
+        # SQLite supports UTF-8 and both UTF-16 database encodings.
+        encoding = {'UTF-8': 'utf-8', 'UTF-16le': 'utf-16-le',
+                    'UTF-16be': 'utf-16-be'}.get(db.execute('PRAGMA main.encoding').fetchone()[0])
+        if encoding is None:
+            raise ValueError('unsupported handoff journal encoding')
+        rows = db.execute("""SELECT CASE WHEN typeof(attempt)='integer' THEN attempt END,
+            CASE WHEN typeof(scope_sha256)='text' AND length(CAST(scope_sha256 AS BLOB))<=128
+                THEN CAST(scope_sha256 AS BLOB) END,
+            CASE WHEN typeof(handoff_sha256)='text' AND length(CAST(handoff_sha256 AS BLOB))<=128
+                THEN CAST(handoff_sha256 AS BLOB) END,
+            CASE WHEN typeof(review_sha256)='text' AND length(CAST(review_sha256 AS BLOB))<=128
+                THEN CAST(review_sha256 AS BLOB) END,
+            CASE WHEN typeof(next_step)='text' AND length(CAST(next_step AS BLOB))<=128
+                THEN CAST(next_step AS BLOB) END
+            FROM main.handoff_reviews_v1 WHERE task_id=? ORDER BY attempt LIMIT 4""",
+            (handoff.task_id,)).fetchall()
         if len(rows) >= MAX_ATTEMPTS or handoff.attempt != len(rows) + 1:
             raise ValueError('attempt already consumed or out of sequence')
+        retryable = {step.encode(encoding) for step in _RETRYABLE}
         for index, row in enumerate(rows, 1):
             attempt, old_scope, old_handoff, old_review, step = row
-            if (type(attempt) is not int or attempt != index or old_scope != scope
-                    or type(old_handoff) is not str
-                    or old_handoff != handoff_sha256(replace(handoff, attempt=index))
-                    or type(old_review) is not str or not _DIGEST.fullmatch(old_review)
-                    or step not in _RETRYABLE):
+            try:
+                review_text = old_review.decode(encoding) if type(old_review) is bytes else ''
+            except UnicodeDecodeError:
+                raise ValueError('terminal or inconsistent review history') from None
+            if (type(attempt) is not int or attempt != index or old_scope != scope.encode(encoding)
+                    or old_handoff != handoff_sha256(replace(handoff, attempt=index)).encode(encoding)
+                    or not _DIGEST.fullmatch(review_text) or step not in retryable):
                 raise ValueError('terminal or inconsistent review history')
         inserted = db.execute('INSERT INTO main.handoff_reviews_v1 VALUES (?,?,?,?,?,?)',
                               (handoff.task_id, handoff.attempt, scope, actual, receipt, result.value))
