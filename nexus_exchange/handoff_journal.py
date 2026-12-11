@@ -96,6 +96,13 @@ def record_review(db, handoff, *, verdict, expected_handoff_sha256,
                     'UTF-16be': 'utf-16-be'}.get(db.execute('PRAGMA main.encoding').fetchone()[0])
         if encoding is None:
             raise ValueError('unsupported handoff journal encoding')
+        # SQLite TEXT and BLOB primary keys compare differently. A corrupt
+        # byte alias must not make an already consumed task appear absent.
+        aliases = tuple(handoff.task_id.encode(codec) for codec in
+                        ('ascii', 'utf-16-le', 'utf-16-be'))
+        if db.execute("SELECT 1 FROM main.handoff_reviews_v1 "
+                      "WHERE task_id IN (?, ?, ?) LIMIT 1", aliases).fetchone():
+            raise ValueError('inconsistent handoff task identity')
         rows = db.execute("""SELECT CASE WHEN typeof(attempt)='integer' THEN attempt END,
             CASE WHEN typeof(scope_sha256)='text' AND length(CAST(scope_sha256 AS BLOB))<=128
                 THEN CAST(scope_sha256 AS BLOB) END,
