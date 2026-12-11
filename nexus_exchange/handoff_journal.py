@@ -98,7 +98,8 @@ def record_review(db, handoff, *, verdict, expected_handoff_sha256,
         for index, row in enumerate(rows, 1):
             attempt, old_scope, old_handoff, old_review, step = row
             if (type(attempt) is not int or attempt != index or old_scope != scope
-                    or type(old_handoff) is not str or not _DIGEST.fullmatch(old_handoff)
+                    or type(old_handoff) is not str
+                    or old_handoff != handoff_sha256(replace(handoff, attempt=index))
                     or type(old_review) is not str or not _DIGEST.fullmatch(old_review)
                     or step not in _RETRYABLE):
                 raise ValueError('terminal or inconsistent review history')
