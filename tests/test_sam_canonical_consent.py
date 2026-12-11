@@ -129,3 +129,36 @@ class CanonicalConsentTests(TestCase):
         with self.assertRaises(PermissionError):
             consent.consume(token, uei=UEI, api_key=KEY, confirmed=True)
         self.assertEqual(self.calls, 2)
+
+    def test_invalid_token_burns_before_scope_access(self):
+        for bad in (None, True, 'é' * 32, '0' * 31, object()):
+            with self.subTest(bad=type(bad).__name__):
+                token = self.consent.prepare(UEI, KEY)
+                calls = self.calls
+                with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+                    self.consume(bad)
+                self.assertEqual(self.calls, calls)
+                with self.assertRaises(PermissionError):
+                    self.consume(token)
+                self.assertEqual(self.calls, calls)
+
+    def test_mismatched_well_formed_token_burns_before_scope_access(self):
+        token = self.consent.prepare(UEI, KEY)
+        wrong = ('1' if token[0] == '0' else '0') + token[1:]
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            self.consume(wrong)
+        self.assertEqual(self.calls, 1)
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.assertEqual(self.calls, 1)
+
+    def test_revoked_revision_burns_before_scope_access(self):
+        token = self.consent.prepare(UEI, KEY)
+        self.revision += 1
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            self.consume(token)
+        self.assertEqual(self.calls, 1)
+        self.revision -= 1
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.assertEqual(self.calls, 1)

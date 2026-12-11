@@ -1,4 +1,5 @@
 """Offline consent bound to freshly authenticated canonical research scope."""
+import hmac
 from threading import current_thread
 from time import monotonic_ns
 
@@ -41,9 +42,10 @@ class CanonicalRegistrationConsent:
             raise PermissionError(_DENIED)
         return revision
 
-    def _derive(self, uei, api_key):
+    def _derive(self, uei, api_key, *, expected_revision=None):
         try:
-            revision = self._revision()
+            revision = (self._revision() if expected_revision is None
+                        else self._pinned_revision(expected_revision))
             result = self._scope(uei, api_key)
             if (type(result) is not dict or set(result) != {
                     'task', 'binding', 'external_authority', 'dispatch_enabled'}
@@ -67,19 +69,24 @@ class CanonicalRegistrationConsent:
             consent = RegistrationConsent(lambda: self._pinned_revision(revision),
                                           clock=self._clock)
             token = consent.prepare(task, binding)
-            self._consent = consent
+            self._consent = (consent, revision, token)
             return token
         finally:
             self._busy = False
 
     def consume(self, token, *, uei, api_key, confirmed=None):
         self._require_owner()
-        consent, self._consent = self._consent, None
-        if consent is None or confirmed is not True:
+        pending, self._consent = self._consent, None
+        if pending is None or confirmed is not True:
+            raise PermissionError(_DENIED)
+        consent, revision, expected_token = pending
+        # Denied owner attempts burn the preview before any scope access.
+        if (type(token) is not str or len(token) != 32 or not token.isascii()
+                or not hmac.compare_digest(token, expected_token)):
             raise PermissionError(_DENIED)
         self._busy = True
         try:
-            task, binding, _ = self._derive(uei, api_key)
+            task, binding, _ = self._derive(uei, api_key, expected_revision=revision)
             return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
         finally:
             self._busy = False
