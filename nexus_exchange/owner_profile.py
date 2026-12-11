@@ -76,7 +76,7 @@ class ProfileStore:
         try:
             self.db.execute("PRAGMA trusted_schema=OFF")
             self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS owner_profile_v1(
+            self.db.execute("""CREATE TABLE IF NOT EXISTS main.owner_profile_v1(
                 slot INTEGER PRIMARY KEY CHECK(slot=1),payload TEXT NOT NULL,digest TEXT NOT NULL)""")
         except BaseException:
             self.db.close()
@@ -107,7 +107,7 @@ class ProfileStore:
 
     def load(self,*,halted=None):
         _permit(halted)
-        row=self.db.execute("SELECT payload,digest FROM owner_profile_v1 WHERE slot=1").fetchone()
+        row=self.db.execute("SELECT payload,digest FROM main.owner_profile_v1 WHERE slot=1").fetchone()
         if row is None:
             return None
         encoded,digest=row
@@ -137,9 +137,12 @@ class ProfileStore:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self._check_revision(expected_revision, halted)
-            self.db.execute("""INSERT INTO owner_profile_v1 VALUES (1,?,?)
+            cursor = self.db.execute("""INSERT INTO main.owner_profile_v1 VALUES (1,?,?)
                 ON CONFLICT(slot) DO UPDATE SET payload=excluded.payload,digest=excluded.digest""",
                 (encoded,digest))
+            row = self.db.execute("SELECT payload,digest FROM main.owner_profile_v1 WHERE slot=1").fetchone()
+            if cursor.rowcount != 1 or row != (encoded, digest):
+                raise ValueError("profile write integrity mismatch")
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
@@ -149,10 +152,19 @@ class ProfileStore:
 
     def clear(self,*,halted=None,expected_revision=_ANY_REVISION):
         _permit(halted)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
             self._check_revision(expected_revision, halted)
-            self.db.execute("DELETE FROM owner_profile_v1 WHERE slot=1")
+            present = self.db.execute("SELECT 1 FROM main.owner_profile_v1 WHERE slot=1").fetchone() is not None
+            cursor = self.db.execute("DELETE FROM main.owner_profile_v1 WHERE slot=1")
+            if (cursor.rowcount != int(present) or
+                    self.db.execute("SELECT 1 FROM main.owner_profile_v1 WHERE slot=1").fetchone() is not None):
+                raise ValueError("profile clear integrity mismatch")
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
 
 def reported_codes(source,lead):
     """Retain only explicitly reported codes, never the search filter as evidence."""
