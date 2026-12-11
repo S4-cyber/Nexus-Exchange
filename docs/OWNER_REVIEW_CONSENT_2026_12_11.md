@@ -1,0 +1,16 @@
+# Owner-session local review foundation — 2026-12-11
+
+E16/E17/E25/E36/E38, H06, GRI-8. Review-only increment on PR #120, base 3fff620b4b197f75158fe007bf1af3279de9c17b. Frozen PR #121 remains independent. Formal main gates remain 0/42; E36 is not accepted.
+
+The Governor's existing external-action denials remain unchanged. The new local owner review helper binds one 30-second, single-use preview to a trusted coordinator's opaque subject and session IDs, authorization generation, durable runtime revision, exact draft/simulation action, task, and independently derived recipient and payload SHA-256 pins. It reuses the tested RegistrationConsent timer and burn-on-consume behavior, samples the pinned session around its clock, rejects drift, rejects unknown/external actions, and returns only review_matched plus explicit false external_authority and dispatch_enabled flags. It does not retain raw recipient details or payload. No database, network, identity provider, new dependency, or external side effects. A caller can manufacture an OwnerSession; it is a typed assertion, NOT proof of authenticated identity. Do not expose the helper to agent-controlled state, or wire a match to a dispatch path.
+
+## Evidence
+Local TDD initially failed on the missing module; eight synthetic test methods passed after implementation (Python 3.13.5, 0.004s). Python 3.10 grammar parsed, not runtime tested. Exact reconstructed dependencies: governor.py 540e621f9994c6554036febc7ae5f25c9fb2b08b, sam_registration_consent.py 61e019769b8d6dd4a7f80367a7068824040e2830. Full local Git checkout failed DNS. Predecessor Windows run 48875256906: 3165 tests, 2 skipped, 3163 passed; GUI, fixture, Genesis and packaged self-test steps successful. PR Python run 48875256761 and push run 48875243432 successful. Successor hosted evidence pending.
+
+## Required next work before integration
+1. Establish a trusted authentication boundary and independently verified principal/role; choose a local OS-backed or independently reviewed identity-provider adapter. Never accept a boolean or typed object as proof of identity.
+2. Bind session issuance, expiry, logout/revocation and restart-safe authorization generation to an audited durable store under RuntimeGuard exclusive ownership. Fail closed on missing, corrupted or rolled-back state. Keep raw tokens and credentials out of logs.
+3. Derive immutable scope pins from the exact displayed task, recipient and payload, recheck current state at the actual local work boundary, and independently test cancellation, replay, concurrent revocation and crash recovery. The current helper is not an atomic dispatch or revocation transaction. No live action or commercial authority is granted.
+4. Independent security and legal review, owner-machine acceptance and existing release gates remain required. No migration, cloud provisioning or new costs.
+
+Read-only reuse audit: Operative PR #116 at ada0ffaf72cb971b3469ca34ef097a213acb7730 and Exchange PR #2 reviewed with the pinned agency-agents MIT license. Mem0 8096993d69396bf97311249206915cadb2eb998f dependency manifest inspected; no import (model/vector-store/telemetry dependencies require further audit). No Operative changes. The implementation reuses only an existing Exchange helper.
