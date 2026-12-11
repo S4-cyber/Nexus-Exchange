@@ -26,15 +26,32 @@ class CanonicalRegistrationConsent:
         if current_thread() is not self._owner or self._busy:
             raise PermissionError(_DENIED)
 
+    def _revision(self):
+        try:
+            revision = self._state()
+            if type(revision) is not int or not 1 <= revision <= 1_000_000_000:
+                raise ValueError(_DENIED)
+            return revision
+        except Exception:
+            raise PermissionError(_DENIED) from None
+
+    def _pinned_revision(self, expected):
+        revision = self._revision()
+        if revision != expected:
+            raise PermissionError(_DENIED)
+        return revision
+
     def _derive(self, uei, api_key):
         try:
+            revision = self._revision()
             result = self._scope(uei, api_key)
             if (type(result) is not dict or set(result) != {
                     'task', 'binding', 'external_authority', 'dispatch_enabled'}
                     or result['external_authority'] is not False
                     or result['dispatch_enabled'] is not False):
                 raise PermissionError(_DENIED)
-            return result['task'], result['binding']
+            self._pinned_revision(revision)
+            return result['task'], result['binding'], revision
         except Exception:
             raise PermissionError(_DENIED) from None
 
@@ -44,8 +61,11 @@ class CanonicalRegistrationConsent:
         # Hold the guard through scope, state and clock callbacks.
         self._busy = True
         try:
-            task, binding = self._derive(uei, api_key)
-            consent = RegistrationConsent(self._state, clock=self._clock)
+            task, binding, revision = self._derive(uei, api_key)
+            # Bind the preview to the revision under which scope was derived,
+            # including both state samples surrounding the monotonic clock.
+            consent = RegistrationConsent(lambda: self._pinned_revision(revision),
+                                          clock=self._clock)
             token = consent.prepare(task, binding)
             self._consent = consent
             return token
@@ -59,7 +79,7 @@ class CanonicalRegistrationConsent:
             raise PermissionError(_DENIED)
         self._busy = True
         try:
-            task, binding = self._derive(uei, api_key)
+            task, binding, _ = self._derive(uei, api_key)
             return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
         finally:
             self._busy = False

@@ -88,3 +88,44 @@ class CanonicalConsentTests(TestCase):
         self.blocked = False
         with self.assertRaises(PermissionError):
             self.consume(token)
+
+    def test_prepare_rejects_revision_change_during_scope(self):
+        def changing_scope(uei, key):
+            result = self.scope(uei, key)
+            self.revision += 1
+            return result
+        consent = CanonicalRegistrationConsent(changing_scope, lambda: self.revision,
+                                               clock=lambda: self.now)
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            consent.prepare(UEI, KEY)
+
+    def test_prepare_rejects_revision_change_between_scope_and_sampling(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            return 1 if calls <= 2 else 2
+        consent = CanonicalRegistrationConsent(self.scope, state, clock=lambda: self.now)
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            consent.prepare(UEI, KEY)
+
+    def test_invalid_initial_revision_does_not_read_scope(self):
+        self.revision = True
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            self.consent.prepare(UEI, KEY)
+        self.assertEqual(self.calls, 0)
+
+    def test_consume_scope_revision_change_burns_preview(self):
+        def changing_scope(uei, key):
+            result = self.scope(uei, key)
+            if self.calls == 2:
+                self.revision += 1
+            return result
+        consent = CanonicalRegistrationConsent(changing_scope, lambda: self.revision,
+                                               clock=lambda: self.now)
+        token = consent.prepare(UEI, KEY)
+        with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
+            consent.consume(token, uei=UEI, api_key=KEY, confirmed=True)
+        with self.assertRaises(PermissionError):
+            consent.consume(token, uei=UEI, api_key=KEY, confirmed=True)
+        self.assertEqual(self.calls, 2)
