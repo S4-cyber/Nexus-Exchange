@@ -86,6 +86,7 @@ class CanonicalRegistrationConsent:
             raise PermissionError(_DENIED)
         self._busy = True
         try:
+            consent.check_freshness()
             task, binding, _ = self._derive(uei, api_key, expected_revision=revision)
             return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
         finally:
