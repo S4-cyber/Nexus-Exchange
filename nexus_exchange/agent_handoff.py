@@ -165,6 +165,15 @@ def review_verified_handoff(handoff: AgentHandoff, *, verdict: str,
 
     if not valid_digest(expected_handoff_sha256):
         raise ValueError("invalid handoff digest")
+    # Snapshot the bounded mappings before validation. Values admitted below
+    # are immutable primitives; subsequent caller mutations cannot change the
+    # evidence under review. The caller must synchronize capture of the two
+    # mappings with its trusted reviewer; this is not a revocation mechanism.
+    if (type(expected_evidence_sha256) is not dict or len(expected_evidence_sha256) > len(criteria)
+            or type(evidence_artifacts) is not dict or len(evidence_artifacts) > len(criteria)):
+        raise ValueError("invalid review mappings")
+    expected_evidence_sha256 = expected_evidence_sha256.copy()
+    evidence_artifacts = evidence_artifacts.copy()
     if (type(expected_evidence_sha256) is not dict or len(expected_evidence_sha256) != len(criteria)
             or any(type(k) is not str or k not in criteria or not valid_digest(v)
                    for k, v in expected_evidence_sha256.items())):
