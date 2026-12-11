@@ -348,3 +348,54 @@ class CouncilAttemptTests(unittest.TestCase):
             store.db.execute("CREATE TEMP TABLE unrelated_fixture(value TEXT)")
             self.register(store)
             self.assertEqual(self.finish(store,self.reserve(store))["next_attempt"],2)
+
+    def test_disk_ledger_refuses_unsafe_journal_modes(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            for mode in ("OFF","MEMORY"):
+                with self.subTest(mode=mode):
+                    self.assertEqual(store.db.execute("PRAGMA main.journal_mode="+mode).fetchone()[0],
+                                     mode.lower())
+                    with self.assertRaisesRegex(ValueError,"durability"):
+                        self.reserve(store)
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("PRAGMA main.journal_mode").fetchone()[0],
+                                     mode.lower())
+            store.db.execute("PRAGMA main.journal_mode=DELETE")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+            self.assertEqual(self.reserve(store)["attempt"],1)
+
+    def test_disk_ledger_requires_full_synchronization(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            ticket=self.reserve(store)
+            for mode,expected in (("OFF",0),("NORMAL",1)):
+                with self.subTest(mode=mode):
+                    store.db.execute("PRAGMA main.synchronous="+mode)
+                    for operation in (lambda:store.status("TASK.1",halted=False),
+                                      lambda:self.finish(store,ticket),
+                                      lambda:store._runtime_recover_all(now=self.now)):
+                        with self.assertRaisesRegex(ValueError,"durability"):
+                            operation()
+                        self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("PRAGMA main.synchronous").fetchone()[0],expected)
+            store.db.execute("PRAGMA main.synchronous=FULL")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_durable_journal_modes_and_memory_fixture(self):
+        with CouncilAttemptStore(self.path) as store:
+            for n,mode in enumerate(("DELETE","TRUNCATE","PERSIST","WAL"),1):
+                self.assertEqual(store.db.execute("PRAGMA main.journal_mode="+mode).fetchone()[0],
+                                 mode.lower())
+                h=handoff(task_id="MODE."+str(n))
+                self.register(store,h)
+                self.assertEqual(self.finish(store,self.reserve(store,h=h))["next_attempt"],2)
+        with CouncilAttemptStore(":memory:") as store:
+            self.register(store)
+            store.db.execute("PRAGMA main.journal_mode=OFF")
+            with self.assertRaisesRegex(ValueError,"durability"):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("PRAGMA main.journal_mode=MEMORY")
+            self.assertEqual(self.reserve(store)["attempt"],1)

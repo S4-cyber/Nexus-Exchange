@@ -195,6 +195,16 @@ class CouncilAttemptStore:
                     WHERE type IN ('table','view') AND lower(name) IN
                     ('council_attempts_v1','council_review_audit_v1') LIMIT 1""").fetchone() is not None:
                 raise ValueError("temporary Council ledger shadow")
+            # A disk ledger must retain rollback and power-loss protection.
+            # Do not silently repair a caller's connection configuration.
+            journal=self.db.execute("PRAGMA main.journal_mode").fetchone()[0]
+            sync=self.db.execute("PRAGMA main.synchronous").fetchone()[0]
+            main_file=next((row[2] for row in self.db.execute("PRAGMA database_list")
+                            if row[1]=="main"),None)
+            if (main_file is None or sync not in (2,3)
+                    or journal not in ("delete","truncate","persist","wal","memory")
+                    or (main_file and journal=="memory")):
+                raise ValueError("unsafe Council ledger durability configuration")
             yield
             self.db.execute("COMMIT")
         except BaseException:
