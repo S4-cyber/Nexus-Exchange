@@ -211,7 +211,9 @@ def assess_profile(profile,lead):
         priority,reason=5,"CONTRACTOR_INTELLIGENCE_ONLY"
     elif profile["hours_per_week"]==0:
         priority,reason=4,"NO_DECLARED_AVAILABILITY"
-    elif not lead.get("research_candidate_at_collection") or BLOCKED_REASONS.intersection(lead["blockers"]):
+    elif (lead.get("research_candidate_at_collection") is not True
+            or lead.get("collection_truncated") is not False
+            or BLOCKED_REASONS.intersection(lead["blockers"])):
         priority,reason=4,"REFRESH_OR_BLOCKED"
     elif matches:
         priority,reason=0,"DECLARED_CLASSIFICATION_MATCH"
