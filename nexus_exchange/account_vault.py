@@ -1,0 +1,184 @@
+"""Small, per-Windows-user protected records. No plaintext fallback."""
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import tempfile
+import stat
+import re
+
+KINDS = ("bank", "docusign", "sam", "zoho")
+_ZOHO_FIELDS = frozenset({"version", "region", "email", "client_id", "client_secret", "refresh_token"})
+_ZOHO_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_ZOHO_CREDENTIAL = re.compile(r"[A-Za-z0-9._~-]{1,4096}")
+
+
+def _validate_zoho(value):
+    """Local credential shape only, never evidence of OAuth scope or authority."""
+    if (type(value) is not dict or set(value) != _ZOHO_FIELDS or
+            type(value["version"]) is not int or value["version"] != 1 or
+            type(value["region"]) is not str or value["region"] != "US" or
+            type(value["email"]) is not str or len(value["email"]) > 254 or
+            not _ZOHO_EMAIL.fullmatch(value["email"]) or
+            any(type(value[key]) is not str or not _ZOHO_CREDENTIAL.fullmatch(value[key])
+                for key in ("client_id", "client_secret", "refresh_token"))):
+        raise ValueError("Invalid protected Zoho credential record.")
+    return value
+
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def _crypt(data, encrypt):
+    if os.name != "nt":
+        raise OSError("Protected accounts require Windows.")
+    if not 0 < len(data) <= 65536:
+        raise ValueError("Invalid protected record size.")
+    crypt = ctypes.WinDLL("crypt32.dll", winmode=0x800)
+    kernel = ctypes.WinDLL("kernel32.dll", winmode=0x800)
+    ptr = ctypes.POINTER(_Blob)
+    function = crypt.CryptProtectData if encrypt else crypt.CryptUnprotectData
+    function.argtypes = [ptr, ctypes.c_void_p, ptr, ctypes.c_void_p, ctypes.c_void_p,
+                         wintypes.DWORD, ptr]
+    function.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    raw = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    source, output = _Blob(len(data), raw), _Blob()
+    try:
+        if not function(ctypes.byref(source), None, None, None, None, 1, ctypes.byref(output)):
+            raise OSError("Windows could not protect or unlock this account.")
+        try:
+            return ctypes.string_at(output.data, output.size)
+        finally:
+            ctypes.memset(output.data, 0, output.size)
+            kernel.LocalFree(output.data)
+    finally:
+        ctypes.memset(raw, 0, len(raw))
+
+
+_MAX_RECORD = 65536
+
+
+def _record_bytes(data):
+    if type(data) is not bytes or not 0 < len(data) <= _MAX_RECORD:
+        raise ValueError("Invalid protected record size.")
+    return data
+
+
+def _file_info(info):
+    if (not stat.S_ISREG(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT or
+            not 0 < info.st_size <= _MAX_RECORD):
+        raise ValueError("Invalid protected account file.")
+    return info
+
+
+def _identity_matches(a, b):
+    # Some Windows filesystems expose different path/handle timestamps or
+    # unavailable file IDs. Compare size and IDs only when both IDs exist.
+    return (a.st_size == b.st_size and
+            (not a.st_ino or not b.st_ino or
+             (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)))
+
+
+def _stable(a, b):
+    return (a.st_dev, a.st_ino, a.st_size, a.st_mtime_ns, a.st_ctime_ns) == (
+        b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns, b.st_ctime_ns)
+
+
+def _read_record(path):
+    try:
+        before = _file_info(path.lstat())
+    except FileNotFoundError:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        opened = _file_info(os.fstat(fd))
+        if not _identity_matches(before, opened):
+            raise ValueError("Protected account file changed.")
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(_MAX_RECORD + 1)
+            after = _file_info(os.fstat(fd))
+        current = _file_info(path.lstat())
+        if (not _stable(opened, after) or not _stable(before, current) or
+                not _identity_matches(current, after) or len(data) != after.st_size):
+            raise ValueError("Protected account file changed.")
+        return _record_bytes(data)
+    finally:
+        os.close(fd)
+
+
+def _unique_pairs(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise ValueError("Duplicate account field.")
+        record[key] = value
+    return record
+
+
+def _invalid_constant(_value):
+    raise ValueError("Invalid account value.")
+
+
+def _decode_record(data, kind):
+    try:
+        record = json.loads(_record_bytes(data).decode("utf-8"),
+                            object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
+        if (type(record) is not dict or set(record) != {"kind", "value"} or
+                record["kind"] != kind or type(record["value"]) is not dict):
+            raise ValueError("Account record mismatch.")
+        return record["value"]
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid protected account record.") from None
+
+
+class AccountVault:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+
+    def path(self, kind):
+        if kind not in KINDS:
+            raise ValueError("Unknown account type.")
+        return self.directory / ("account-" + kind + ".dpapi")
+
+    def load(self, kind):
+        path = self.path(kind)
+        data = _read_record(path)
+        if data is None:
+            return None
+        value = _decode_record(_crypt(data, False), kind)
+        return _validate_zoho(value) if kind == "zoho" else value
+
+    def save(self, kind, value):
+        path = self.path(kind)
+        if type(value) is not dict:
+            raise ValueError("Invalid protected account value.")
+        if kind == "zoho":
+            _validate_zoho(value)
+        try:
+            payload = _record_bytes(json.dumps(dict(kind=kind, value=value), allow_nan=False).encode())
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Invalid protected account value.") from None
+        encrypted = _record_bytes(_crypt(payload, True))
+        with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as handle:
+            temp = Path(handle.name)
+            try:
+                handle.write(encrypted)
+                handle.flush()
+                os.fsync(handle.fileno())
+            except BaseException:
+                handle.close()
+                temp.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def forget(self, kind):
+        self.path(kind).unlink(missing_ok=True)
