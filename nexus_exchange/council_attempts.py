@@ -189,6 +189,12 @@ class CouncilAttemptStore:
         # without calling any research/dispatch permission gate.
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
+            # Unqualified SQLite names resolve to temp before main. Never
+            # admit an alternate ledger or audit relation in this connection.
+            if self.db.execute("""SELECT 1 FROM temp.sqlite_master
+                    WHERE type IN ('table','view') AND lower(name) IN
+                    ('council_attempts_v1','council_review_audit_v1') LIMIT 1""").fetchone() is not None:
+                raise ValueError("temporary Council ledger shadow")
             yield
             self.db.execute("COMMIT")
         except BaseException:

@@ -309,3 +309,42 @@ class CouncilAttemptTests(unittest.TestCase):
                 self.assertEqual(store.status(task_id,halted=False)["state"],"RESERVED")
             store.db.execute("DROP TRIGGER ignore_second")
             self.assertEqual(store._runtime_recover_all(now=self.now),dict(recovered=2,escalated=0))
+
+    def test_temp_task_shadow_cannot_reset_terminal_history(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            self.finish(store,self.reserve(store),"ADVANCE_REVIEW_ONLY")
+            store.db.execute("""CREATE TEMP TABLE COUNCIL_ATTEMPTS_V1 AS
+                SELECT * FROM main.council_attempts_v1 WHERE 0""")
+            for operation in (lambda:self.register(store),lambda:self.reserve(store),
+                    lambda:store.status("TASK.1",halted=False),
+                    lambda:store._runtime_pending(now=self.now),
+                    lambda:store._runtime_recover_all(now=self.now)):
+                with self.assertRaisesRegex(ValueError,"shadow"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+            store.db.execute("DROP TABLE temp.COUNCIL_ATTEMPTS_V1")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"ADVANCE_REVIEW_ONLY")
+            with self.assertRaises(PermissionError):
+                self.reserve(store)
+
+    def test_temp_audit_view_blocks_reads_and_writes(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            ticket=self.reserve(store)
+            store.db.execute("""CREATE TEMP VIEW council_review_audit_v1 AS
+                SELECT * FROM main.council_review_audit_v1 WHERE 0""")
+            for operation in (lambda:store.audit_history("TASK.1",halted=False),
+                              lambda:self.finish(store,ticket)):
+                with self.assertRaisesRegex(ValueError,"shadow"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+            store.db.execute("DROP VIEW temp.council_review_audit_v1")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_unrelated_temp_relation_does_not_block_council(self):
+        with CouncilAttemptStore(self.path) as store:
+            store.db.execute("CREATE TEMP TABLE unrelated_fixture(value TEXT)")
+            self.register(store)
+            self.assertEqual(self.finish(store,self.reserve(store))["next_attempt"],2)
