@@ -3,7 +3,7 @@
 Concept adapted from msitarzewski/agency-agents (MIT).
 Pinned upstream: 8ae6164602c95ca78828b148b9052460ee426885.
 """
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from enum import Enum
 import re
 
@@ -65,6 +65,14 @@ def parse_handoff(raw: object) -> AgentHandoff:
     )
 
 
+def _validated_handoff(handoff: AgentHandoff) -> AgentHandoff:
+    """Validate shallow field values before recursively serializing anything."""
+    if type(handoff) is not AgentHandoff:
+        raise ValueError("invalid handoff")
+    return parse_handoff({field.name: getattr(handoff, field.name)
+                          for field in fields(AgentHandoff)})
+
+
 class NextStep(str, Enum):
     ADVANCE = "ADVANCE"
     NEEDS_EVIDENCE = "NEEDS_EVIDENCE"
@@ -81,7 +89,7 @@ def review_handoff(handoff: AgentHandoff, *, verdict: str,
     """
     if type(handoff) is not AgentHandoff or type(verdict) is not str or verdict not in _ALLOWED_VERDICTS:
         raise ValueError("invalid handoff or verdict")
-    handoff = parse_handoff(asdict(handoff))
+    handoff = _validated_handoff(handoff)
     if type(evidence) not in (list, tuple):
         raise ValueError("invalid evidence collection")
     if len(evidence) > 32:
@@ -109,7 +117,7 @@ def handoff_sha256(handoff: AgentHandoff) -> str:
 
     if type(handoff) is not AgentHandoff:
         raise ValueError("invalid handoff")
-    canonical = parse_handoff(asdict(handoff))
+    canonical = _validated_handoff(handoff)
     payload = json.dumps(asdict(canonical), sort_keys=True, ensure_ascii=True,
                          separators=(",", ":")).encode("ascii")
     return hashlib.sha256(b"nexus-handoff-v1\0" + payload).hexdigest()
@@ -130,7 +138,7 @@ def review_verified_handoff(handoff: AgentHandoff, *, verdict: str,
 
     if type(handoff) is not AgentHandoff or type(verdict) is not str or verdict not in _ALLOWED_VERDICTS:
         raise ValueError("invalid handoff or verdict")
-    handoff = parse_handoff(asdict(handoff))
+    handoff = _validated_handoff(handoff)
     criteria = set(handoff.acceptance_criteria)
 
     def valid_digest(value):
