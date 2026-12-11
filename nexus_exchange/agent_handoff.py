@@ -45,7 +45,18 @@ def parse_handoff(raw: object) -> AgentHandoff:
     """Strictly validate a proposed handoff; never infer execution authority."""
     required = {"task_id", "from_role", "to_role", "objective",
                 "acceptance_criteria", "source_references", "constraints", "attempt"}
-    if type(raw) is not dict or set(raw) != required:
+    # Reject non-string keys before any hashing or equality against the schema.
+    if type(raw) is not dict or len(raw) != len(required):
+        raise ValueError("invalid handoff schema")
+    try:
+        entries = tuple(raw.items())
+    except RuntimeError:
+        raise ValueError("invalid handoff schema") from None
+    if (len(entries) != len(required)
+            or any(type(key) is not str for key, _ in entries)):
+        raise ValueError("invalid handoff schema")
+    raw = dict(entries)
+    if set(raw) != required:
         raise ValueError("invalid handoff schema")
     task_id = _nonblank(raw["task_id"], 128)
     if not _ID.fullmatch(task_id):
@@ -69,8 +80,12 @@ def _validated_handoff(handoff: AgentHandoff) -> AgentHandoff:
     """Validate shallow field values before recursively serializing anything."""
     if type(handoff) is not AgentHandoff:
         raise ValueError("invalid handoff")
-    return parse_handoff({field.name: getattr(handoff, field.name)
-                          for field in fields(AgentHandoff)})
+    try:
+        raw = {field.name: getattr(handoff, field.name)
+               for field in fields(AgentHandoff)}
+    except AttributeError:
+        raise ValueError("invalid handoff") from None
+    return parse_handoff(raw)
 
 
 class NextStep(str, Enum):

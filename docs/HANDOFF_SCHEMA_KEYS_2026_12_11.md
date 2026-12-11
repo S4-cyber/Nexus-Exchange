@@ -1,0 +1,11 @@
+# 2026-12-11 — strict handoff schema key admission
+
+GRI-8 / E15, E27, E38 / H06: candidate evidence, not formal acceptance. See [ROADMAP](ROADMAP.md). Frozen PR #121 remains at 9f006cdb4d516bc1b204c23c0bf0b45ef7850c89. Formal gate count remains 0/42 on main.
+
+Exact predecessor 7895e2807f4315d0a38e638d2b71f4a0ed78c46c passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48842856772) (3152 run, 2 skipped, no failures), [PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48842856578) (3152 run, 86 skipped each on 3.10/3.13) and [push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48842839035).
+
+Strict field validation previously compared a raw dictionary's keys to a set before checking their types: a string subclass or custom key comparing equal to a valid field could be admitted, including invoking custom equality. Require the exact field count, snapshot entries, reject non-exact strings before hashing/comparing, and validate a new dictionary. Uninitialized exact AgentHandoff instances now fail with ValueError rather than AttributeError. Canonical digest and three-attempt behavior preserved. No migration, new dependency, authority, or dispatch. This is defense in depth for an in-process boundary, not a sandbox or protection against arbitrary Python code or concurrent modification of nested values.
+
+Private TDD on Python 3.13.5: reconstructed predecessor source matched Git blob 17f5517872e940d8cc940c50a18c9368dbaaf1e1. Red: 2 passing methods, 2 failures, 1 error. Green: 5/5, 0.001s; Python 3.10 grammar checked. Local source/test blobs eb9abb0eed23cedaa404619e9864a62cceae8781 / 938a4fef45f9109485476e834caf3e18dc8072eb. Full checkout DNS failed; full successor CI and independent review pending.
+
+Read-only: Operative #116 at ada0ffaf72cb971b3469ca34ef097a213acb7730, Exchange #2 and agency-agents license at 8ae6164602c95ca78828b148b9052460ee426885, Mem0 manifest at 8096993d69396bf97311249206915cadb2eb998f. No upstream code copied or dependency installed. Build pins inspected. Vercel linked Hobby projects and Supabase Nexus healthy; no provisioning; skill list empty. Next: independent owner authorization E36, security E37 and recovery drill E40; no Operative modification, live action or additional spending.
