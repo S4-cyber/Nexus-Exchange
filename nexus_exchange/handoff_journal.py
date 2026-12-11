@@ -3,14 +3,14 @@
 The caller owns a trusted, private SQLite connection and independently obtains
 review pins and verdicts. This journal is not authenticated or rollback-proof.
 """
-from dataclasses import asdict, replace
+from dataclasses import replace
 import hashlib
 import json
 import re
 import sqlite3
 
 from nexus_exchange.agent_handoff import (AgentHandoff, MAX_ATTEMPTS, NextStep,
-    handoff_sha256, parse_handoff, review_verified_handoff)
+    handoff_sha256, _validated_handoff, review_verified_handoff)
 
 _RETRYABLE = {NextStep.RETRY.value, NextStep.NEEDS_EVIDENCE.value}
 _DIGEST = re.compile(r'[0-9a-f]{64}\Z')
@@ -70,7 +70,7 @@ def record_review(db, handoff, *, verdict, expected_handoff_sha256,
     _require_idle(db)
     if type(handoff) is not AgentHandoff:
         raise ValueError('invalid handoff')
-    handoff = parse_handoff(asdict(handoff))
+    handoff = _validated_handoff(handoff)
     if handoff.task_id.upper().startswith('COUNCIL.'):
         raise ValueError('canonical Council tasks require CouncilAttemptStore')
     if (type(expected_evidence_sha256) is not dict or len(expected_evidence_sha256) > 16
