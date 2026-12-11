@@ -17,6 +17,10 @@ def _nonblank(value: object, limit: int = 2048) -> str:
         raise ValueError("expected bounded nonblank string")
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError("control characters forbidden")
+    # JSON ASCII escaping aliases a surrogate pair with a supplementary scalar.
+    # Reject non-scalar code points before canonicalization or evidence matching.
+    if any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        raise ValueError("surrogate code points forbidden")
     return value.strip()
 
 
