@@ -73,13 +73,17 @@ class OwnerSessionLifecycle:
         self._attempted = True
         self._busy = True
         try:
+            created = self._stamp()
             values = self._read()
             sid = token_hex(16)
             stamp = self._stamp()
             if not _hex(sid, 32) or self._read() != values:
                 raise PermissionError(_DENIED)
+            checked = self._stamp()
+            if not created <= stamp <= checked or checked - created >= LIFETIME_NS:
+                raise PermissionError(_DENIED)
             session = self._session(values, sid)
-            self._active = values, sid, stamp, stamp
+            self._active = values, sid, created, checked
             return session
         except Exception:
             raise PermissionError(_DENIED) from None
@@ -97,11 +101,13 @@ class OwnerSessionLifecycle:
             values, sid, created, last = active
             before = self._read()
             stamp = self._stamp()
-            if (before != values or self._read() != values or stamp < last
-                    or not 0 <= stamp - created < LIFETIME_NS):
+            if before != values or self._read() != values:
+                return None
+            checked = self._stamp()
+            if stamp < last or checked < stamp or not 0 <= checked - created < LIFETIME_NS:
                 return None
             session = self._session(values, sid)
-            self._active = values, sid, created, stamp
+            self._active = values, sid, created, checked
             return session
         except Exception:
             return None

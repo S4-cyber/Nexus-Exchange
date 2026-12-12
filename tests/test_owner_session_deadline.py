@@ -1,0 +1,78 @@
+from unittest import TestCase
+from nexus_exchange.owner_session_lifecycle import LIFETIME_NS, OwnerAdmission, OwnerSessionLifecycle
+
+
+class OwnerSessionDeadlineTests(TestCase):
+    def setUp(self):
+        self.state = OwnerAdmission('a' * 32, 1, 4)
+        self.stamp = 100
+        self.reads = 0
+        self.change_on_read = None
+        self.delta = 0
+
+    def admission(self):
+        self.reads += 1
+        if self.reads == self.change_on_read:
+            self.stamp += self.delta
+        return self.state
+
+    def lifecycle(self):
+        return OwnerSessionLifecycle(self.admission, clock=lambda: self.stamp)
+
+    def test_start_rejects_expiry_during_final_read(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 2, LIFETIME_NS
+        with self.assertRaises(PermissionError):
+            lifecycle.start()
+        self.assertIsNone(lifecycle.current())
+        with self.assertRaises(PermissionError):
+            lifecycle.start()
+
+    def test_start_rejects_rollback_during_final_read(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 2, -1
+        with self.assertRaises(PermissionError):
+            lifecycle.start()
+        self.assertIsNone(lifecycle.current())
+
+    def test_current_rejects_expiry_during_final_read(self):
+        lifecycle = self.lifecycle()
+        lifecycle.start()
+        self.stamp += LIFETIME_NS - 1
+        self.change_on_read, self.delta = 4, 1
+        self.assertIsNone(lifecycle.current())
+        self.stamp = 100
+        self.assertIsNone(lifecycle.current())
+
+    def test_current_rejects_rollback_during_final_read(self):
+        lifecycle = self.lifecycle()
+        lifecycle.start()
+        self.stamp += 10
+        self.change_on_read, self.delta = 4, -1
+        self.assertIsNone(lifecycle.current())
+        self.stamp += 100
+        self.assertIsNone(lifecycle.current())
+
+    def test_successful_read_records_final_stamp_without_renewal(self):
+        lifecycle = self.lifecycle()
+        session = lifecycle.start()
+        self.change_on_read, self.delta = 4, 10
+        self.assertEqual(lifecycle.current(), session)
+        self.stamp -= 1
+        self.assertIsNone(lifecycle.current())
+
+    def test_start_does_not_renew_after_slow_initial_read(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, LIFETIME_NS
+        with self.assertRaises(PermissionError):
+            lifecycle.start()
+        self.assertIsNone(lifecycle.current())
+
+    def test_slow_start_keeps_original_deadline(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, 10
+        session = lifecycle.start()
+        self.stamp = 100 + LIFETIME_NS - 1
+        self.assertEqual(lifecycle.current(), session)
+        self.stamp += 1
+        self.assertIsNone(lifecycle.current())
