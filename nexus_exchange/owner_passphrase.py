@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 
-from .owner_authorization_epoch import _check_windows_storage_name
+from .owner_authorization_epoch import _check_windows_fixed_storage
 
 _DENIED = 'OWNER_PASSPHRASE_UNAVAILABLE'
 _SCHEMA = ('CREATE TABLE owner_passphrase (slot INTEGER PRIMARY KEY CHECK(slot=1), '
@@ -40,7 +40,7 @@ def _derive(secret, salt):
 def _check_credential_path(path, *, creating):
     """Reject visible path redirections; caller still needs private OS storage."""
     if os.name == 'nt':
-        _check_windows_storage_name(path)
+        _check_windows_fixed_storage(path)
     if '..' in path.parts:
         raise PermissionError(_DENIED)
     for component in reversed(path.parents):
@@ -189,7 +189,7 @@ def _initialize_disabled_owner(directory, subject, passphrase):
             raise PermissionError(_DENIED)
         root = root.absolute()
         if os.name == 'nt':
-            _check_windows_storage_name(root)
+            _check_windows_fixed_storage(root)
         # Inspect from the anchor down, before following any redirected parent.
         # This is a preflight, not an ACL check or race-proof handle binding.
         for component in (*reversed(root.parents), root):

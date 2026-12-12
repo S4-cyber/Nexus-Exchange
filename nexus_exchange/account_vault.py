@@ -27,6 +27,23 @@ def _validate_zoho(value):
     return value
 
 
+def _require_windows_fixed_drive(root):
+    """Read-only Win32 drive classification; not volume identity or ACL proof."""
+    denied = "OWNER_STORAGE_DRIVE_UNAVAILABLE"
+    if os.name != "nt" or type(root) is not str or re.fullmatch(r"[A-Za-z]:\\", root) is None:
+        raise PermissionError(denied)
+    try:
+        kernel = ctypes.WinDLL("kernel32.dll", winmode=0x800)
+        query = kernel.GetDriveTypeW
+        query.argtypes = [wintypes.LPCWSTR]
+        query.restype = wintypes.UINT
+        kind = query(root)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
+    if type(kind) is not int or kind != 3:  # DRIVE_FIXED
+        raise PermissionError(denied)
+
+
 class _Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 

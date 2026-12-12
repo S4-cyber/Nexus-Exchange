@@ -49,10 +49,17 @@ def _check_windows_storage_name(path):
             raise PermissionError(_DENIED)
 
 
+def _check_windows_fixed_storage(path):
+    _check_windows_storage_name(path)
+    from .account_vault import _require_windows_fixed_drive
+
+    _require_windows_fixed_drive(path.anchor)
+
+
 def _check_epoch_path(path, *, creating):
     """Preflight only; private OS-protected storage remains required."""
     if os.name == 'nt':
-        _check_windows_storage_name(path)
+        _check_windows_fixed_storage(path)
     if '..' in path.parts:
         raise PermissionError(_DENIED)
     for component in reversed(path.parents):
