@@ -390,6 +390,8 @@ class RuntimeGuard(OwnerRuntimeReview):
             self._stop.set()
             self._faulted=True
             self._advisory_preview=None
+            self._owner_review=None
+            self._sam_consent=None
             raise
 
     def _advisory_pending(self):
@@ -1781,6 +1783,8 @@ class RuntimeGuard(OwnerRuntimeReview):
             self._stop.set()
             self._faulted=True
             self._advisory_preview=None
+            self._owner_review=None
+            self._sam_consent=None
             raise
         return dict(previous,persisted_state=previous["state"],
             state="halted" if self.is_set() else previous["state"],
