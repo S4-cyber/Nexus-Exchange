@@ -61,9 +61,10 @@ class OwnerReviewCoordinatorTests(TestCase):
             c.prepare(self.scope)
 
     def test_runtime_drift_and_halt_are_terminal(self):
-        for changed in (None, 8, True):
+        for i, changed in enumerate((None, 8, True), 1):
             with self.subTest(changed=changed):
                 self.runtime = 7
+                self.identity = AuthenticatedOwner(self.subject, f'{i:032x}', 2)
                 c = self.coordinator()
                 c.start()
                 token = c.prepare(self.scope)
@@ -96,6 +97,7 @@ class OwnerReviewCoordinatorTests(TestCase):
         c.logout()
         with self.assertRaises(PermissionError):
             c.confirm(token, scope=self.scope, confirmed=True)
+        self.identity = AuthenticatedOwner(self.subject, 'f' * 32, 2)
         c = self.coordinator()
         c.start()
         token = c.prepare(self.scope)

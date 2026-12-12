@@ -6,21 +6,33 @@ A snapshot is not authority; serialize actual admission with revocation.
 No protection against a privileged writer replacing or rolling back the file.
 """
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 import os
 import re
 import sqlite3
 
 _MAX = 1_000_000_000
+_MAX_LOGIN_CLAIMS = 1024
 _DENIED = 'OWNER_AUTHORIZATION_STATE_UNAVAILABLE'
 _SCHEMA = ('CREATE TABLE owner_epoch (slot INTEGER PRIMARY KEY CHECK(slot=1), '
            'subject TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 1000000000), '
            'enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))')
+_LOGIN_SCHEMA = 'CREATE TABLE owner_login_claim (digest TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID'
 
 
 def _subject(value):
     if type(value) is not str or re.fullmatch('[0-9a-f]{32}', value) is None:
         raise PermissionError(_DENIED)
+
+
+
+def _login_digest(subject, expected, login):
+    _subject(subject)
+    _subject(login)
+    if type(expected) is not int or not 1 <= expected <= _MAX:
+        raise PermissionError(_DENIED)
+    return sha256(f'exchange-owner-login-v1:{subject}:{expected}:{login}'.encode('ascii')).hexdigest()
 
 
 class OwnerAuthorizationEpoch:
@@ -62,6 +74,7 @@ class OwnerAuthorizationEpoch:
             os.close(os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             with self._transaction(write=True) as db:
                 db.execute(_SCHEMA)
+                db.execute(_LOGIN_SCHEMA)
                 db.execute('INSERT INTO main.owner_epoch VALUES (1, ?, 1, 0)', (subject,))
                 if self._read(db, subject) != (1, False):
                     raise PermissionError(_DENIED)
@@ -70,10 +83,18 @@ class OwnerAuthorizationEpoch:
             raise PermissionError(_DENIED) from None
 
     @staticmethod
+    def _schema_version(db):
+        schema = db.execute('SELECT type, name, sql FROM main.sqlite_master ORDER BY name LIMIT 3').fetchall()
+        legacy = [('table', 'owner_epoch', _SCHEMA)]
+        if schema == legacy:
+            return 1
+        if schema == legacy + [('table', 'owner_login_claim', _LOGIN_SCHEMA)]:
+            return 2
+        raise PermissionError(_DENIED)
+
+    @staticmethod
     def _read(db, subject):
-        schema = db.execute('SELECT type, name, sql FROM main.sqlite_master LIMIT 2').fetchall()
-        if schema != [('table', 'owner_epoch', _SCHEMA)]:
-            raise PermissionError(_DENIED)
+        OwnerAuthorizationEpoch._schema_version(db)
         rows = db.execute('SELECT slot, subject, revision, enabled FROM main.owner_epoch LIMIT 2').fetchall()
         if len(rows) != 1:
             raise PermissionError(_DENIED)
@@ -102,8 +123,53 @@ class OwnerAuthorizationEpoch:
             revision, previous = self._read(db, subject)
             if revision != expected or previous is enabled:
                 raise PermissionError(_DENIED)
+            version = self._schema_version(db)
+            # Old stores may be revoked, but cannot be enabled until explicitly upgraded.
+            if enabled and version != 2:
+                raise PermissionError(_DENIED)
             result = db.execute('UPDATE main.owner_epoch SET revision=?, enabled=? WHERE slot=1 AND revision=?',
                                 (revision + 1, int(enabled), revision))
             if result.rowcount != 1 or self._read(db, subject) != (revision + 1, enabled):
                 raise PermissionError(_DENIED)
+            if version == 2:
+                # Old generations are permanently stale; release only their claim digests.
+                db.execute('DELETE FROM main.owner_login_claim')
+                if db.execute('SELECT 1 FROM main.owner_login_claim LIMIT 1').fetchone() is not None:
+                    raise PermissionError(_DENIED)
             return revision + 1
+
+    def upgrade_login_claims(self, subject, *, expected):
+        """Explicit, disabled-only migration of the exact legacy schema."""
+        _subject(subject)
+        if type(expected) is not int or not 1 <= expected <= _MAX:
+            raise PermissionError(_DENIED)
+        with self._transaction(write=True) as db:
+            if self._schema_version(db) != 1 or self._read(db, subject) != (expected, False):
+                raise PermissionError(_DENIED)
+            db.execute(_LOGIN_SCHEMA)
+            if self._schema_version(db) != 2 or self._read(db, subject) != (expected, False):
+                raise PermissionError(_DENIED)
+
+    def claim_login(self, subject, *, expected, login):
+        """Consume one trusted login once per generation, durably; no permit."""
+        digest = _login_digest(subject, expected, login)
+        with self._transaction(write=True) as db:
+            if self._schema_version(db) != 2 or self._read(db, subject) != (expected, True):
+                raise PermissionError(_DENIED)
+            count = db.execute('SELECT count(*) FROM (SELECT 1 FROM main.owner_login_claim LIMIT ?)',
+                               (_MAX_LOGIN_CLAIMS,)).fetchone()[0]
+            if count >= _MAX_LOGIN_CLAIMS:
+                raise PermissionError(_DENIED)
+            result = db.execute('INSERT INTO main.owner_login_claim VALUES (?)', (digest,))
+            if result.rowcount != 1 or db.execute('SELECT digest FROM main.owner_login_claim WHERE digest=?',
+                                                   (digest,)).fetchone() != (digest,):
+                raise PermissionError(_DENIED)
+
+    def login_is_claimed(self, subject, *, expected, login):
+        """Check exact current generation and claim together; not action admission."""
+        digest = _login_digest(subject, expected, login)
+        with self._transaction(write=False) as db:
+            if self._schema_version(db) != 2 or self._read(db, subject) != (expected, True):
+                raise PermissionError(_DENIED)
+            return db.execute('SELECT digest FROM main.owner_login_claim WHERE digest=?',
+                              (digest,)).fetchone() == (digest,)

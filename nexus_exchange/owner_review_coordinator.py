@@ -29,8 +29,9 @@ class AuthenticatedOwner:
 class OwnerReviewCoordinator:
     """One local review session, pinned to one authenticated login.
 
-    A provider must enforce fresh login per coordinator instance. Repeated
-    samples detect observed drift, not an atomic cross-store snapshot. Never
+    A provider must independently authenticate and issue a fresh login ID.
+    Durable claims prevent reuse within a role generation. Repeated samples
+    detect observed drift, not an atomic cross-store snapshot. Never
     use a review match as authority for a side effect. No credentials stored.
     """
     def __init__(self, epoch, identity, runtime, *, clock=monotonic_ns):
@@ -61,7 +62,7 @@ class OwnerReviewCoordinator:
 
     def _admission(self):
         identity = self._identity_values()
-        subject, _, generation = identity
+        subject, login, generation = identity
         if self._login is not None and self._login != identity:
             raise PermissionError(_DENIED)
         if self._epoch.current(subject) != (generation, True):
@@ -70,7 +71,12 @@ class OwnerReviewCoordinator:
         if (self._identity_values() != identity or self._runtime_revision() != runtime
                 or self._epoch.current(subject) != (generation, True)):
             raise PermissionError(_DENIED)
-        self._login = identity
+        if self._login is None:
+            # Commit before issuing a session. Later failure must not revive a login.
+            self._epoch.claim_login(subject, expected=generation, login=login)
+            self._login = identity
+        elif not self._epoch.login_is_claimed(subject, expected=generation, login=login):
+            raise PermissionError(_DENIED)
         return OwnerAdmission(subject, generation, runtime)
 
     def start(self):
