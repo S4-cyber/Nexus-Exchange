@@ -1,10 +1,13 @@
 """Runtime-owned local review session; no dispatch or authentication provider."""
 from contextlib import contextmanager
+from secrets import token_hex
 
 from .owner_authorization_epoch import OwnerAuthorizationEpoch
-from .owner_review_coordinator import OwnerReviewCoordinator
+from .owner_passphrase import OwnerPassphraseStore
+from .owner_review_coordinator import AuthenticatedOwner, OwnerReviewCoordinator
 
 OWNER_AUTHORIZATION_DB = 'owner-authorization.sqlite3'
+OWNER_PASSPHRASE_DB = 'owner-passphrase.sqlite3'
 _DENIED = 'OWNER_RUNTIME_REVIEW_UNAVAILABLE'
 
 
@@ -33,25 +36,58 @@ class OwnerRuntimeReview:
         if self._owner_review is not coordinator:
             raise PermissionError(_DENIED)
 
+    def _issue_owner_review(self, epoch, identity, *, expected_revision=None):
+        """Called only within the exclusive owner review operation."""
+        def runtime():
+            self._check_owner_review(coordinator)
+            revision = self._sam_consent_revision(preserve_owner_review=True)
+            self._check_owner_review(coordinator)
+            if expected_revision is not None and revision != expected_revision:
+                raise PermissionError(_DENIED)
+            return revision
+
+        coordinator = OwnerReviewCoordinator(epoch, identity, runtime)
+        self._owner_review = coordinator
+        coordinator.start()
+        self._check_owner_review(coordinator)
+        return dict(local_review_session=True, external_authority=False,
+                    dispatch_enabled=False)
+
     def start_owner_review(self, identity):
         """Start one local session using a trusted authenticator callback."""
         with self._owner_review_operation():
             self._owner_review = None
             try:
                 epoch = OwnerAuthorizationEpoch(self._directory / OWNER_AUTHORIZATION_DB)
+                return self._issue_owner_review(epoch, identity)
+            except BaseException:
+                self._owner_review = None
+                raise
 
-                def runtime():
-                    self._check_owner_review(coordinator)
-                    revision = self._sam_consent_revision(preserve_owner_review=True)
-                    self._check_owner_review(coordinator)
-                    return revision
+    def _start_owner_review_with_passphrase(self, subject, passphrase):
+        """Private candidate: verify and immediately consume a fresh login.
 
-                coordinator = OwnerReviewCoordinator(epoch, identity, runtime)
-                self._owner_review = coordinator
-                coordinator.start()
-                self._check_owner_review(coordinator)
-                return dict(local_review_session=True, external_authority=False,
-                            dispatch_enabled=False)
+        Fixed, explicitly provisioned stores only. No UI exposure until
+        trusted enrollment, recovery and OS storage protection are reviewed.
+        The retained callback contains only the opaque login observation.
+        A successful review session is not authority to perform any action.
+        """
+        with self._owner_review_operation():
+            marker = object()
+            self._owner_review = marker
+            try:
+                revision = self._sam_consent_revision(preserve_owner_review=True)
+                self._check_owner_review(marker)
+                epoch = OwnerAuthorizationEpoch(self._directory / OWNER_AUTHORIZATION_DB)
+                store = OwnerPassphraseStore(self._directory / OWNER_PASSPHRASE_DB)
+                generation = store.verify_for_epoch(epoch, subject, passphrase)
+                self._check_owner_review(marker)
+                identity = AuthenticatedOwner(subject, token_hex(16), generation)
+                if self._sam_consent_revision(preserve_owner_review=True) != revision:
+                    raise PermissionError(_DENIED)
+                self._check_owner_review(marker)
+                return self._issue_owner_review(epoch, lambda: identity,
+                                                expected_revision=revision)
             except BaseException:
                 self._owner_review = None
                 raise
