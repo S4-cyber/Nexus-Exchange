@@ -21,6 +21,11 @@ class HandleDescriptorTests(TestCase):
             output._obj.links = 1
             return 1
         kernel.GetFileInformationByHandle.side_effect = info
+        def wide_info(handle, kind, output, size):
+            output._obj.volume = 7
+            output._obj.file_id[:] = (9).to_bytes(16, 'little')
+            return 1
+        kernel.GetFileInformationByHandleEx.side_effect = wide_info
         def query(handle, kind, flags, owner, group, dacl, sacl, descriptor):
             owner._obj.value = 11
             dacl._obj.value = 12
@@ -34,6 +39,7 @@ class HandleDescriptorTests(TestCase):
         security.GetSecurityDescriptorControl.side_effect = control
         self.addCleanup(patch.stopall)
         patch.object(vault.os, 'name', 'nt').start()
+        patch.object(vault, '_WIDE_STORAGE_STAT_IDS', False).start()
         patch.object(vault, '_require_windows_fixed_drive').start()
         snapshot = patch.object(vault, '_storage_descriptor_path_snapshot',
                                 return_value=((7, 9, stat.S_IFDIR),)).start()
@@ -49,6 +55,7 @@ class HandleDescriptorTests(TestCase):
                          ('C:\\fixture', 0x20080, 3, None, 3, 0x02200000, None))
         self.assertEqual(security.GetSecurityInfo.call_args.args[:3], (42, 1, 5))
         self.assertEqual(kernel.GetFileInformationByHandle.call_count, 2)
+        self.assertEqual(kernel.GetFileInformationByHandleEx.call_count, 2)
         self.assertEqual(snapshot.call_count, 2)
         kernel.LocalFree.assert_called_once()
         kernel.CloseHandle.assert_called_once_with(42)
@@ -87,6 +94,56 @@ class HandleDescriptorTests(TestCase):
             vault._inspect_windows_storage_handle_dacl('C:\\fixture')
         security.GetSecurityInfo.assert_not_called()
         kernel.CloseHandle.assert_not_called()
+
+    def test_wide_stat_identity_uses_full_volume_and_file_id(self):
+        kernel, security, snapshot = self.fixture()
+        patch.object(vault, '_WIDE_STORAGE_STAT_IDS', True).start()
+        volume, identity = (1 << 48) + 7, (1 << 96) + 9
+        snapshot.return_value = ((volume, identity, stat.S_IFDIR),)
+        def wide(handle, kind, output, size):
+            self.assertEqual((handle, kind, size), (42, 18, 24))
+            output._obj.volume = volume
+            output._obj.file_id[:] = identity.to_bytes(16, 'little')
+            return 1
+        kernel.GetFileInformationByHandleEx.side_effect = wide
+        self.assertEqual(vault._inspect_windows_storage_handle_dacl('C:\\fixture'),
+                         (True, True, True, True))
+        security.GetSecurityInfo.assert_called_once()
+
+    def test_wide_query_failure_denies_without_legacy_fallback(self):
+        kernel, security, _ = self.fixture()
+        patch.object(vault, '_WIDE_STORAGE_STAT_IDS', True).start()
+        kernel.GetFileInformationByHandleEx.side_effect = None
+        kernel.GetFileInformationByHandleEx.return_value = 0
+        with self.assertRaises(PermissionError):
+            vault._inspect_windows_storage_handle_dacl('C:\\fixture')
+        security.GetSecurityInfo.assert_not_called()
+        kernel.CloseHandle.assert_called_once_with(42)
+
+    def test_legacy_stat_rejects_wide_file_id(self):
+        kernel, security, _ = self.fixture()
+        def wide(handle, kind, output, size):
+            output._obj.volume = 7
+            output._obj.file_id[:] = ((1 << 96) + 9).to_bytes(16, 'little')
+            return 1
+        kernel.GetFileInformationByHandleEx.side_effect = wide
+        with self.assertRaises(PermissionError):
+            vault._inspect_windows_storage_handle_dacl('C:\\fixture')
+        security.GetSecurityInfo.assert_not_called()
+        kernel.CloseHandle.assert_called_once_with(42)
+
+    def test_legacy_stat_rejects_extended_volume_drift(self):
+        kernel, security, _ = self.fixture()
+        def wide(handle, kind, output, size):
+            output._obj.volume = 7 if kernel.GetFileInformationByHandleEx.call_count == 1 else 8
+            output._obj.file_id[:] = (9).to_bytes(16, 'little')
+            return 1
+        kernel.GetFileInformationByHandleEx.side_effect = wide
+        with self.assertRaises(PermissionError):
+            vault._inspect_windows_storage_handle_dacl('C:\\fixture')
+        security.GetSecurityInfo.assert_called_once()
+        kernel.LocalFree.assert_called_once()
+        kernel.CloseHandle.assert_called_once_with(42)
 
     @skipUnless(os.name == 'nt', 'native Windows handle diagnostic')
     def test_native_directory_and_file(self):

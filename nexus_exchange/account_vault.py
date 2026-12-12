@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import tempfile
 import stat
+import sys
 import re
 
 KINDS = ("bank", "docusign", "sam", "zoho")
@@ -310,11 +311,19 @@ class _StorageHandleInfo(ctypes.Structure):
                 ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
 
 
+class _StorageFileIdInfo(ctypes.Structure):
+    _fields_ = [('volume', ctypes.c_uint64), ('file_id', ctypes.c_ubyte * 16)]
+
+
+_WIDE_STORAGE_STAT_IDS = sys.version_info >= (3, 12)
+
+
 def _inspect_windows_storage_handle_dacl(path):
     """Read-only diagnostic bound to an open handle; no effective ACL proof.
 
-    The legacy 64-bit file identity must match Python's observation. Unsupported
-    identity representations deny. No handle or security pointer is returned.
+    Match the identity width used by the supported CPython stat implementation.
+    Unsupported or ambiguous identity representations deny. No handle or
+    security pointer is returned.
     """
     denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
     if os.name != 'nt' or type(path) is not str or '\x00' in path:
@@ -342,6 +351,9 @@ def _inspect_windows_storage_handle_dacl(path):
         info = kernel.GetFileInformationByHandle
         info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_StorageHandleInfo)]
         info.restype = wintypes.BOOL
+        wide_info = kernel.GetFileInformationByHandleEx
+        wide_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        wide_info.restype = wintypes.BOOL
         free = kernel.LocalFree
         free.argtypes = [ctypes.c_void_p]
         free.restype = ctypes.c_void_p
@@ -365,11 +377,24 @@ def _inspect_windows_storage_handle_dacl(path):
                     raise PermissionError(denied)
                 directory = bool(value.attributes & 0x10)
                 index = (value.index_high << 32) | value.index_low
-                if (value.attributes & 0x400 or not index
-                        or (not directory and value.links != 1)
-                        or (value.volume, index, stat.S_IFDIR if directory else stat.S_IFREG) != before[-1]):
+                extended = _StorageFileIdInfo()
+                if not wide_info(handle, 18, ctypes.byref(extended), ctypes.sizeof(extended)):
                     raise PermissionError(denied)
-            check_identity()
+                full_index = int.from_bytes(bytes(extended.file_id), 'little')
+                if not full_index:
+                    raise PermissionError(denied)
+                if _WIDE_STORAGE_STAT_IDS:
+                    observed = (extended.volume, full_index)
+                else:
+                    if not index or full_index != index:
+                        raise PermissionError(denied)
+                    observed = (value.volume, index)
+                if (value.attributes & 0x400
+                        or (not directory and value.links != 1)
+                        or (*observed, stat.S_IFDIR if directory else stat.S_IFREG) != before[-1]):
+                    raise PermissionError(denied)
+                return (extended.volume, full_index)
+            opened_identity = check_identity()
             try:
                 status = query(handle, 1, 5, ctypes.byref(owner), None,
                                ctypes.byref(dacl), None, ctypes.byref(descriptor))
@@ -381,7 +406,8 @@ def _inspect_windows_storage_handle_dacl(path):
                 present = bool(flags.value & 4)
                 if dacl.value and not present:
                     raise PermissionError(denied)
-                check_identity()
+                if check_identity() != opened_identity:
+                    raise PermissionError(denied)
                 if _storage_descriptor_path_snapshot(path) != before:
                     raise PermissionError(denied)
                 return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
