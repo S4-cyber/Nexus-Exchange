@@ -3,7 +3,7 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 import stat
 import re
@@ -64,6 +64,59 @@ def _require_windows_acl_volume(root):
     # FILE_PERSISTENT_ACLS required; FILE_READ_ONLY_VOLUME forbidden.
     if type(ok) is not int or ok == 0 or not flags.value & 0x8 or flags.value & 0x80000:
         raise PermissionError(denied)
+
+
+def _inspect_windows_storage_dacl(path):
+    """Read descriptor metadata only; caller must preflight a trusted local path.
+
+    A present owner and non-null DACL do not prove private effective access.
+    No SID, ACL contents, pointer or permission grant escapes this function.
+    """
+    denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
+    if os.name != 'nt' or type(path) is not str or '\x00' in path:
+        raise PermissionError(denied)
+    from .owner_authorization_epoch import _check_windows_storage_name
+    parsed = PureWindowsPath(path)
+    _check_windows_storage_name(parsed)
+    if '..' in parsed.parts:
+        raise PermissionError(denied)
+    _require_windows_fixed_drive(parsed.anchor)
+    descriptor = ctypes.c_void_p()
+    owner = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    pointer = ctypes.POINTER(ctypes.c_void_p)
+    try:
+        kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800)
+        security = ctypes.WinDLL('advapi32.dll', winmode=0x800)
+        free = kernel.LocalFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = ctypes.c_void_p
+        query = security.GetNamedSecurityInfoW
+        query.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                          pointer, pointer, pointer, pointer, pointer]
+        query.restype = wintypes.DWORD
+        control = security.GetSecurityDescriptorControl
+        control.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                            ctypes.POINTER(wintypes.DWORD)]
+        control.restype = wintypes.BOOL
+        try:
+            status = query(path, 1, 5, ctypes.byref(owner), None,
+                           ctypes.byref(dacl), None, ctypes.byref(descriptor))
+            if type(status) is not int or status != 0 or not descriptor.value:
+                raise PermissionError(denied)
+            flags, revision = wintypes.WORD(), wintypes.DWORD()
+            ok = control(descriptor, ctypes.byref(flags), ctypes.byref(revision))
+            if type(ok) is not int or ok == 0 or revision.value != 1:
+                raise PermissionError(denied)
+            present = bool(flags.value & 4)
+            if dacl.value and not present:
+                raise PermissionError(denied)
+            return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
+        finally:
+            if descriptor.value and free(descriptor):
+                raise PermissionError(denied)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
 
 
 class _Blob(ctypes.Structure):
