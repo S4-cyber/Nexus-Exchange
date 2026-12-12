@@ -21,6 +21,7 @@ class RuntimeFixture(OwnerRuntimeReview):
         self.thread = current_thread()
         self.revision = 1
         self.halted = False
+        self._faulted = False
         self._owner_review = self._sam_consent = None
         self._owner_review_busy = self._sam_consent_busy = False
 
@@ -32,9 +33,12 @@ class RuntimeFixture(OwnerRuntimeReview):
         if not preserve_owner_review:
             self._owner_review = None
 
+    def is_set(self):
+        return self.halted
+
     def _sam_consent_revision(self, *, preserve_owner_review=False):
         self._require_owner(preserve_owner_review=preserve_owner_review)
-        if self.halted:
+        if self._faulted or self.is_set():
             raise PermissionError('halted')
         return self.revision
 
@@ -141,3 +145,25 @@ class OwnerRuntimePassphraseTests(TestCase):
             with self.assertRaises(PermissionError):
                 pool.submit(self.start).result()
         self.assertTrue(self.runtime.confirm_owner_review(token, scope=self.scope, confirmed=True)['review_matched'])
+
+    def test_return_boundary_rejects_fault_or_halt_in_fixture(self):
+        self.provision()
+        for field in ('halted', '_faulted'):
+            with self.subTest(field=field):
+                self.start()
+                coordinator = self.runtime._owner_review
+                prepare = coordinator.prepare
+
+                def interrupt(scope):
+                    result = prepare(scope)
+                    setattr(self.runtime, field, True)
+                    return result
+
+                try:
+                    with patch.object(coordinator, 'prepare', side_effect=interrupt):
+                        with self.assertRaises(PermissionError):
+                            self.runtime.prepare_owner_review(self.scope)
+                    self.assertIsNone(self.runtime._owner_review)
+                    self.assertFalse(self.runtime._owner_review_busy)
+                finally:
+                    setattr(self.runtime, field, False)
