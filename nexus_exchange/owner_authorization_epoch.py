@@ -36,8 +36,23 @@ def _login_digest(subject, expected, login):
     return sha256(f'exchange-owner-login-v1:{subject}:{expected}:{login}'.encode('ascii')).hexdigest()
 
 
+def _check_windows_storage_name(path):
+    """Require ordinary drive-letter paths; lexical only, not a volume/ACL check."""
+    if re.fullmatch(r'[A-Za-z]:\\', path.anchor) is None:
+        raise PermissionError(_DENIED)
+    for part in path.parts[1:]:
+        stem = part.partition('.')[0].rstrip(' ').upper()
+        if (part.startswith(' ') or part.endswith(('.', ' '))
+                or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
+                or stem in ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$')
+                or re.fullmatch(r'(COM|LPT)[1-9\u00b9\u00b2\u00b3]', stem)):
+            raise PermissionError(_DENIED)
+
+
 def _check_epoch_path(path, *, creating):
     """Preflight only; private OS-protected storage remains required."""
+    if os.name == 'nt':
+        _check_windows_storage_name(path)
     if '..' in path.parts:
         raise PermissionError(_DENIED)
     for component in reversed(path.parents):
