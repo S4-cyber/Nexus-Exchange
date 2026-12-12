@@ -46,11 +46,15 @@ class RegistrationConsent:
             # A halt or revision change during the clock callback must not
             # leave a stale admission sample usable.
             current = self._state()
+            # State inspection can take time. The trusted monotonic clock
+            # must also be sampled after it completes.
+            checked = self._clock()
             if (type(revision) is not int or type(current) is not int
                     or current != revision or not 1 <= revision <= 1_000_000_000
-                    or type(stamp) is not int or stamp < 0):
+                    or type(stamp) is not int or stamp < 0
+                    or type(checked) is not int or checked < stamp):
                 raise ValueError(_DENIED)
-            return revision, stamp
+            return revision, stamp, checked
         except Exception:
             raise PermissionError(_DENIED) from None
         finally:
@@ -61,9 +65,11 @@ class RegistrationConsent:
         self._preview = None
         if not _hex(task, 32) or not _hex(binding, 64):
             raise PermissionError(_DENIED)
-        revision, stamp = self._sample()
+        revision, stamp, checked = self._sample()
+        if checked - stamp >= _LIFETIME_NS:
+            raise PermissionError(_DENIED)
         token = secrets.token_hex(16)
-        self._preview = (token, task, binding, revision, stamp, stamp)
+        self._preview = (token, task, binding, revision, stamp, checked)
         return token
 
     def cancel(self):
@@ -72,11 +78,11 @@ class RegistrationConsent:
 
     def _fresh_stamp(self, preview):
         old_revision, created, last_checked = preview[3:]
-        revision, stamp = self._sample()
+        revision, stamp, checked = self._sample()
         if (revision != old_revision or stamp < last_checked
-                or not 0 <= stamp - created < _LIFETIME_NS):
+                or not 0 <= checked - created < _LIFETIME_NS):
             raise PermissionError(_DENIED)
-        return stamp
+        return checked
 
     def check_freshness(self):
         """Preflight only; burn on denial, never renew or return authority."""

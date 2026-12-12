@@ -107,3 +107,81 @@ class ConsentTests(TestCase):
         consent = RegistrationConsent(bad)
         with self.assertRaisesRegex(PermissionError, '^SAM_CONSENT_NOT_MATCHED$'):
             consent.prepare(self.task, self.binding)
+
+    def test_expiry_during_final_state_read_burns_preview(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 4:
+                self.now = 100 + 30_000_000_000
+            return self.revision
+        self.consent = RegistrationConsent(state, clock=lambda: self.now)
+        token = self.prepare()
+        self.now = 100 + 29_999_999_999
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.now = 100
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_preflight_expiry_during_final_state_read_burns_preview(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 4:
+                self.now = 100 + 30_000_000_000
+            return self.revision
+        self.consent = RegistrationConsent(state, clock=lambda: self.now)
+        token = self.prepare()
+        with self.assertRaises(PermissionError):
+            self.consent.check_freshness()
+        self.now = 100
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_clock_rollback_during_final_state_read_burns_preview(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 4:
+                self.now = 109
+            return self.revision
+        self.consent = RegistrationConsent(state, clock=lambda: self.now)
+        token = self.prepare()
+        self.now = 110
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.now = 120
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_slow_prepare_does_not_issue_expired_preview(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.now += 30_000_000_000
+            return self.revision
+        self.consent = RegistrationConsent(state, clock=lambda: self.now)
+        with self.assertRaises(PermissionError):
+            self.prepare()
+
+    def test_slow_prepare_does_not_extend_original_deadline(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.now += 5
+            return self.revision
+        self.consent = RegistrationConsent(state, clock=lambda: self.now)
+        token = self.prepare()
+        self.now = 100 + 30_000_000_000 - 1
+        self.consent.check_freshness()
+        self.now += 1
+        with self.assertRaises(PermissionError):
+            self.consume(token)
