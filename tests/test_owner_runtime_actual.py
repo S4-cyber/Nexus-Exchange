@@ -1,6 +1,7 @@
 """Exercise the real RuntimeGuard with private synthetic authentication stores."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -106,3 +107,57 @@ class ActualOwnerRuntimeTests(TestCase):
             self.assertIsNone(guard._owner_review)
             with self.assertRaises(PermissionError):
                 self.start(guard)
+
+    def foreign_halt(self, guard):
+        results = []
+        def signal():
+            try:
+                guard.set()
+            except PermissionError:
+                results.append('owner-only persistence')
+        thread = Thread(target=signal)
+        thread.start()
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(results, ['owner-only persistence'])
+        self.assertTrue(guard.is_set())
+
+    def test_emergency_signal_during_resume_commit_is_not_cleared(self):
+        with RuntimeGuard(self.root) as guard:
+            persist = guard._persist
+            def interrupt(state, reason):
+                persist(state, reason)
+                if state == 'offline_ready':
+                    self.foreign_halt(guard)
+            with patch.object(guard, '_persist', side_effect=interrupt):
+                with self.assertRaisesRegex(PermissionError, 'emergency halt interrupted resume'):
+                    guard.resume()
+            self.assertTrue(guard.is_set())
+            status = guard.status()
+            self.assertEqual(status['persisted_state'], 'halted')
+            self.assertEqual(status['reason'], 'emergency')
+            self.assertFalse(status['external_authority'])
+            with self.assertRaises(PermissionError):
+                self.start(guard)
+            guard.resume()
+            self.assertFalse(guard.is_set())
+            self.assertFalse(self.start(guard)['dispatch_enabled'])
+
+    def test_emergency_signal_during_idempotent_resume_is_not_success(self):
+        with RuntimeGuard(self.root) as guard:
+            guard.resume()
+            self.start(guard)
+            token = guard.prepare_owner_review(self.scope)
+            check = guard._require_sam_resume_clear
+            def interrupt():
+                check()
+                self.foreign_halt(guard)
+            with patch.object(guard, '_require_sam_resume_clear', side_effect=interrupt):
+                with self.assertRaisesRegex(PermissionError, 'emergency halt interrupted resume'):
+                    guard.resume()
+            self.assertTrue(guard.is_set())
+            self.assertEqual(guard.status()['persisted_state'], 'halted')
+            self.assertEqual(guard.status()['reason'], 'emergency')
+            self.assertIsNone(guard._owner_review)
+            with self.assertRaises(PermissionError):
+                guard.confirm_owner_review(token, scope=self.scope, confirmed=True)

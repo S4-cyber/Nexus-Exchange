@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, current_thread
+from threading import Event, Lock, current_thread
 from uuid import uuid4
 import os
 
@@ -48,6 +48,8 @@ class RuntimeGuard(OwnerRuntimeReview):
     """One cooperating application per trusted local data directory."""
     def __init__(self,directory,*,clock=None):
         self._stop=Event()
+        self._halt_lock=Lock()
+        self._halt_generation=0
         self._stop.set()
         self._faulted=False
         self._closed=False
@@ -1826,7 +1828,9 @@ class RuntimeGuard(OwnerRuntimeReview):
 
     def set(self):
         # Cooperative cancellation must precede disk operations.
-        self._stop.set()
+        with self._halt_lock:
+            self._halt_generation += 1
+            self._stop.set()
         self._require_owner()
         self._advisory_preview=None
         try:
@@ -1848,7 +1852,24 @@ class RuntimeGuard(OwnerRuntimeReview):
             self.set()
         raise PermissionError("SAM accounting requires halted review") from None
 
+    def _finish_resume(self, generation, *, clear):
+        # Never hold the signal lock while persisting or invoking callbacks.
+        with self._halt_lock:
+            if self._faulted:
+                self._stop.set()
+                raise PermissionError("runtime unavailable; restart and recover")
+            interrupted = self._halt_generation != generation or (not clear and self.is_set())
+            if not interrupted:
+                if clear:
+                    self._stop.clear()
+                return
+        # Only the owner persists the interruption. The event remains set.
+        self.set()
+        raise PermissionError("emergency halt interrupted resume")
+
     def resume(self):
+        with self._halt_lock:
+            generation = self._halt_generation
         self._require_idle()
         if self._faulted:
             raise PermissionError("runtime unavailable; restart and recover")
@@ -1856,6 +1877,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             # An idempotent resume must still validate durable admission state.
             self.status()
             self._require_sam_resume_clear()
+            self._finish_resume(generation, clear=False)
             return
         try:
             if self._council_pending():
@@ -1871,7 +1893,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         except BaseException:
             self._faulted=True
             raise
-        self._stop.clear()
+        self._finish_resume(generation, clear=True)
 
     def close(self):
         if self._closed:
