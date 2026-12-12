@@ -300,3 +300,96 @@ class AccountVault:
 
     def forget(self, kind):
         self.path(kind).unlink(missing_ok=True)
+
+
+class _StorageHandleInfo(ctypes.Structure):
+    _fields_ = [('attributes', wintypes.DWORD), ('created', wintypes.FILETIME),
+                ('accessed', wintypes.FILETIME), ('written', wintypes.FILETIME),
+                ('volume', wintypes.DWORD), ('size_high', wintypes.DWORD),
+                ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+
+def _inspect_windows_storage_handle_dacl(path):
+    """Read-only diagnostic bound to an open handle; no effective ACL proof.
+
+    The legacy 64-bit file identity must match Python's observation. Unsupported
+    identity representations deny. No handle or security pointer is returned.
+    """
+    denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
+    if os.name != 'nt' or type(path) is not str or '\x00' in path:
+        raise PermissionError(denied)
+    from .owner_authorization_epoch import _check_windows_storage_name
+    parsed = PureWindowsPath(path)
+    _check_windows_storage_name(parsed)
+    if '..' in parsed.parts:
+        raise PermissionError(denied)
+    _require_windows_fixed_drive(parsed.anchor)
+    path = str(parsed)
+    before = _storage_descriptor_path_snapshot(path)
+    descriptor, owner, dacl = (ctypes.c_void_p() for _ in range(3))
+    pointer = ctypes.POINTER(ctypes.c_void_p)
+    try:
+        kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800)
+        security = ctypes.WinDLL('advapi32.dll', winmode=0x800)
+        open_file = kernel.CreateFileW
+        open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                              ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        open_file.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        close.restype = wintypes.BOOL
+        info = kernel.GetFileInformationByHandle
+        info.argtypes = [wintypes.HANDLE, ctypes.POINTER(_StorageHandleInfo)]
+        info.restype = wintypes.BOOL
+        free = kernel.LocalFree
+        free.argtypes = [ctypes.c_void_p]
+        free.restype = ctypes.c_void_p
+        query = security.GetSecurityInfo
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                          pointer, pointer, pointer, pointer, pointer]
+        query.restype = wintypes.DWORD
+        control = security.GetSecurityDescriptorControl
+        control.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                            ctypes.POINTER(wintypes.DWORD)]
+        control.restype = wintypes.BOOL
+        # READ_CONTROL | FILE_READ_ATTRIBUTES; share read/write, not delete;
+        # OPEN_EXISTING; BACKUP_SEMANTICS | OPEN_REPARSE_POINT. No privilege changes.
+        handle = open_file(path, 0x20080, 3, None, 3, 0x02200000, None)
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            raise PermissionError(denied)
+        try:
+            def check_identity():
+                value = _StorageHandleInfo()
+                if not info(handle, ctypes.byref(value)):
+                    raise PermissionError(denied)
+                directory = bool(value.attributes & 0x10)
+                index = (value.index_high << 32) | value.index_low
+                if (value.attributes & 0x400 or not index
+                        or (not directory and value.links != 1)
+                        or (value.volume, index, stat.S_IFDIR if directory else stat.S_IFREG) != before[-1]):
+                    raise PermissionError(denied)
+            check_identity()
+            try:
+                status = query(handle, 1, 5, ctypes.byref(owner), None,
+                               ctypes.byref(dacl), None, ctypes.byref(descriptor))
+                if type(status) is not int or status != 0 or not descriptor.value:
+                    raise PermissionError(denied)
+                flags, revision = wintypes.WORD(), wintypes.DWORD()
+                if not control(descriptor, ctypes.byref(flags), ctypes.byref(revision)) or revision.value != 1:
+                    raise PermissionError(denied)
+                present = bool(flags.value & 4)
+                if dacl.value and not present:
+                    raise PermissionError(denied)
+                check_identity()
+                if _storage_descriptor_path_snapshot(path) != before:
+                    raise PermissionError(denied)
+                return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
+            finally:
+                if descriptor.value and free(descriptor):
+                    raise PermissionError(denied)
+        finally:
+            if not close(handle):
+                raise PermissionError(denied)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
