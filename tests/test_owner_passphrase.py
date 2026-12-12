@@ -1,10 +1,18 @@
 import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from concurrent.futures import ThreadPoolExecutor
 
 from nexus_exchange.owner_passphrase import OwnerPassphraseStore
+
+
+@contextmanager
+def _fixture_connection(path):
+    """Commit or roll back, then close before Windows removes the fixture."""
+    with closing(sqlite3.connect(path)) as db, db:
+        yield db
 
 
 class OwnerPassphraseTests(TestCase):
@@ -33,7 +41,7 @@ class OwnerPassphraseTests(TestCase):
         other = self.path.with_name('other.sqlite3')
         OwnerPassphraseStore(other).initialize(self.subject, self.password)
         def values(path):
-            with sqlite3.connect(path) as db:
+            with _fixture_connection(path) as db:
                 return db.execute('SELECT salt, verifier FROM owner_passphrase').fetchone()
         first, second = values(self.path), values(other)
         self.assertEqual(tuple(map(len, first)), (32, 32))
@@ -53,7 +61,7 @@ class OwnerPassphraseTests(TestCase):
                 OwnerPassphraseStore(self.path).verify(self.subject, wrong)
         with self.assertRaises(PermissionError):
             OwnerPassphraseStore(self.path).verify(self.subject, self.password)
-        with sqlite3.connect(self.path) as db:
+        with _fixture_connection(self.path) as db:
             self.assertEqual(db.execute('SELECT failures FROM owner_passphrase').fetchone(), (3,))
 
     def test_competing_failures_do_not_lose_attempts(self):
@@ -65,7 +73,7 @@ class OwnerPassphraseTests(TestCase):
             list(pool.map(attempt, range(3)))
         with self.assertRaises(PermissionError):
             self.store.verify(self.subject, self.password)
-        with sqlite3.connect(self.path) as db:
+        with _fixture_connection(self.path) as db:
             self.assertEqual(db.execute('SELECT failures FROM owner_passphrase').fetchone(), (3,))
 
     def test_invalid_input_and_wrong_subject_deny(self):
@@ -80,11 +88,28 @@ class OwnerPassphraseTests(TestCase):
 
     def test_malformed_state_and_unexpected_schema_deny(self):
         self.enroll()
-        with sqlite3.connect(self.path) as db:
+        with _fixture_connection(self.path) as db:
             db.execute('UPDATE owner_passphrase SET verifier=?', ('x'*32,))
         with self.assertRaises(PermissionError):
             self.store.verify(self.subject, self.password)
-        with sqlite3.connect(self.path) as db:
+        with _fixture_connection(self.path) as db:
             db.execute('CREATE TABLE unexpected (x)')
         with self.assertRaises(PermissionError):
             self.store.verify(self.subject, self.password)
+
+    def test_fixture_connections_close_on_success_and_rollback(self):
+        with _fixture_connection(self.path) as db:
+            db.execute('CREATE TABLE fixture (value INTEGER)')
+            db.execute('INSERT INTO fixture VALUES (1)')
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute('SELECT 1')
+        with self.assertRaisesRegex(RuntimeError, 'fixture rollback'):
+            with _fixture_connection(self.path) as failed:
+                failed.execute('INSERT INTO fixture VALUES (2)')
+                raise RuntimeError('fixture rollback')
+        with self.assertRaises(sqlite3.ProgrammingError):
+            failed.execute('SELECT 1')
+        with _fixture_connection(self.path) as check:
+            self.assertEqual(check.execute('SELECT value FROM fixture').fetchall(), [(1,)])
+        self.path.unlink()
+        self.assertFalse(self.path.exists())
