@@ -1,0 +1,87 @@
+"""Runtime-owned local review session; no dispatch or authentication provider."""
+from contextlib import contextmanager
+
+from .owner_authorization_epoch import OwnerAuthorizationEpoch
+from .owner_review_coordinator import OwnerReviewCoordinator
+
+OWNER_AUTHORIZATION_DB = 'owner-authorization.sqlite3'
+_DENIED = 'OWNER_RUNTIME_REVIEW_UNAVAILABLE'
+
+
+class OwnerRuntimeReview:
+    """Mixin for RuntimeGuard, not a standalone authority or agent interface.
+
+    The trusted desktop controller must independently authenticate the owner
+    and supply a fresh identity observation callback. Provision the fixed
+    private authorization store explicitly; missing state is never recreated.
+    Other owner operations conservatively invalidate this session. A match
+    remains local review metadata, not atomic admission or execution authority.
+    """
+    @contextmanager
+    def _owner_review_operation(self):
+        self._require_owner(preserve_sam_consent=True, preserve_owner_review=True)
+        if self._owner_review_busy or self._sam_consent_busy:
+            raise PermissionError(_DENIED)
+        self._sam_consent = None
+        self._owner_review_busy = True
+        try:
+            yield
+        finally:
+            self._owner_review_busy = False
+
+    def _check_owner_review(self, coordinator):
+        if self._owner_review is not coordinator:
+            raise PermissionError(_DENIED)
+
+    def start_owner_review(self, identity):
+        """Start one local session using a trusted authenticator callback."""
+        with self._owner_review_operation():
+            self._owner_review = None
+            try:
+                epoch = OwnerAuthorizationEpoch(self._directory / OWNER_AUTHORIZATION_DB)
+
+                def runtime():
+                    self._check_owner_review(coordinator)
+                    revision = self._sam_consent_revision(preserve_owner_review=True)
+                    self._check_owner_review(coordinator)
+                    return revision
+
+                coordinator = OwnerReviewCoordinator(epoch, identity, runtime)
+                self._owner_review = coordinator
+                coordinator.start()
+                self._check_owner_review(coordinator)
+                return dict(local_review_session=True, external_authority=False,
+                            dispatch_enabled=False)
+            except BaseException:
+                self._owner_review = None
+                raise
+
+    def _owner_review_call(self, operation):
+        with self._owner_review_operation():
+            coordinator = self._owner_review
+            if coordinator is None:
+                raise PermissionError(_DENIED)
+            try:
+                result = operation(coordinator)
+                self._check_owner_review(coordinator)
+                return result
+            except BaseException:
+                # No retry with the same consumed login after a failed review.
+                self._owner_review = None
+                raise
+
+    def prepare_owner_review(self, scope):
+        """Prepare exact local draft/simulation review; never dispatch."""
+        return self._owner_review_call(lambda coordinator: coordinator.prepare(scope))
+
+    def confirm_owner_review(self, token, *, scope, confirmed=None):
+        """Consume the preview and return local review metadata only."""
+        return self._owner_review_call(lambda coordinator: coordinator.confirm(
+            token, scope=scope, confirmed=confirmed))
+
+    def logout_owner_review(self):
+        """Discard the runtime's session without changing durable role state."""
+        with self._owner_review_operation():
+            coordinator, self._owner_review = self._owner_review, None
+            if coordinator is not None:
+                coordinator.logout()

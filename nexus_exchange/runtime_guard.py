@@ -13,6 +13,7 @@ from uuid import uuid4
 import os
 
 from .event_store import EventStore
+from .owner_runtime_review import OwnerRuntimeReview
 from . import advisory_launch_marker as launch_marker
 from .council_attempts import CouncilAttemptStore
 from .advisory_attempts import AdvisoryAttemptStore, DB_NAME as ADVISORY_DB
@@ -43,7 +44,7 @@ def _lock(path):
         raise
 
 
-class RuntimeGuard:
+class RuntimeGuard(OwnerRuntimeReview):
     """One cooperating application per trusted local data directory."""
     def __init__(self,directory,*,clock=None):
         self._stop=Event()
@@ -63,6 +64,8 @@ class RuntimeGuard:
         self._advisory_preview=None
         self._sam_consent = None
         self._sam_consent_busy = False
+        self._owner_review = None
+        self._owner_review_busy = False
         self.council_recovered_count=0
         self.council_escalated_count=0
         self.advisory_recovered_count=0
@@ -109,7 +112,7 @@ class RuntimeGuard:
     def is_set(self):
         return self._stop.is_set()
 
-    def _require_owner(self, *, preserve_sam_consent=False):
+    def _require_owner(self, *, preserve_sam_consent=False, preserve_owner_review=False):
         # Thread identifiers can be recycled after an owner exits. Keep the
         # original thread object, not its numeric identifier.
         if self._closed or self._lock.closed or current_thread() is not self._owner_thread:
@@ -118,16 +121,19 @@ class RuntimeGuard:
         # thread cannot burn an owner-held preview through this check.
         if not preserve_sam_consent:
             self._sam_consent = None
+        if not preserve_owner_review:
+            self._owner_review = None
 
-    def _require_idle(self):
-        self._require_owner()
+    def _require_idle(self, *, preserve_owner_review=False):
+        self._require_owner(preserve_owner_review=preserve_owner_review)
         if (self._council_active or self._operator_active or self._browser_active or self._advisory_active
                 or project(self.events.read())["tasks"]):
             raise PermissionError("active worker must drain before local maintenance")
 
-    def _sam_consent_revision(self):
+    def _sam_consent_revision(self, *, preserve_owner_review=False):
         """Sample actual local admission state, never an external permission."""
-        self._require_idle()
+        idle = (lambda: self._require_idle(preserve_owner_review=True)) if preserve_owner_review else self._require_idle
+        idle()
         status = self.status()
         if (self._faulted or self.is_set() or status['state'] != 'offline_ready'
                 or status['advisory_cleanup_unconfirmed']
@@ -136,7 +142,7 @@ class RuntimeGuard:
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
         # Pending-store inspection may invoke a trusted clock callback. Recheck
         # idle ownership and durable admission after those reads, not just halt.
-        self._require_idle()
+        idle()
         latest = self.status()
         if (self._faulted or self.is_set() or latest['state'] != 'offline_ready'
                 or latest['advisory_cleanup_unconfirmed']
@@ -174,9 +180,10 @@ class RuntimeGuard:
     def _sam_consent_operation(self):
         # The helper instances are replaced per preview; guard the shared slot
         # before any nested call can invalidate it or create another helper.
-        self._require_owner(preserve_sam_consent=True)
-        if self._sam_consent_busy:
+        self._require_owner(preserve_sam_consent=True, preserve_owner_review=True)
+        if self._sam_consent_busy or getattr(self, '_owner_review_busy', False):
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        self._owner_review = None
         self._sam_consent_busy = True
         try:
             yield
