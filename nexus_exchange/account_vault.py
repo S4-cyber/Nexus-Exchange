@@ -66,8 +66,30 @@ def _require_windows_acl_volume(root):
         raise PermissionError(denied)
 
 
+def _storage_descriptor_path_snapshot(path):
+    """Observe existing path identities; not handle-bound or race-proof."""
+    denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
+    try:
+        target = Path(path)
+        if not target.is_absolute() or '..' in target.parts or target == target.parent:
+            raise PermissionError(denied)
+        result = []
+        for component in (*reversed(target.parents), target):
+            info = component.lstat()
+            directory = stat.S_ISDIR(info.st_mode)
+            if (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or not info.st_ino
+                    or (not directory and (component != target
+                        or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
+                raise PermissionError(denied)
+            result.append((info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode)))
+        return tuple(result)
+    except (OSError, TypeError, ValueError):
+        raise PermissionError(denied) from None
+
+
 def _inspect_windows_storage_dacl(path):
-    """Read descriptor metadata only; caller must preflight a trusted local path.
+    """Read descriptor metadata only from a preflighted, trusted local path.
 
     A present owner and non-null DACL do not prove private effective access.
     No SID, ACL contents, pointer or permission grant escapes this function.
@@ -81,6 +103,8 @@ def _inspect_windows_storage_dacl(path):
     if '..' in parsed.parts:
         raise PermissionError(denied)
     _require_windows_fixed_drive(parsed.anchor)
+    path = str(parsed)
+    before = _storage_descriptor_path_snapshot(path)
     descriptor = ctypes.c_void_p()
     owner = ctypes.c_void_p()
     dacl = ctypes.c_void_p()
@@ -110,6 +134,8 @@ def _inspect_windows_storage_dacl(path):
                 raise PermissionError(denied)
             present = bool(flags.value & 4)
             if dacl.value and not present:
+                raise PermissionError(denied)
+            if _storage_descriptor_path_snapshot(path) != before:
                 raise PermissionError(denied)
             return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
         finally:

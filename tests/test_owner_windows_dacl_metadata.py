@@ -31,6 +31,7 @@ class OwnerWindowsDaclMetadataTests(TestCase):
         kernel = SimpleNamespace(LocalFree=free)
         with patch.object(vault.os, 'name', 'nt'), patch.object(
                 vault, '_require_windows_fixed_drive', create=True) as drive, patch.object(
+                vault, '_storage_descriptor_path_snapshot', return_value=(1,)), patch.object(
                 vault.ctypes, 'WinDLL', create=True, side_effect=[kernel, api]) as dll:
             try:
                 return vault._inspect_windows_storage_dacl('C:\\fixture')
