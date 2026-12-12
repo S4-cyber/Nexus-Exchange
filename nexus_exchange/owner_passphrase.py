@@ -11,6 +11,7 @@ from secrets import token_bytes
 import os
 import re
 import sqlite3
+import stat
 
 _DENIED = 'OWNER_PASSPHRASE_UNAVAILABLE'
 _SCHEMA = ('CREATE TABLE owner_passphrase (slot INTEGER PRIMARY KEY CHECK(slot=1), '
@@ -156,9 +157,17 @@ def _initialize_disabled_owner(directory, subject, passphrase):
 
     _inputs(subject, passphrase)
     try:
-        root = Path(directory).absolute()
-        if root.is_symlink() or not root.is_dir():
+        root = Path(directory)
+        if '..' in root.parts:
             raise PermissionError(_DENIED)
+        root = root.absolute()
+        # Inspect from the anchor down, before following any redirected parent.
+        # This is a preflight, not an ACL check or race-proof handle binding.
+        for component in (*reversed(root.parents), root):
+            info = component.lstat()
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise PermissionError(_DENIED)
         epoch_path = root / 'owner-authorization.sqlite3'
         credential_path = root / 'owner-passphrase.sqlite3'
         for path in (epoch_path, credential_path):

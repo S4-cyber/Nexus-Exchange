@@ -2949,3 +2949,8 @@ RuntimeGuard-owned local review candidate: [design and exact evidence](OWNER_RUN
 ## 2026-12-11 Pacific — E36 / E19 / E38 (GRI-8, H06)
 
 [Local passphrase verification candidate](OWNER_PASSPHRASE_2026_12_11.md): six focused tests passed with real scrypt and SQLite including competing failure counts. Predecessor 234bdd3 hosted CI passed (3,218 Windows passes, 3,134 per Python matrix job). Protected enrollment/recovery, fresh generation-bound login issuance, native UI, atomic action admission and independent verification remain outstanding. No commercial authority. Formal acceptance remains 0/42. Existing source-inventory cap reached; review consolidation before adding another module.
+
+
+## 2026-12-12 — E19/E36/E37/E38 enrollment storage preflight (GRI-8, H06)
+
+[Evidence and limitations](OWNER_PASSPHRASE_2026_12_11.md). Predecessor 2dd16a2 passed all three hosted workflows (3246 Windows passes; 3162 per PR Python version). New offline enrollment path check rejects explicit parent traversal, symlink ancestors and reported reparse attributes before state creation. Eight local enrollment tests passed; hosted successor verification pending. This is not Windows ACL or race-proof storage verification; secure recovery, protected activation, native UI, atomic admission and independent review remain open. Formal acceptance 0/42; frozen candidate unchanged.
