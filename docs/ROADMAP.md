@@ -2944,3 +2944,8 @@ GRI-5 consolidation: refreshed exact tree comparisons for #109/#110/#112/#113/#1
 ## 2026-12-11 — E36 / E16 / E17 / E38 (GRI-8)
 
 RuntimeGuard-owned local review candidate: [design and exact evidence](OWNER_RUNTIME_REVIEW_2026_12_11.md). Prior hosted CI on 144fd71 succeeded (3204 Windows passes; 3120 per Python matrix job). Nine new tests passed in a private synthetic runtime harness; full actual integration and successor CI pending. Independent owner authentication, native UI and atomic action admission remain outstanding. Formal acceptance remains 0/42; no commercial authority or frozen candidate changes.
+
+
+## 2026-12-11 Pacific — E36 / E19 / E38 (GRI-8, H06)
+
+[Local passphrase verification candidate](OWNER_PASSPHRASE_2026_12_11.md): six focused tests passed with real scrypt and SQLite including competing failure counts. Predecessor 234bdd3 hosted CI passed (3,218 Windows passes, 3,134 per Python matrix job). Protected enrollment/recovery, fresh generation-bound login issuance, native UI, atomic action admission and independent verification remain outstanding. No commercial authority. Formal acceptance remains 0/42. Existing source-inventory cap reached; review consolidation before adding another module.
