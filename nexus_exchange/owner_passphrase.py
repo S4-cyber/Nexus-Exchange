@@ -35,6 +35,28 @@ def _derive(secret, salt):
                   maxmem=256*1024*1024, dklen=32)
 
 
+def _check_credential_path(path, *, creating):
+    """Reject visible path redirections; caller still needs private OS storage."""
+    if '..' in path.parts:
+        raise PermissionError(_DENIED)
+    for component in reversed(path.parents):
+        info = component.lstat()
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise PermissionError(_DENIED)
+    for suffix in ('', '-journal', '-wal', '-shm'):
+        candidate = path.with_name(path.name + suffix)
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            if not creating and not suffix:
+                raise PermissionError(_DENIED) from None
+            continue
+        if (creating or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise PermissionError(_DENIED)
+
+
 class OwnerPassphraseStore:
     """One explicitly enrolled subject, three consecutive completed failures.
 
@@ -51,8 +73,7 @@ class OwnerPassphraseStore:
     def _write(self):
         db = None
         try:
-            if self._path.is_symlink() or not self._path.is_file():
-                raise PermissionError(_DENIED)
+            _check_credential_path(self._path, creating=False)
             db = sqlite3.connect(self._path.as_uri() + '?mode=rw', uri=True,
                                  timeout=10, isolation_level=None)
             db.execute('PRAGMA trusted_schema=OFF')
@@ -91,8 +112,10 @@ class OwnerPassphraseStore:
         """Explicit trusted enrollment only; never replace an existing file."""
         secret = _inputs(subject, passphrase)
         try:
+            _check_credential_path(self._path, creating=True)
             salt = token_bytes(32)
             verifier = _derive(secret, salt)
+            _check_credential_path(self._path, creating=True)
             os.close(os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             with self._write() as db:
                 db.execute(_SCHEMA)
