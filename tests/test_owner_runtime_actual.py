@@ -161,3 +161,59 @@ class ActualOwnerRuntimeTests(TestCase):
             self.assertIsNone(guard._owner_review)
             with self.assertRaises(PermissionError):
                 guard.confirm_owner_review(token, scope=self.scope, confirmed=True)
+
+    def test_foreign_halt_after_coordinator_start_denies_session(self):
+        from nexus_exchange.owner_review_coordinator import OwnerReviewCoordinator
+        with RuntimeGuard(self.root) as guard:
+            guard.resume()
+            start = OwnerReviewCoordinator.start
+
+            def interrupt(coordinator):
+                result = start(coordinator)
+                self.foreign_halt(guard)
+                return result
+
+            with patch.object(OwnerReviewCoordinator, 'start', interrupt):
+                with self.assertRaises(PermissionError):
+                    self.start(guard)
+            self.assertTrue(guard.is_set())
+            self.assertIsNone(guard._owner_review)
+
+    def test_foreign_halt_after_coordinator_prepare_denies_token(self):
+        with RuntimeGuard(self.root) as guard:
+            guard.resume()
+            self.start(guard)
+            coordinator = guard._owner_review
+            prepare = coordinator.prepare
+
+            def interrupt(scope):
+                result = prepare(scope)
+                self.foreign_halt(guard)
+                return result
+
+            with patch.object(coordinator, 'prepare', side_effect=interrupt):
+                with self.assertRaises(PermissionError):
+                    guard.prepare_owner_review(self.scope)
+            self.assertTrue(guard.is_set())
+            self.assertIsNone(guard._owner_review)
+
+    def test_foreign_halt_after_coordinator_confirm_denies_match(self):
+        with RuntimeGuard(self.root) as guard:
+            guard.resume()
+            self.start(guard)
+            token = guard.prepare_owner_review(self.scope)
+            coordinator = guard._owner_review
+            confirm = coordinator.confirm
+
+            def interrupt(*args, **kwargs):
+                result = confirm(*args, **kwargs)
+                self.foreign_halt(guard)
+                return result
+
+            with patch.object(coordinator, 'confirm', side_effect=interrupt):
+                with self.assertRaises(PermissionError):
+                    guard.confirm_owner_review(token, scope=self.scope, confirmed=True)
+            self.assertTrue(guard.is_set())
+            self.assertIsNone(guard._owner_review)
+            with self.assertRaises(PermissionError):
+                guard.confirm_owner_review(token, scope=self.scope, confirmed=True)

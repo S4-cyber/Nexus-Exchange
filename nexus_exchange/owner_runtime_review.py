@@ -33,7 +33,7 @@ class OwnerRuntimeReview:
             self._owner_review_busy = False
 
     def _check_owner_review(self, coordinator):
-        if self._owner_review is not coordinator:
+        if self._owner_review is not coordinator or self._faulted or self.is_set():
             raise PermissionError(_DENIED)
 
     def _issue_owner_review(self, epoch, identity, *, expected_revision=None):
