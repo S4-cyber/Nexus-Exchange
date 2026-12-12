@@ -150,14 +150,26 @@ class OwnerAuthorizationEpoch:
             if self._schema_version(db) != 2 or self._read(db, subject) != (expected, False):
                 raise PermissionError(_DENIED)
 
+    @staticmethod
+    def _claim_count(db):
+        # SQLite TEXT affinity does not prohibit BLOB values. Validate bounded
+        # history in the same transaction as admission, without exporting digests.
+        rows = db.execute(
+            "SELECT CASE WHEN typeof(digest)='text' AND length(digest)=64 "
+            "AND instr(digest, char(0))=0 AND digest NOT GLOB '*[^0-9a-f]*' "
+            "THEN 1 ELSE 0 END FROM main.owner_login_claim LIMIT ?",
+            (_MAX_LOGIN_CLAIMS + 1,)).fetchall()
+        if len(rows) > _MAX_LOGIN_CLAIMS or any(row != (1,) for row in rows):
+            raise PermissionError(_DENIED)
+        return len(rows)
+
     def claim_login(self, subject, *, expected, login):
         """Consume one trusted login once per generation, durably; no permit."""
         digest = _login_digest(subject, expected, login)
         with self._transaction(write=True) as db:
             if self._schema_version(db) != 2 or self._read(db, subject) != (expected, True):
                 raise PermissionError(_DENIED)
-            count = db.execute('SELECT count(*) FROM (SELECT 1 FROM main.owner_login_claim LIMIT ?)',
-                               (_MAX_LOGIN_CLAIMS,)).fetchone()[0]
+            count = self._claim_count(db)
             if count >= _MAX_LOGIN_CLAIMS:
                 raise PermissionError(_DENIED)
             result = db.execute('INSERT INTO main.owner_login_claim VALUES (?)', (digest,))
@@ -171,5 +183,6 @@ class OwnerAuthorizationEpoch:
         with self._transaction(write=False) as db:
             if self._schema_version(db) != 2 or self._read(db, subject) != (expected, True):
                 raise PermissionError(_DENIED)
+            self._claim_count(db)
             return db.execute('SELECT digest FROM main.owner_login_claim WHERE digest=?',
                               (digest,)).fetchone() == (digest,)
