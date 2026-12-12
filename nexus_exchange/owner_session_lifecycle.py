@@ -73,8 +73,15 @@ class OwnerSessionLifecycle:
         self._attempted = True
         self._busy = True
         try:
-            created = self._stamp()
+            # Sample before admission, but do not skip the trusted one-use
+            # login claim on a clock fault. No session can then be issued.
+            try:
+                created = self._stamp()
+            except Exception:
+                created = None
             values = self._read()
+            if created is None:
+                raise PermissionError(_DENIED)
             sid = token_hex(16)
             stamp = self._stamp()
             if not _hex(sid, 32) or self._read() != values:

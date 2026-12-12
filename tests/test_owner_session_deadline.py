@@ -76,3 +76,19 @@ class OwnerSessionDeadlineTests(TestCase):
         self.assertEqual(lifecycle.current(), session)
         self.stamp += 1
         self.assertIsNone(lifecycle.current())
+
+    def test_bad_initial_clock_still_consumes_admission_attempt(self):
+        def broken_clock():
+            raise RuntimeError('synthetic clock fault')
+
+        for clock in (lambda: -1, lambda: True, broken_clock):
+            with self.subTest(clock=clock):
+                self.reads = 0
+                lifecycle = OwnerSessionLifecycle(self.admission, clock=clock)
+                with self.assertRaises(PermissionError):
+                    lifecycle.start()
+                self.assertEqual(self.reads, 1)
+                self.assertIsNone(lifecycle.current())
+                with self.assertRaises(PermissionError):
+                    lifecycle.start()
+                self.assertEqual(self.reads, 1)
