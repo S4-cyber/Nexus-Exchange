@@ -140,3 +140,35 @@ class OwnerPassphraseStore:
         except PermissionError:
             raise PermissionError(_DENIED) from None
         return generation
+
+
+def _initialize_disabled_owner(directory, subject, passphrase):
+    """Offline first-enrollment primitive for trusted provisioning code only.
+
+    Caller must independently establish owner identity and exclusive access to
+    an OS-protected directory before calling. No UI or agent access. Never
+    enables the role, repairs interrupted enrollment or overwrites any file.
+    The epoch's exclusive creation serializes competing first enrollments.
+    The two files are not an atomic transaction: failure leaves any created
+    state in place for separately authorized offline recovery.
+    """
+    from .owner_authorization_epoch import OwnerAuthorizationEpoch
+
+    _inputs(subject, passphrase)
+    try:
+        root = Path(directory).absolute()
+        if root.is_symlink() or not root.is_dir():
+            raise PermissionError(_DENIED)
+        epoch_path = root / 'owner-authorization.sqlite3'
+        credential_path = root / 'owner-passphrase.sqlite3'
+        for path in (epoch_path, credential_path):
+            for suffix in ('', '-journal', '-wal', '-shm'):
+                if os.path.lexists(str(path) + suffix):
+                    raise PermissionError(_DENIED)
+        epoch = OwnerAuthorizationEpoch(epoch_path)
+        epoch.initialize(subject)
+        OwnerPassphraseStore(credential_path).initialize(subject, passphrase)
+        if epoch.current(subject) != (1, False):
+            raise PermissionError(_DENIED)
+    except (OSError, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
