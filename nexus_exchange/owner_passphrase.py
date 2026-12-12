@@ -117,3 +117,26 @@ class OwnerPassphraseStore:
         # A mismatch is reported only after its durable counter update commits.
         if not matched:
             raise PermissionError(_DENIED)
+
+    def verify_for_epoch(self, epoch, subject, passphrase):
+        """Verify a secret against one unchanged enabled role generation.
+
+        Trusted desktop code only. Returns the observed generation, not a
+        login, session or permit. The caller must issue a fresh login pinned
+        to this exact generation and recheck it during admission. The two
+        stores are not an atomic authorization boundary.
+        """
+        from .owner_authorization_epoch import OwnerAuthorizationEpoch
+
+        if type(epoch) is not OwnerAuthorizationEpoch:
+            raise PermissionError(_DENIED)
+        try:
+            generation, enabled = epoch.current(subject)
+            if enabled is not True:
+                raise PermissionError(_DENIED)
+            self.verify(subject, passphrase)
+            if epoch.current(subject) != (generation, True):
+                raise PermissionError(_DENIED)
+        except PermissionError:
+            raise PermissionError(_DENIED) from None
+        return generation
