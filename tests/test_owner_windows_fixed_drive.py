@@ -17,7 +17,8 @@ class OwnerWindowsFixedDriveTests(TestCase):
                 query = Mock(return_value=kind)
                 with patch.object(vault.os, 'name', 'nt'), patch.object(
                         vault.ctypes, 'WinDLL', create=True,
-                        return_value=SimpleNamespace(GetDriveTypeW=query)) as dll:
+                        return_value=SimpleNamespace(GetDriveTypeW=query)) as dll, patch.object(
+                            vault, '_require_windows_acl_volume') as volume:
                     if type(kind) is int and kind == 3:
                         self.assertIsNone(vault._require_windows_fixed_drive('C:\\'))
                     else:
@@ -27,6 +28,10 @@ class OwnerWindowsFixedDriveTests(TestCase):
                     query.assert_called_once_with('C:\\')
                     self.assertEqual(query.argtypes, [vault.wintypes.LPCWSTR])
                     self.assertIs(query.restype, vault.wintypes.UINT)
+                    if type(kind) is int and kind == 3:
+                        volume.assert_called_once_with('C:\\')
+                    else:
+                        volume.assert_not_called()
 
     def test_invalid_roots_and_non_windows_never_load_dll(self):
         with patch.object(vault.ctypes, 'WinDLL', create=True) as dll:

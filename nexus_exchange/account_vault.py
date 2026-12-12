@@ -42,6 +42,28 @@ def _require_windows_fixed_drive(root):
         raise PermissionError(denied) from None
     if type(kind) is not int or kind != 3:  # DRIVE_FIXED
         raise PermissionError(denied)
+    _require_windows_acl_volume(root)
+
+
+def _require_windows_acl_volume(root):
+    """Require a writable ACL-capable volume; not proof of actual file ACLs."""
+    denied = "OWNER_STORAGE_VOLUME_UNAVAILABLE"
+    if os.name != "nt" or type(root) is not str or re.fullmatch(r"[A-Za-z]:\\", root) is None:
+        raise PermissionError(denied)
+    try:
+        kernel = ctypes.WinDLL("kernel32.dll", winmode=0x800)
+        query = kernel.GetVolumeInformationW
+        query.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                          wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD,
+                          wintypes.LPWSTR, wintypes.DWORD]
+        query.restype = wintypes.BOOL
+        flags = wintypes.DWORD(0)
+        ok = query(root, None, 0, None, None, ctypes.byref(flags), None, 0)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
+    # FILE_PERSISTENT_ACLS required; FILE_READ_ONLY_VOLUME forbidden.
+    if type(ok) is not int or ok == 0 or not flags.value & 0x8 or flags.value & 0x80000:
+        raise PermissionError(denied)
 
 
 class _Blob(ctypes.Structure):
