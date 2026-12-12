@@ -5,13 +5,15 @@ threading.Event. The OS lock is held until workers have drained and close
 returns. No external authorization or automatic task replay.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, get_ident
+from threading import Event, Lock, current_thread
 from uuid import uuid4
 import os
 
 from .event_store import EventStore
+from .owner_runtime_review import OwnerRuntimeReview
 from . import advisory_launch_marker as launch_marker
 from .council_attempts import CouncilAttemptStore
 from .advisory_attempts import AdvisoryAttemptStore, DB_NAME as ADVISORY_DB
@@ -42,14 +44,16 @@ def _lock(path):
         raise
 
 
-class RuntimeGuard:
+class RuntimeGuard(OwnerRuntimeReview):
     """One cooperating application per trusted local data directory."""
     def __init__(self,directory,*,clock=None):
         self._stop=Event()
+        self._halt_lock=Lock()
+        self._halt_generation=0
         self._stop.set()
         self._faulted=False
         self._closed=False
-        self._owner_thread=get_ident()
+        self._owner_thread=current_thread()
         self._council_active=False
         self._operator_active=False
         self._browser_active=False
@@ -61,6 +65,9 @@ class RuntimeGuard:
         self._advisory_reservation=None
         self._advisory_preview=None
         self._sam_consent = None
+        self._sam_consent_busy = False
+        self._owner_review = None
+        self._owner_review_busy = False
         self.council_recovered_count=0
         self.council_escalated_count=0
         self.advisory_recovered_count=0
@@ -107,30 +114,43 @@ class RuntimeGuard:
     def is_set(self):
         return self._stop.is_set()
 
-    def _require_owner(self, *, preserve_sam_consent=False):
-        if self._closed or self._lock.closed or get_ident()!=self._owner_thread:
+    def _require_owner(self, *, preserve_sam_consent=False, preserve_owner_review=False):
+        # Thread identifiers can be recycled after an owner exits. Keep the
+        # original thread object, not its numeric identifier.
+        if self._closed or self._lock.closed or current_thread() is not self._owner_thread:
             raise PermissionError("exclusive runtime owner thread required")
         # Conservative invalidation on another owner operation. A foreign
         # thread cannot burn an owner-held preview through this check.
         if not preserve_sam_consent:
             self._sam_consent = None
+        if not preserve_owner_review:
+            self._owner_review = None
 
-    def _require_idle(self):
-        self._require_owner()
+    def _require_idle(self, *, preserve_owner_review=False):
+        self._require_owner(preserve_owner_review=preserve_owner_review)
         if (self._council_active or self._operator_active or self._browser_active or self._advisory_active
                 or project(self.events.read())["tasks"]):
             raise PermissionError("active worker must drain before local maintenance")
 
-    def _sam_consent_revision(self):
+    def _sam_consent_revision(self, *, preserve_owner_review=False):
         """Sample actual local admission state, never an external permission."""
-        self._require_idle()
+        idle = (lambda: self._require_idle(preserve_owner_review=True)) if preserve_owner_review else self._require_idle
+        idle()
         status = self.status()
         if (self._faulted or self.is_set() or status['state'] != 'offline_ready'
                 or status['advisory_cleanup_unconfirmed']
                 or self._council_pending() or self._advisory_pending()
                 or self.is_set()):
             raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return status['revision']
+        # Pending-store inspection may invoke a trusted clock callback. Recheck
+        # idle ownership and durable admission after those reads, not just halt.
+        idle()
+        latest = self.status()
+        if (self._faulted or self.is_set() or latest['state'] != 'offline_ready'
+                or latest['advisory_cleanup_unconfirmed']
+                or latest['revision'] != status['revision']):
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        return latest['revision']
 
     def preview_sam_registration_scope(self, uei, api_key):
         """Owner-only offline derivation against existing authenticated history.
@@ -139,52 +159,109 @@ class RuntimeGuard:
         result stays in trusted coordinator memory and must never be logged.
         Revalidate before any future reservation; no scope is persisted here.
         """
+        return self._preview_sam_scope(uei, api_key, for_consent=False)
+
+    def _preview_sam_registration_consent_scope(self, uei, api_key):
+        """Private canonical consent scope includes the sealed retry history."""
+        return self._preview_sam_scope(uei, api_key, for_consent=True)
+
+    def _preview_sam_scope(self, uei, api_key, *, for_consent):
         revision = self._sam_consent_revision()
         from .sam_registration_seal import SealedRegistrationBudget
         try:
-            scope = SealedRegistrationBudget(self._directory).preview_scope(uei, api_key)
+            budget = SealedRegistrationBudget(self._directory)
+            scope = (budget.preview_consent_scope(uei, api_key) if for_consent
+                     else budget.preview_scope(uei, api_key))
         except (OSError, ValueError):
             raise PermissionError('SAM_SCOPE_NOT_AVAILABLE') from None
         if self._sam_consent_revision() != revision:
             raise PermissionError('SAM_SCOPE_NOT_AVAILABLE')
         return dict(scope, external_authority=False, dispatch_enabled=False)
 
+    @contextmanager
+    def _sam_consent_operation(self):
+        # The helper instances are replaced per preview; guard the shared slot
+        # before any nested call can invalidate it or create another helper.
+        self._require_owner(preserve_sam_consent=True, preserve_owner_review=True)
+        if self._sam_consent_busy or getattr(self, '_owner_review_busy', False):
+            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+        self._owner_review = None
+        self._sam_consent_busy = True
+        try:
+            yield
+        finally:
+            self._sam_consent_busy = False
+
     def prepare_sam_registration_consent(self, task, binding):
         """Offline owner preview for an opaque task and binding; no dispatch."""
-        self._require_owner()
-        from .sam_registration_consent import RegistrationConsent
-        consent = RegistrationConsent(self._sam_consent_revision)
-        token = consent.prepare(task, binding)
-        self._sam_consent = consent
-        return token
+        with self._sam_consent_operation():
+            self._require_owner()
+            from .sam_registration_consent import RegistrationConsent
+            consent = RegistrationConsent(self._sam_consent_revision)
+            token = consent.prepare(task, binding)
+            self._sam_consent = consent
+            return token
 
     def consume_sam_registration_consent(self, token, *, task, binding, confirmed=None):
         """Burn an owner preview before rechecking runtime; return no authority."""
-        self._require_owner(preserve_sam_consent=True)
-        consent, self._sam_consent = self._sam_consent, None
-        from .sam_registration_consent import RegistrationConsent
-        if type(consent) is not RegistrationConsent:
-            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
+        with self._sam_consent_operation():
+            self._require_owner(preserve_sam_consent=True)
+            consent, self._sam_consent = self._sam_consent, None
+            from .sam_registration_consent import RegistrationConsent
+            if type(consent) is not RegistrationConsent:
+                raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+            return consent.consume(token, task=task, binding=binding, confirmed=confirmed)
 
     def prepare_canonical_sam_registration_consent(self, uei, api_key):
         """Offline canonical preview; never accept a caller-selected task ID."""
-        self._require_owner()
-        from .sam_canonical_consent import CanonicalRegistrationConsent
-        consent = CanonicalRegistrationConsent(self.preview_sam_registration_scope,
-                                               self._sam_consent_revision)
-        token = consent.prepare(uei, api_key)
-        self._sam_consent = consent
-        return token
+        with self._sam_consent_operation():
+            self._require_owner()
+            from .sam_canonical_consent import CanonicalRegistrationConsent
+            consent = CanonicalRegistrationConsent(self._preview_sam_registration_consent_scope,
+                                                   self._sam_consent_revision)
+            token = consent.prepare(uei, api_key)
+            self._sam_consent = consent
+            return token
 
     def consume_canonical_sam_registration_consent(self, token, *, uei, api_key, confirmed=None):
         """Burn the preview and rederive authenticated scope; no dispatch."""
-        self._require_owner(preserve_sam_consent=True)
-        consent, self._sam_consent = self._sam_consent, None
-        from .sam_canonical_consent import CanonicalRegistrationConsent
-        if type(consent) is not CanonicalRegistrationConsent:
-            raise PermissionError('SAM_CONSENT_NOT_MATCHED')
-        return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
+        with self._sam_consent_operation():
+            self._require_owner(preserve_sam_consent=True)
+            consent, self._sam_consent = self._sam_consent, None
+            from .sam_canonical_consent import CanonicalRegistrationConsent
+            if type(consent) is not CanonicalRegistrationConsent:
+                raise PermissionError('SAM_CONSENT_NOT_MATCHED')
+            return consent.consume(token, uei=uei, api_key=api_key, confirmed=confirmed)
+
+    def preview_sam_registration_readiness(self, uei, api_key):
+        """Owner-only local readiness; never consent, quota or dispatch.
+
+        Invalidates any existing consent preview. The history pin is derived
+        internally and checked again under the sealed ledger transaction.
+        This observation must not be cached as admission for a later action.
+        """
+        with self._sam_consent_operation():
+            revision = self._sam_consent_revision()
+            from .sam_registration_seal import SealedRegistrationBudget
+            try:
+                now = self._clock()
+                if self._sam_consent_revision() != revision:
+                    raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+                budget = SealedRegistrationBudget(self._directory)
+                pin = budget.preview_consent_scope(uei, api_key)['binding']
+                result = budget.preview_reservation_readiness(
+                    uei, api_key, expected_binding=pin, now=now)
+                if (type(result) is not dict or set(result) != {
+                        'local_readiness', 'external_authority', 'dispatch_enabled'}
+                        or result['local_readiness'] is not True
+                        or result['external_authority'] is not False
+                        or result['dispatch_enabled'] is not False):
+                    raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+            except (OSError, ValueError, KeyError, TypeError):
+                raise PermissionError('SAM_READINESS_NOT_AVAILABLE') from None
+            if self._sam_consent_revision() != revision:
+                raise PermissionError('SAM_READINESS_NOT_AVAILABLE')
+            return dict(local_readiness=True, external_authority=False, dispatch_enabled=False)
 
     def sam_accounting_status(self):
         """Inspect canonical local accounting under exclusive idle ownership.
@@ -315,6 +392,8 @@ class RuntimeGuard:
             self._stop.set()
             self._faulted=True
             self._advisory_preview=None
+            self._owner_review=None
+            self._sam_consent=None
             raise
 
     def _advisory_pending(self):
@@ -1706,6 +1785,8 @@ class RuntimeGuard:
             self._stop.set()
             self._faulted=True
             self._advisory_preview=None
+            self._owner_review=None
+            self._sam_consent=None
             raise
         return dict(previous,persisted_state=previous["state"],
             state="halted" if self.is_set() else previous["state"],
@@ -1747,7 +1828,9 @@ class RuntimeGuard:
 
     def set(self):
         # Cooperative cancellation must precede disk operations.
-        self._stop.set()
+        with self._halt_lock:
+            self._halt_generation += 1
+            self._stop.set()
         self._require_owner()
         self._advisory_preview=None
         try:
@@ -1769,7 +1852,24 @@ class RuntimeGuard:
             self.set()
         raise PermissionError("SAM accounting requires halted review") from None
 
+    def _finish_resume(self, generation, *, clear):
+        # Never hold the signal lock while persisting or invoking callbacks.
+        with self._halt_lock:
+            if self._faulted:
+                self._stop.set()
+                raise PermissionError("runtime unavailable; restart and recover")
+            interrupted = self._halt_generation != generation or (not clear and self.is_set())
+            if not interrupted:
+                if clear:
+                    self._stop.clear()
+                return
+        # Only the owner persists the interruption. The event remains set.
+        self.set()
+        raise PermissionError("emergency halt interrupted resume")
+
     def resume(self):
+        with self._halt_lock:
+            generation = self._halt_generation
         self._require_idle()
         if self._faulted:
             raise PermissionError("runtime unavailable; restart and recover")
@@ -1777,6 +1877,7 @@ class RuntimeGuard:
             # An idempotent resume must still validate durable admission state.
             self.status()
             self._require_sam_resume_clear()
+            self._finish_resume(generation, clear=False)
             return
         try:
             if self._council_pending():
@@ -1792,7 +1893,7 @@ class RuntimeGuard:
         except BaseException:
             self._faulted=True
             raise
-        self._stop.clear()
+        self._finish_resume(generation, clear=True)
 
     def close(self):
         if self._closed:

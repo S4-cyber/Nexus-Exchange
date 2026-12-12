@@ -2,6 +2,8 @@
 
 Not a sandbox, package build, signing tool, or release acceptance. Never run
 unreviewed checkout code or use a workstation holding commercial credentials.
+Use a dedicated clean checkout with no ignored files; keep virtual environments
+and build outputs outside it.
 Only the final NEXUS_OWNER_VERIFY JSON line is intended for sharing.
 """
 import argparse
@@ -32,8 +34,11 @@ def verify(root, expected_commit, *, platform=None, run=None):
     run = subprocess.run if run is None else run
     windows = platform == 'win32'
     # Descendant Python fixture processes should not inherit alternate module
-    # paths or create bytecode in the clean checkout. This is not isolation.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('PYTHON')}
+    # paths or create bytecode in the clean checkout. Git must also inspect
+    # the requested checkout, not an inherited alternate index or worktree.
+    # These checks are not OS isolation or protection against a hostile Git.
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith(('PYTHON', 'GIT_'))}
     env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
     report = dict(format='nexus-owner-verify-v1', commit=expected_commit,
                   platform='windows' if windows else 'non-windows',
@@ -43,19 +48,32 @@ def verify(root, expected_commit, *, platform=None, run=None):
                   external_authority=False)
 
     def git(*args):
-        result = run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', *args],
+        result = run(['git', '--no-replace-objects', '--no-optional-locks',
+                      '-c', 'core.fsmonitor=false', *args],
                      cwd=root, shell=False, timeout=15, capture_output=True,
-                     encoding='utf-8', errors='replace', check=False)
+                     encoding='utf-8', errors='replace', check=False, env=env)
         if result.returncode != 0:
             raise OSError('Git verification failed.')
         return result.stdout
+
+    def ordinary_index():
+        # Lowercase ls-files -v tags are assume-unchanged; S is skip-worktree.
+        # Reject hidden index state without clearing flags or altering files.
+        entries = git('ls-files', '-v', '-z').split('\0')
+        return (len(entries) > 1 and entries[-1] == ''
+                and all(entry.startswith('H ') and len(entry) > 2
+                        for entry in entries[:-1]))
 
     def ready():
         try:
             return (Path(git('rev-parse', '--show-toplevel').strip()).resolve() == root
                     and git('rev-parse', '--verify', 'HEAD^{commit}').strip() == expected_commit
+                    # A replacement object may retain the pinned HEAD name while
+                    # changing the tree it denotes. Reject even benign replacements.
+                    and git('for-each-ref', '--format=%(refname)', 'refs/replace') == ''
                     and git('status', '--porcelain=v1', '--untracked-files=all',
-                            '--ignore-submodules=none') == '')
+                            '--ignored=matching', '--ignore-submodules=none') == ''
+                    and ordinary_index())
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
 

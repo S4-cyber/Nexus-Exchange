@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
 
 from . import sam_search
@@ -227,6 +228,16 @@ def run_diagnostic(*,confirmed=None):
                 and scoped["sample"]==preview and scoped["external_authority"] is False)
             scoped_pins=preview_pins(scoped["sample"])
             scoped_output=directory/"owned-scoped-output.csv"
+            # Negative controls exercise the real export boundary before any file is published.
+            denied_output=directory/"owned-denied-output.csv"
+            wrong_pins=dict(scoped_pins,expected_artifact="0"*64)
+            _denied(lambda:guard.export_scoped_service_files(plan_id,**scoped_args,
+                destination_path=denied_output,expected_pins=wrong_pins),ValueError)
+            _check(not denied_output.exists(),"SCOPED_CHANGED_PIN_NO_OUTPUT")
+            _denied(lambda:guard.export_scoped_service_files(plan_id,
+                **dict(scoped_args,confirmed=False),destination_path=denied_output,
+                expected_pins=scoped_pins),PermissionError)
+            _check(not denied_output.exists(),"SCOPED_UNCONFIRMED_NO_OUTPUT")
             receipt=guard.export_scoped_service_files(plan_id,**scoped_args,
                 destination_path=scoped_output,expected_pins=scoped_pins)
             pass_check("SCOPED_LOCAL_EXPORT",receipt["review_scope_sha256"]==service_scope
@@ -270,6 +281,16 @@ def run_diagnostic(*,confirmed=None):
         backup=root/"backup"
         restored=root/"restored"
         manifest=create_backup(directory,backup,confirmed=True)
+        # Exercise recovery rejection on a separate owned copy, leaving the
+        # original snapshot available for the positive restore below.
+        damaged=copytree(backup,root/"damaged-backup")
+        with (damaged/"events.sqlite3").open("ab") as handle:
+            handle.write(b"owned-diagnostic-corruption")
+        rejected=root/"rejected-restore"
+        _denied(lambda:verify_backup(damaged),ValueError)
+        _denied(lambda:restore_backup(damaged,rejected,confirmed=True),ValueError)
+        _check(not rejected.exists(),"DAMAGED_RESTORE_NO_OUTPUT")
+        _check(verify_backup(backup)==manifest,"ORIGINAL_BACKUP_UNCHANGED")
         recovery=restore_backup(backup,restored,confirmed=True)
         pass_check("CORRESPONDENCE_BACKUP_INVENTORY",
             {"operator.sqlite3","operator-recipients.sqlite3","operator-threads.sqlite3"}

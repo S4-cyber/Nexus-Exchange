@@ -101,6 +101,221 @@ class DatabaseBackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_backup(self.backup)
 
+    def test_verification_rejects_earlier_database_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/"events.sqlite3"
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b"owned drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"backup file changed during verification"):
+                verify_backup(self.backup)
+        self.assertTrue(target.read_bytes().endswith(b"owned drift"))
+
+    def test_verification_rejects_manifest_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/MANIFEST
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b" ")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"backup manifest changed during verification"):
+                verify_backup(self.backup)
+        self.assertTrue(target.read_bytes().endswith(b" "))
+
+    def test_verification_rejects_inventory_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.backup/"unexpected.txt"
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if name=="owner-profile.sqlite3":
+                target.write_bytes(b"owned drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"unexpected file in backup directory"):
+                verify_backup(self.backup)
+        self.assertEqual(target.read_bytes(),b"owned drift")
+
+    def test_restore_rejects_earlier_destination_drift_during_semantic_checks(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        self.create()
+        target=self.dest/"events.sqlite3"
+        original=(self.backup/"events.sqlite3").read_bytes()
+        def change(path,name,**kwargs):
+            result=_validate_snapshot(path,name,**kwargs)
+            if path.parent==self.dest and name=="owner-profile.sqlite3":
+                with target.open("ab") as handle:
+                    handle.write(b"owned restore drift")
+            return result
+        with patch("nexus_exchange.database_backup._validate_snapshot",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"restored file changed during verification"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((self.backup/"events.sqlite3").read_bytes(),original)
+        self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
+
+    def test_restore_rejects_destination_drift_during_final_source_verification(self):
+        self.create(build_id="a"*40)
+        original=(self.backup/"events.sqlite3").read_bytes()
+        target=self.dest/"events.sqlite3"
+        def change(path):
+            result=verify_backup(path)
+            if self.dest.exists():
+                with target.open("ab") as handle:
+                    handle.write(b"owned late drift")
+            return result
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=change):
+            with self.assertRaisesRegex(ValueError,"restored file changed during verification"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((self.backup/"events.sqlite3").read_bytes(),original)
+        self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
+
+    def test_backup_preserves_file_that_preempts_exclusive_copy(self):
+        target=self.backup/"owner-profile.sqlite3"
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent writer")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                self.create()
+        self.assertEqual(target.read_bytes(),b"independent writer")
+        self.assertFalse((self.backup/"events.sqlite3").exists())
+
+    def test_backup_preserves_file_that_preempts_exclusive_manifest(self):
+        target=self.backup/MANIFEST
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent manifest")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                self.create()
+        self.assertEqual(target.read_bytes(),b"independent manifest")
+        self.assertFalse((self.backup/"events.sqlite3").exists())
+        self.assertFalse((self.backup/"owner-profile.sqlite3").exists())
+
+    def test_restore_preserves_file_that_preempts_exclusive_copy(self):
+        self.create()
+        target=self.dest/"owner-profile.sqlite3"
+        original_open=Path.open
+        def preempt(path,mode="r",*args,**kwargs):
+            if path==target and mode=="xb":
+                with original_open(path,"xb") as handle:
+                    handle.write(b"independent writer")
+            return original_open(path,mode,*args,**kwargs)
+        with patch.object(Path,"open",preempt):
+            with self.assertRaisesRegex(ValueError,"cleanup incomplete"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(target.read_bytes(),b"independent writer")
+        self.assertFalse((self.dest/"events.sqlite3").exists())
+        self.assertEqual(verify_backup(self.backup)["files"][0]["name"],"events.sqlite3")
+
+    def test_partial_owned_copy_is_removed_after_write_failure(self):
+        from nexus_exchange.database_backup import _stream
+        def fail(path,maximum,**kwargs):
+            output=kwargs.get("output")
+            if output is not None:
+                output.write(b"partial owned output")
+                raise OSError("synthetic partial write")
+            return _stream(path,maximum,**kwargs)
+        with patch("nexus_exchange.database_backup._stream",side_effect=fail):
+            with self.assertRaisesRegex(OSError,"synthetic partial write"):
+                self.create()
+        self.assertFalse(self.backup.exists())
+
+    def test_backup_rejects_growth_beyond_remaining_copy_budget(self):
+        from nexus_exchange.database_backup import _validate_snapshot
+        source_profile=self.source/"owner-profile.sqlite3"
+        budget=sum((self.source/name).stat().st_size
+                   for name in ("events.sqlite3","owner-profile.sqlite3"))
+        original=source_profile.read_bytes()
+        inspected=[]
+        def grow(path,name,**kwargs):
+            if path.parent==self.backup:
+                inspected.append(name)
+            result=_validate_snapshot(path,name,**kwargs)
+            if path.parent==self.backup and name=="events.sqlite3":
+                with source_profile.open("ab") as handle:
+                    handle.write(b"synthetic concurrent growth")
+            return result
+        with patch("nexus_exchange.database_backup.MAX_TOTAL_BYTES",budget), \
+             patch("nexus_exchange.database_backup._validate_snapshot",side_effect=grow):
+            with self.assertRaisesRegex(ValueError,"backup file outside size bound"):
+                self.create()
+        self.assertEqual(inspected,["events.sqlite3"])
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(source_profile.read_bytes(),original+b"synthetic concurrent growth")
+
+    def test_backup_accepts_exact_total_copy_budget(self):
+        budget=sum((self.source/name).stat().st_size
+                   for name in ("events.sqlite3","owner-profile.sqlite3"))
+        with patch("nexus_exchange.database_backup.MAX_TOTAL_BYTES",budget):
+            result=self.create()
+            self.assertEqual(result["total_bytes"],budget)
+            self.assertEqual(verify_backup(self.backup),result)
+
+    def test_backup_rejects_valid_but_different_final_manifest(self):
+        from nexus_exchange.database_backup import _manifest, _json
+        original=(self.source/"events.sqlite3").read_bytes()
+        def substitute(path):
+            observed=verify_backup(path)
+            replacement=_manifest(observed["files"],observed["runtime_state"],"b"*40)
+            (path/MANIFEST).write_bytes((_json(replacement)+"\n").encode("ascii"))
+            return verify_backup(path)
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=substitute):
+            with self.assertRaisesRegex(ValueError,"created backup manifest changed"):
+                self.create(build_id="a"*40)
+        self.assertFalse(self.backup.exists())
+        self.assertEqual((self.source/"events.sqlite3").read_bytes(),original)
+
+    def test_restore_rejects_source_growth_before_copying_excess(self):
+        from nexus_exchange.database_backup import _cleanup
+        manifest=self.create()
+        source_profile=self.backup/"owner-profile.sqlite3"
+        original=source_profile.read_bytes()
+        copied=[]
+        def grow(path):
+            result=verify_backup(path)
+            with source_profile.open("ab") as handle:
+                handle.write(b"synthetic growth after verification")
+            return result
+        def inspect_cleanup(path,created):
+            copied.extend((item.name,item.stat().st_size) for item in created)
+            return _cleanup(path,created)
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=grow), \
+             patch("nexus_exchange.database_backup._cleanup",side_effect=inspect_cleanup):
+            with self.assertRaisesRegex(ValueError,"backup file outside size bound"):
+                restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(copied,[(manifest["files"][0]["name"],manifest["files"][0]["bytes"]),
+                                 ("owner-profile.sqlite3",0)])
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(source_profile.read_bytes(),original+b"synthetic growth after verification")
+        self.assertEqual((self.source/"owner-profile.sqlite3").read_bytes(),original)
+
+    def test_restore_accepts_exact_verified_inventory_budget(self):
+        manifest=self.create(build_id="a"*40)
+        with patch("nexus_exchange.database_backup.MAX_TOTAL_BYTES",manifest["total_bytes"]):
+            result=restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual(result["restored_files"],len(manifest["files"]))
+        self.assertEqual(sum(p.stat().st_size for p in self.dest.iterdir()),manifest["total_bytes"])
+        self.assertFalse(result["automatic_resume"])
+        self.assertFalse(result["external_authority"])
+
     def test_failed_copy_removes_only_new_owned_files(self):
         with patch("nexus_exchange.database_backup._copy_new",side_effect=OSError("synthetic write error")):
             with self.assertRaises(OSError):

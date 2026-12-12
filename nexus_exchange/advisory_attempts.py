@@ -185,17 +185,25 @@ class AdvisoryAttemptStore:
             raise
 
     def _read(self, plan):
+        # SQLite TEXT affinity does not coerce a BLOB key. A corrupt binary
+        # alias must never be mistaken for a missing plan or fresh budget.
+        plan = _pin(plan)
         rows = self.db.execute("""SELECT
+            CASE WHEN typeof(plan_id)='text' THEN 1 END,
             CASE WHEN typeof(payload)='text'
                  AND length(CAST(payload AS BLOB)) BETWEEN 1 AND ?
                  THEN CAST(payload AS BLOB) END,
             CASE WHEN typeof(digest)='text'
                  AND length(CAST(digest AS BLOB))=64
                  THEN CAST(digest AS BLOB) END
-            FROM main.advisory_attempts_v1 WHERE plan_id COLLATE BINARY=? LIMIT 2""", (MAX_PAYLOAD, _pin(plan))).fetchall()
-        if len(rows) > 1:
-            raise ValueError("duplicate advisory ledger identity")
-        return None if not rows else _decode(plan, *map(_ascii_field, rows[0]))
+            FROM main.advisory_attempts_v1
+            WHERE plan_id COLLATE BINARY=? OR plan_id COLLATE BINARY=? LIMIT 2""",
+            (MAX_PAYLOAD, plan, plan.encode('ascii'))).fetchall()
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0][0] != 1:
+            raise ValueError("invalid or ambiguous advisory ledger identity")
+        return _decode(plan, *map(_ascii_field, rows[0][1:]))
 
     def _require(self, plan):
         record = self._read(plan)
@@ -229,6 +237,53 @@ class AdvisoryAttemptStore:
         _permit(True, halted)
         with self._transaction(write=False):
             return _state(self._require(plan))
+
+    def inspect_recovery_ticket(self, ticket, *, halted=None):
+        """Read the exact latest attempt during halted owner reconciliation.
+
+        Does not require or imply worker drain. Never consumes, releases or
+        grants an attempt, even when the record is already terminal. A trusted
+        owner must separately exclude concurrent writers and database rollback.
+        """
+        if halted is not True:
+            raise PermissionError("halted advisory recovery inspection required")
+        return self._inspect_latest_ticket(ticket)
+
+    def require_reserved_ticket(self, ticket):
+        """Read-only owner check of the exact active reservation, not a grant."""
+        row = self._inspect_latest_ticket(ticket)
+        if row["state"] != "RESERVED":
+            raise PermissionError("active advisory reservation required")
+
+    def _inspect_latest_ticket(self, ticket):
+        """Shared strict read, independent of recovery or launch authority."""
+        if (type(ticket) is not dict or set(ticket) != _TICKET
+                or type(ticket["attempt"]) is not int
+                or not 1 <= ticket["attempt"] <= MAX_ATTEMPTS):
+            raise ValueError("invalid advisory ticket")
+        ticket = dict(ticket)
+        for key in _TICKET - {"attempt"}:
+            _pin(ticket[key])
+        plan = ticket["plan_id"]
+        with self._transaction(write=False):
+            require_ledger_durability(self.db)
+            require_ledger_table(self.db, reject_triggers=True)
+            if self.db.execute("SELECT file<>'' FROM pragma_database_list "
+                               "WHERE seq=0 AND name='main'").fetchone() != (1,):
+                raise PermissionError("durable advisory recovery ledger required")
+            # Reject a BLOB alias even when an otherwise valid TEXT row exists.
+            identities = self.db.execute(
+                "SELECT typeof(plan_id)='text' FROM main.advisory_attempts_v1 "
+                "WHERE plan_id COLLATE BINARY=? OR plan_id=? LIMIT 2",
+                (plan, plan.encode("ascii"))).fetchall()
+            if identities != [(1,)]:
+                raise ValueError("missing or ambiguous advisory recovery identity")
+            record = self._require(plan)
+            row = record["attempts"][-1]
+            if any(ticket[k] != row[k] for k in
+                   ("attempt", "reservation_id", "request_sha256")):
+                raise ValueError("stale or mismatched advisory recovery ticket")
+            return dict(plan_id=plan, **row)
 
     def preview_budget(self, plan, *, halted=None):
         """Read only: missing plan is not a reservation or permission."""

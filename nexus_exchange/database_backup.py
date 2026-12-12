@@ -292,13 +292,35 @@ def verify_backup(directory):
                                  validate_journal=manifest["format"]==REPORT_FORMAT)
         if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
             raise ValueError("backup halt state mismatch")
+    # Semantic checks open SQLite separately from the first byte pass. Detect
+    # observed drift during those checks, including changes to earlier files.
+    # This is bounded revalidation, not an atomic hostile-filesystem snapshot.
+    for row in manifest["files"]:
+        observed,_=_stream(path/row["name"],_maximum(row["name"]))
+        if observed!={k:row[k] for k in ("bytes","sha256")}:
+            raise ValueError("backup file changed during verification")
+    _,final_raw=_stream(path/MANIFEST,MAX_MANIFEST_BYTES,retain=True)
+    if final_raw!=raw:
+        raise ValueError("backup manifest changed during verification")
+    if _scan(path,backup=True,include_report=manifest["format"]==REPORT_FORMAT)!=[row["name"] for row in manifest["files"]]:
+        raise ValueError("backup inventory changed during verification")
     return manifest
 
 
-def _copy_new(source,destination,expected=None):
-    """Create only a new file. Partial outputs are removed by the caller."""
+def _copy_new(source,destination,expected=None,*,created,remaining=None):
+    """Register ownership after exclusive creation; enforce the copy budget."""
+    maximum=_maximum(source.name)
+    # A restored file must never consume more than its verified manifest size.
+    # Reject growth before writing excess bytes, not after copying and hashing.
+    if expected is not None:
+        maximum=min(maximum,expected["bytes"])
+    if remaining is not None:
+        maximum=min(maximum,remaining)
+    if maximum<1:
+        raise ValueError("backup total size limit")
     with destination.open("xb") as handle:
-        observed,_=_stream(source,_maximum(source.name),output=handle)
+        created.append(destination)
+        observed,_=_stream(source,maximum,output=handle)
         handle.flush()
         os.fsync(handle.fileno())
     if expected is not None and observed!=expected:
@@ -338,10 +360,11 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         destination.mkdir(mode=0o700)
         try:
             files=[]
+            remaining=MAX_TOTAL_BYTES
             for name in names:
                 target=destination/name
-                created.append(target)
-                observed=_copy_new(source/name,target)
+                observed=_copy_new(source/name,target,created=created,remaining=remaining)
+                remaining-=observed["bytes"]
                 if _validate_snapshot(target,name,validate_journal=include_report)!= (state if name==REQUIRED else None):
                     raise ValueError("copied runtime state mismatch")
                 files.append(dict(name=name,**observed))
@@ -354,12 +377,15 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
                     raise ValueError("source changed during backup")
             manifest=_manifest(files,state,build_id)
             target=destination/MANIFEST
-            created.append(target)
             with target.open("xb") as handle:
+                created.append(target)
                 handle.write((_json(manifest)+"\n").encode("ascii"))
                 handle.flush()
                 os.fsync(handle.fileno())
-            return verify_backup(destination)
+            verified=verify_backup(destination)
+            if verified!=manifest:
+                raise ValueError("created backup manifest changed")
+            return verified
         except BaseException:
             _cleanup(destination,created)
             raise
@@ -377,9 +403,8 @@ def restore_backup(source,destination,*,confirmed=None):
     try:
         for row in manifest["files"]:
             target=destination/row["name"]
-            created.append(target)
             expected={k:row[k] for k in ("bytes","sha256")}
-            _copy_new(source/row["name"],target,expected)
+            _copy_new(source/row["name"],target,expected,created=created)
             observed,_=_stream(target,_maximum(row["name"]))
             if observed!=expected:
                 raise ValueError("restored file digest mismatch")
@@ -388,6 +413,15 @@ def restore_backup(source,destination,*,confirmed=None):
             if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
                 raise ValueError("restored halt state mismatch")
         if verify_backup(source)!=manifest or _scan(destination,include_report=manifest["format"]==REPORT_FORMAT)!=[r["name"] for r in manifest["files"]]:
+            raise ValueError("restore inventory changed")
+        # Later semantic checks and source revalidation can take time. Rehash
+        # every destination file before reporting success, not just at copy.
+        # Bounded drift detection on a cooperating filesystem, not isolation.
+        for row in manifest["files"]:
+            observed,_=_stream(destination/row["name"],_maximum(row["name"]))
+            if observed!={k:row[k] for k in ("bytes","sha256")}:
+                raise ValueError("restored file changed during verification")
+        if sorted(entry.name for entry in destination.iterdir())!=[r["name"] for r in manifest["files"]]:
             raise ValueError("restore inventory changed")
         # Lock file is deliberately not copied; RuntimeGuard creates it on
         # first launch and persists halted startup before any operation.

@@ -67,12 +67,13 @@ def _iter_journal_rows(db):
     # Guard size and storage class before transferring payloads into Python.
     # Cast to BLOB so malformed UTF-8 is handled explicitly, not by SQLite's
     # text decoder. Never omit corrupt rows from the ordered history.
+    # Pin the persistent namespace; temporary namesakes must not hide history.
     total=0
     for index,(seq,raw) in enumerate(db.execute(
         """SELECT seq, CASE WHEN typeof(payload)='text'
             AND length(CAST(payload AS BLOB)) BETWEEN 1 AND ?
             THEN CAST(payload AS BLOB) END
-            FROM events ORDER BY seq LIMIT ?""",
+            FROM main.events ORDER BY seq LIMIT ?""",
         (MAX_EVENT_BYTES,MAX_RECOVERY_EVENTS+1))):
         if index>=MAX_RECOVERY_EVENTS:
             raise ValueError("journal recovery capacity review required")
@@ -97,7 +98,7 @@ def read_projection(db):
 class EventStore:
     def __init__(self, path):
         self.db = sqlite3.connect(path, isolation_level=None)
-        self.db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS main.events (seq INTEGER PRIMARY KEY, payload TEXT NOT NULL)")
     def read(self):
         events=tuple(_decode(row[1]) for row in self._rows())
         project(events)
@@ -135,7 +136,7 @@ class EventStore:
                 raise ValueError("journal recovery capacity review required")
             reserved=sum(_reserved_terminal_bytes(item) for item in active)
             _check_byte_budget(rows,(payload,),reserved)
-            self.db.execute("INSERT INTO events(payload) VALUES (?)", (payload,))
+            self.db.execute("INSERT INTO main.events(payload) VALUES (?)", (payload,))
             self._verify_append(rows,(payload,))
             self.db.execute("COMMIT")
         except BaseException:
@@ -166,7 +167,7 @@ class EventStore:
             project((*events,*interrupted))
             payloads=tuple(_encode(item) for item in interrupted)
             _check_byte_budget(rows,payloads)
-            self.db.executemany("INSERT INTO events(payload) VALUES (?)", ((payload,) for payload in payloads))
+            self.db.executemany("INSERT INTO main.events(payload) VALUES (?)", ((payload,) for payload in payloads))
             self._verify_append(rows,payloads)
             self.db.execute("COMMIT")
             return len(interrupted)

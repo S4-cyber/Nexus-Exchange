@@ -43,7 +43,11 @@ class RegistrationConsent:
         self._busy = True
         try:
             revision, stamp = self._state(), self._clock()
-            if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
+            # A halt or revision change during the clock callback must not
+            # leave a stale admission sample usable.
+            current = self._state()
+            if (type(revision) is not int or type(current) is not int
+                    or current != revision or not 1 <= revision <= 1_000_000_000
                     or type(stamp) is not int or stamp < 0):
                 raise ValueError(_DENIED)
             return revision, stamp
@@ -59,12 +63,29 @@ class RegistrationConsent:
             raise PermissionError(_DENIED)
         revision, stamp = self._sample()
         token = secrets.token_hex(16)
-        self._preview = (token, task, binding, revision, stamp)
+        self._preview = (token, task, binding, revision, stamp, stamp)
         return token
 
     def cancel(self):
         self._require_owner()
         self._preview = None
+
+    def _fresh_stamp(self, preview):
+        old_revision, created, last_checked = preview[3:]
+        revision, stamp = self._sample()
+        if (revision != old_revision or stamp < last_checked
+                or not 0 <= stamp - created < _LIFETIME_NS):
+            raise PermissionError(_DENIED)
+        return stamp
+
+    def check_freshness(self):
+        """Preflight only; burn on denial, never renew or return authority."""
+        self._require_owner()
+        preview, self._preview = self._preview, None
+        if preview is None:
+            raise PermissionError(_DENIED)
+        stamp = self._fresh_stamp(preview)
+        self._preview = (*preview[:-1], stamp)
 
     def consume(self, token, *, task, binding, confirmed=None):
         self._require_owner()
@@ -72,12 +93,10 @@ class RegistrationConsent:
         if (preview is None or confirmed is not True or not _hex(token, 32)
                 or not _hex(task, 32) or not _hex(binding, 64)):
             raise PermissionError(_DENIED)
-        expected, old_task, old_binding, old_revision, created = preview
+        expected, old_task, old_binding = preview[:3]
         if not (hmac.compare_digest(token, expected) and task == old_task
                 and hmac.compare_digest(binding, old_binding)):
             raise PermissionError(_DENIED)
-        revision, stamp = self._sample()
-        if revision != old_revision or not 0 <= stamp - created < _LIFETIME_NS:
-            raise PermissionError(_DENIED)
+        self._fresh_stamp(preview)
         return {'consent_matched': True, 'external_authority': False,
                 'dispatch_enabled': False}

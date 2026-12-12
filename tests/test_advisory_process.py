@@ -114,6 +114,44 @@ class AdvisoryProcessTests(unittest.TestCase):
             ctx.assert_not_called()
 
 
+    def test_clock_regression_during_setup_denies_before_launch(self):
+        samples = iter((1000, 1200, 1100))
+        with patch("nexus_exchange.advisory_process.monotonic_ns", side_effect=lambda: next(samples, 1300)):
+            with self.assertRaises(ProcessDenied) as err:
+                self.supervise()
+        self.assertEqual(err.exception.reason, "WORKER_DEADLINE")
+
+    def test_clock_regression_while_child_is_running_drains_child(self):
+        samples = iter((1000, 1100, 1200, 1300, 1250))
+        with patch("nexus_exchange.advisory_process.monotonic_ns", side_effect=lambda: next(samples, 1400)):
+            # The regression precedes the actual deadline; a successful fixture
+            # response must not be admitted on a subsequent clock sample.
+            with self.assertRaises(ProcessDenied) as err:
+                self.supervise()
+        self.assertEqual(err.exception.reason, "WORKER_DEADLINE")
+
+    def test_clock_regression_after_cleanup_denies_completed_response(self):
+        from nexus_exchange import advisory_process as module
+        cleaned = False
+        count = 0
+        original_cleanup = module._cleanup
+
+        def clock():
+            nonlocal count
+            count += 1
+            return 1150 if cleaned else 1000 + count * 100
+
+        def cleanup(process):
+            nonlocal cleaned
+            original_cleanup(process)
+            cleaned = True
+
+        with patch.object(module, "monotonic_ns", side_effect=clock), patch.object(module, "_cleanup", side_effect=cleanup):
+            with self.assertRaises(ProcessDenied) as err:
+                self.supervise()
+        self.assertEqual(err.exception.reason, "WORKER_DEADLINE")
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     unittest.main()

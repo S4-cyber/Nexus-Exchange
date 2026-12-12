@@ -153,6 +153,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     page=1
     retried=False
     finished=False
+    last_observed=now
     while calls<MAX_REQUESTS:
         if calls:
             sleep(1)
@@ -189,7 +190,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
             if type(observed) is not datetime or observed.utcoffset() is None:
                 raise ValueError("invalid retrieval time")
             observed=observed.astimezone(timezone.utc)
-            if observed<now:
+            if observed<last_observed:
                 raise ValueError("clock moved backward")
             for record in records:
                 lead=_award(record,observed)
@@ -197,6 +198,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                     raise ValueError("duplicate award across pages")
                 rows[lead["notice_id"]]=lead
             digests.append(hashlib.sha256(raw).hexdigest())
+            last_observed=observed
         except (ValueError,TypeError,KeyError,RecursionError,UnicodeError,OverflowError):
             raise SearchError("USASPENDING_RESPONSE_INVALID_OR_INCONSISTENT") from None
         if not meta["hasNext"]:

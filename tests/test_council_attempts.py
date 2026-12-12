@@ -253,3 +253,149 @@ class CouncilAttemptTests(unittest.TestCase):
             self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
             store.db.execute("DROP TRIGGER reject_completion")
             self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_ignored_registration_never_reports_ready(self):
+        with CouncilAttemptStore(self.path) as store:
+            store.db.execute("""CREATE TRIGGER ignore_registration BEFORE INSERT ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.register(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM council_attempts_v1").fetchone(),(0,))
+            store.db.execute("DROP TRIGGER ignore_registration")
+            self.assertEqual(self.register(store)["state"],"READY")
+
+    def test_ignored_reservation_and_completion_do_not_report_success(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            store.db.execute("""CREATE TRIGGER ignore_update BEFORE UPDATE ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+            store.db.execute("DROP TRIGGER ignore_update")
+            ticket=self.reserve(store)
+            store.db.execute("""CREATE TRIGGER ignore_update BEFORE UPDATE ON council_attempts_v1
+                BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                self.finish(store,ticket,"ADVANCE_REVIEW_ONLY")
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            store.db.execute("DROP TRIGGER ignore_update")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_after_trigger_mutation_rolls_back_reservation(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            store.db.execute("""CREATE TRIGGER rewrite_update AFTER UPDATE ON council_attempts_v1
+                BEGIN UPDATE council_attempts_v1 SET payload='{}' WHERE task_id=NEW.task_id; END""")
+            with self.assertRaises(ValueError):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+
+    def test_failed_multi_task_recovery_rolls_back_all_changes(self):
+        with CouncilAttemptStore(self.path) as store:
+            for task_id in ("TASK.1","TASK.2"):
+                self.register(store,handoff(task_id=task_id))
+                self.reserve(store,h=handoff(task_id=task_id))
+            store.db.execute("""CREATE TRIGGER ignore_second BEFORE UPDATE ON council_attempts_v1
+                WHEN OLD.task_id='TASK.2' BEGIN SELECT RAISE(IGNORE); END""")
+            with self.assertRaises(ValueError):
+                store._runtime_recover_all(now=self.now)
+            self.assertFalse(store.db.in_transaction)
+            for task_id in ("TASK.1","TASK.2"):
+                self.assertEqual(store.status(task_id,halted=False)["state"],"RESERVED")
+            store.db.execute("DROP TRIGGER ignore_second")
+            self.assertEqual(store._runtime_recover_all(now=self.now),dict(recovered=2,escalated=0))
+
+    def test_temp_task_shadow_cannot_reset_terminal_history(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            self.finish(store,self.reserve(store),"ADVANCE_REVIEW_ONLY")
+            store.db.execute("""CREATE TEMP TABLE COUNCIL_ATTEMPTS_V1 AS
+                SELECT * FROM main.council_attempts_v1 WHERE 0""")
+            for operation in (lambda:self.register(store),lambda:self.reserve(store),
+                    lambda:store.status("TASK.1",halted=False),
+                    lambda:store._runtime_pending(now=self.now),
+                    lambda:store._runtime_recover_all(now=self.now)):
+                with self.assertRaisesRegex(ValueError,"shadow"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+            store.db.execute("DROP TABLE temp.COUNCIL_ATTEMPTS_V1")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"ADVANCE_REVIEW_ONLY")
+            with self.assertRaises(PermissionError):
+                self.reserve(store)
+
+    def test_temp_audit_view_blocks_reads_and_writes(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            ticket=self.reserve(store)
+            store.db.execute("""CREATE TEMP VIEW council_review_audit_v1 AS
+                SELECT * FROM main.council_review_audit_v1 WHERE 0""")
+            for operation in (lambda:store.audit_history("TASK.1",halted=False),
+                              lambda:self.finish(store,ticket)):
+                with self.assertRaisesRegex(ValueError,"shadow"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+            store.db.execute("DROP VIEW temp.council_review_audit_v1")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_unrelated_temp_relation_does_not_block_council(self):
+        with CouncilAttemptStore(self.path) as store:
+            store.db.execute("CREATE TEMP TABLE unrelated_fixture(value TEXT)")
+            self.register(store)
+            self.assertEqual(self.finish(store,self.reserve(store))["next_attempt"],2)
+
+    def test_disk_ledger_refuses_unsafe_journal_modes(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            for mode in ("OFF","MEMORY"):
+                with self.subTest(mode=mode):
+                    self.assertEqual(store.db.execute("PRAGMA main.journal_mode="+mode).fetchone()[0],
+                                     mode.lower())
+                    with self.assertRaisesRegex(ValueError,"durability"):
+                        self.reserve(store)
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("PRAGMA main.journal_mode").fetchone()[0],
+                                     mode.lower())
+            store.db.execute("PRAGMA main.journal_mode=DELETE")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"READY")
+            self.assertEqual(self.reserve(store)["attempt"],1)
+
+    def test_disk_ledger_requires_full_synchronization(self):
+        with CouncilAttemptStore(self.path) as store:
+            self.register(store)
+            ticket=self.reserve(store)
+            for mode,expected in (("OFF",0),("NORMAL",1)):
+                with self.subTest(mode=mode):
+                    store.db.execute("PRAGMA main.synchronous="+mode)
+                    for operation in (lambda:store.status("TASK.1",halted=False),
+                                      lambda:self.finish(store,ticket),
+                                      lambda:store._runtime_recover_all(now=self.now)):
+                        with self.assertRaisesRegex(ValueError,"durability"):
+                            operation()
+                        self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(store.db.execute("PRAGMA main.synchronous").fetchone()[0],expected)
+            store.db.execute("PRAGMA main.synchronous=FULL")
+            self.assertEqual(store.status("TASK.1",halted=False)["state"],"RESERVED")
+            self.assertEqual(self.finish(store,ticket)["next_attempt"],2)
+
+    def test_durable_journal_modes_and_memory_fixture(self):
+        with CouncilAttemptStore(self.path) as store:
+            for n,mode in enumerate(("DELETE","TRUNCATE","PERSIST","WAL"),1):
+                self.assertEqual(store.db.execute("PRAGMA main.journal_mode="+mode).fetchone()[0],
+                                 mode.lower())
+                h=handoff(task_id="MODE."+str(n))
+                self.register(store,h)
+                self.assertEqual(self.finish(store,self.reserve(store,h=h))["next_attempt"],2)
+        with CouncilAttemptStore(":memory:") as store:
+            self.register(store)
+            store.db.execute("PRAGMA main.journal_mode=OFF")
+            with self.assertRaisesRegex(ValueError,"durability"):
+                self.reserve(store)
+            self.assertFalse(store.db.in_transaction)
+            store.db.execute("PRAGMA main.journal_mode=MEMORY")
+            self.assertEqual(self.reserve(store)["attempt"],1)
