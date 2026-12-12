@@ -11,6 +11,7 @@ from pathlib import Path
 import os
 import re
 import sqlite3
+import stat
 
 _MAX = 1_000_000_000
 _MAX_LOGIN_CLAIMS = 1024
@@ -35,6 +36,28 @@ def _login_digest(subject, expected, login):
     return sha256(f'exchange-owner-login-v1:{subject}:{expected}:{login}'.encode('ascii')).hexdigest()
 
 
+def _check_epoch_path(path, *, creating):
+    """Preflight only; private OS-protected storage remains required."""
+    if '..' in path.parts:
+        raise PermissionError(_DENIED)
+    for component in reversed(path.parents):
+        info = component.lstat()
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise PermissionError(_DENIED)
+    for suffix in ('', '-journal', '-wal', '-shm'):
+        candidate = path.with_name(path.name + suffix)
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            if not creating and not suffix:
+                raise PermissionError(_DENIED) from None
+            continue
+        if (creating or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise PermissionError(_DENIED)
+
+
 class OwnerAuthorizationEpoch:
     """Single pinned opaque subject; CAS changes are durable and default deny.
 
@@ -49,8 +72,7 @@ class OwnerAuthorizationEpoch:
     def _transaction(self, *, write):
         db = None
         try:
-            if self._path.is_symlink() or not self._path.is_file():
-                raise PermissionError(_DENIED)
+            _check_epoch_path(self._path, creating=False)
             db = sqlite3.connect(self._path.as_uri() + '?mode=rw', uri=True,
                                  timeout=2, isolation_level=None)
             db.execute('PRAGMA trusted_schema=OFF')
@@ -70,6 +92,7 @@ class OwnerAuthorizationEpoch:
         """Explicit first provisioning, never overwrites existing state."""
         _subject(subject)
         try:
+            _check_epoch_path(self._path, creating=True)
             # Exclusive creation; failed provisioning leaves a denied store.
             os.close(os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             with self._transaction(write=True) as db:
