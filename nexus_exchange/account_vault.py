@@ -9,11 +9,41 @@ import stat
 import struct
 import sys
 import re
+from datetime import date
 
 KINDS = ("bank", "docusign", "sam", "zoho")
 _ZOHO_FIELDS = frozenset({"version", "region", "email", "client_id", "client_secret", "refresh_token"})
 _ZOHO_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _ZOHO_CREDENTIAL = re.compile(r"[A-Za-z0-9._~-]{1,4096}")
+
+
+def sam_renewal_status(record, today):
+    """Owner-declared UTC calendar date, never proof of provider validity."""
+    if type(today) is not date:
+        raise ValueError("SAM renewal check requires a calendar date.")
+    if record is None:
+        return "missing", "Add a SAM.gov key in Accounts to enable this source."
+    invalid = ("invalid", "SAM.gov protected record or renewal date is invalid; reconnect in Accounts.")
+    if (type(record) is not dict or type(record.get("key")) is not str
+            or re.fullmatch(r"[A-Za-z0-9_-]{8,256}", record["key"]) is None):
+        return invalid
+    if "renewed_on" not in record:
+        return "unknown", "SAM.gov key saved; renewal date unknown. Check Accounts; access unverified."
+    raw = record["renewed_on"]
+    if type(raw) is not str or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw) is None:
+        return invalid
+    try:
+        age = (today - date.fromisoformat(raw)).days
+    except ValueError:
+        return invalid
+    if age < 0:
+        return invalid
+    if age >= 90:
+        return "due", "SAM.gov renewal due by declared date; automatic search paused. Renew in Accounts."
+    if age >= 75:
+        days = 90 - age
+        return "warning", f"SAM.gov renewal due in {days} {'day' if days == 1 else 'days'} by declared date; review Accounts."
+    return "current", "SAM.gov key saved; declared renewal schedule current. Access unverified."
 
 
 def _validate_zoho(value):

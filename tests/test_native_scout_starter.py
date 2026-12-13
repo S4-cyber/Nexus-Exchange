@@ -1,5 +1,5 @@
 """Synthetic integration coverage for native public discovery presets."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -115,4 +115,25 @@ class NativeScoutStarterTests(unittest.TestCase):
                 self.assertEqual(fetch.call_args.kwargs['request_limit'], 1)
                 self.assertIs(fetch.call_args.kwargs['approved'], True)
             self.assertEqual(brief['sources'][0]['status'], 'Searched')
+            self.assertTrue(any('renewal date unknown' in note for note in brief['notes']))
             self.assertNotIn('synthetic-fixture-key', repr(brief))
+
+
+    def test_native_sam_due_or_invalid_date_prevents_automatic_requests(self):
+        for record in (dict(key='synthetic-fixture-key',
+                            renewed_on=(NOW.date()-timedelta(days=90)).isoformat()),
+                       dict(key='synthetic-fixture-key', renewed_on='synthetic-fixture-key')):
+            with self.subTest(record=record), TemporaryDirectory() as directory:
+                path = Path(directory)
+                with ProfileStore(path/'owner-profile.sqlite3') as store:
+                    store.save(dict(mode='genesis', budget='0', hours_per_week=2,
+                        sources=['sam'], naics=[], cpv=[], keywords=[]), halted=False)
+                with patch('nexus_exchange.engagement.AccountVault') as vault, patch(
+                        'nexus_exchange.engagement.sam_search.search') as fetch:
+                    vault.return_value.load.side_effect = lambda kind: record if kind == 'sam' else None
+                    brief = engagement.cycle(path, lambda: False, lambda _: None,
+                                             starter=True, clock=lambda: NOW)
+                    fetch.assert_not_called()
+                self.assertEqual(brief['sources'][0]['status'], 'Skipped')
+                self.assertIn('Accounts', brief['sources'][0]['detail'])
+                self.assertNotIn('synthetic-fixture-key', repr(brief))

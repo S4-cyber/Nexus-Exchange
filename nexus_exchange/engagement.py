@@ -7,7 +7,7 @@ from uuid import uuid4
 from . import canada_search, fts_search, sam_search, ted_search, cf_search
 from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window, sam_starter_scope, ted_starter_scope
 from .account_providers import balances, planning_limit, renew_document
-from .account_vault import AccountVault
+from .account_vault import AccountVault, sam_renewal_status
 from .cycle_history import BRIEF, CycleHistory
 from .cycle_recovery import CycleRecovery, CycleMaintenanceRequired
 from .event_store import EventStore
@@ -133,8 +133,10 @@ def source_failure_detail(error):
         return "Provider rate limit reached; research paused for this cycle."
     if code in ("CF_LOCAL_COOLDOWN", "CF_LOCAL_REQUEST_BUSY"):
         return "Provider request cooldown or busy state; no new search performed."
+    if code == "SAM_HTTP_FAILURE_401":
+        return "SAM.gov authentication failed; key may be invalid or expired. Review Accounts."
     if code in ("CANADA_ACCESS_DENIED_STOP", "CF_ACCESS_OR_RATE_LIMIT_STOP",
-                "SAM_HTTP_FAILURE_401", "SAM_HTTP_FAILURE_403"):
+                "SAM_HTTP_FAILURE_403"):
         return "Provider access denied or restricted; review source access."
     if code in ("TED_TRANSPORT_FAILURE", "FTS_TRANSPORT_FAILURE", "CF_TRANSPORT_FAILURE",
                 "CANADA_TRANSPORT_FAILURE", "SAM_TRANSPORT_FAILURE", "USASPENDING_TRANSPORT_FAILURE"):
@@ -292,18 +294,21 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             key = None
             if source == "sam":
                 try:
-                    key = (vault.load("sam") or {}).get("key")
-                except (OSError, ValueError):
-                    notes.append("Reconnect your SAM.gov key in Accounts.")
-                if not key:
-                    if profile or starter:
-                        detail = "Add a SAM.gov key in Accounts to enable this source."
+                    record = vault.load("sam")
+                    state, detail = sam_renewal_status(record, clock().astimezone(timezone.utc).date())
+                except (OSError, ValueError, TypeError):
+                    state, detail = "invalid", "SAM.gov protected record unavailable; reconnect in Accounts."
+                if state in ("missing", "invalid", "due"):
+                    if profile or starter or state != "missing":
                         stage(source, "Skipped", label, detail)
                         notes.append(detail)
-                        if starter:
+                        if starter or state != "missing":
                             outcomes.append(dict(source=source, status="Skipped", detail=detail,
                                                  found=0, saved=0))
                     continue
+                key = record["key"]
+                if state in ("unknown", "warning"):
+                    notes.append(detail)
             now = clock()
             selection = None
             starter_public = starter and source in PUBLIC_SOURCES

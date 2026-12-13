@@ -61,6 +61,8 @@ class EngagementCoverageTests(unittest.TestCase):
         for code, expected in (
             ('TED_RATE_LIMIT_STOP', 'rate limit'), ('CF_LOCAL_COOLDOWN', 'cooldown'),
             ('CANADA_ACCESS_DENIED_STOP', 'access denied'), ('FTS_TRANSPORT_FAILURE', 'connection'),
+            ('SAM_HTTP_FAILURE_401', 'authentication failed'), ('SAM_HTTP_FAILURE_403', 'access denied'),
+            ('SAM_RATE_LIMIT_STOP', 'rate limit'),
             ('TED_HTTP_FAILURE', 'HTTP'), ('CF_RESPONSE_MEDIA', 'response validation'),
             ('CANADA_CSV_INVALID_OR_SCHEMA_CHANGED', 'response validation'),
             ('SAM_RESPONSE_TOO_LARGE', 'size limit'), ('SAM_NO_DATA_OR_NOT_FOUND', 'not found'),

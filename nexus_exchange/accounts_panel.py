@@ -5,7 +5,7 @@ import re
 from time import time
 from tkinter import ttk, simpledialog, messagebox
 from . import account_providers as api
-from .account_vault import AccountVault, _validate_zoho
+from .account_vault import AccountVault, _validate_zoho, sam_renewal_status
 from .zoho_session import probe_mailbox
 from .consent_callback import listener, receive
 
@@ -28,7 +28,7 @@ def install(parent, directory, submit, blocked, open_browser):
                 if record.get("available") is not None and 0 <= time() - record["as_of"] <= 86400:
                     return "Balance available for planning"
                 return "Linked · planning needs one fresh USD available balance"
-            return "Key saved · used during searches"
+            return sam_renewal_status(record, datetime.now(timezone.utc).date())[1]
         except (OSError, ValueError, KeyError, TypeError):
             return "Protected record unavailable · reconnect"
 
@@ -164,11 +164,26 @@ def install(parent, directory, submit, blocked, open_browser):
             if not re.fullmatch(r"[A-Za-z0-9_-]{8,256}", key):
                 feedback.configure(text="Enter a valid SAM.gov API key.")
                 return
+            renewed = ask(label, "Enter the date you last generated or renewed this key (YYYY-MM-DD, UTC). Leave blank if unknown. Do not enter today's date just because you saved an older key.")
+            if renewed is None:
+                return
+            record = {"key": key}
+            if renewed.strip():
+                record["renewed_on"] = renewed.strip()
+            state, detail = sam_renewal_status(record, datetime.now(timezone.utc).date())
+            if state == "invalid":
+                feedback.configure(text="Enter a real, non-future date in YYYY-MM-DD format, or leave it blank.")
+                return
+            if blocked():
+                feedback.configure(text="An operation is in progress. Try again when it finishes.")
+                return
             def work(stopped):
-                if stopped():
-                    raise PermissionError
-                vault.save(kind, {"key": key})
-                return "SAM.gov key saved for Scout."
+                def permit():
+                    if stopped() is not False:
+                        raise PermissionError
+                permit()
+                vault.save(kind, record, before_replace=permit)
+                return sam_renewal_status(record, datetime.now(timezone.utc).date())[1]
         else:
             try:
                 existing = vault.load(kind) or {}
