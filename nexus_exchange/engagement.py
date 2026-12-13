@@ -125,7 +125,7 @@ def source_failure_detail(error):
     if code == "TED_PROVIDER_TIMEOUT":
         return "TED search timed out; the next bounded cycle can retry. No new coverage."
     if code == "CANADA_CSV_INVALID_OR_SCHEMA_CHANGED":
-        return "CanadaBuys CSV validation failed (schema, reference or row integrity). Review the adapter; no new coverage."
+        return "CanadaBuys CSV validation failed (response validation: schema, reference or row integrity). Review the adapter; no new coverage."
     if code == "CANADA_RESPONSE_TOO_LARGE_OR_INVALID":
         return "CanadaBuys snapshot was oversized, incomplete or had invalid HTTP framing. Review feed compatibility; no new coverage."
     if code in ("TED_RATE_LIMIT_STOP", "FTS_RATE_LIMIT_STOP", "SAM_RATE_LIMIT_STOP",

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 from nexus_exchange.discovery_phrases import (PUBLIC_SOURCES, CPV_PREFIXES, CANADA_TITLE_TERMS,
-    starter_profile, starter_cpv, fts_window, cf_window, canada_title_match)
+    starter_profile, starter_cpv, fts_window, cf_window, canada_title_match, _search_words)
 
 
 class ScoutStarterTests(unittest.TestCase):
@@ -53,3 +53,5 @@ class ScoutStarterTests(unittest.TestCase):
         self.assertFalse(canada_title_match('Road resurfacing', ''))
         self.assertLessEqual(len(CANADA_TITLE_TERMS), 24)
         self.assertEqual(len(set(CANADA_TITLE_TERMS)), len(CANADA_TITLE_TERMS))
+        self.assertEqual(len({_search_words(term) for term in CANADA_TITLE_TERMS}), len(CANADA_TITLE_TERMS))
+        self.assertTrue(canada_title_match('', 'Réconciliation'))

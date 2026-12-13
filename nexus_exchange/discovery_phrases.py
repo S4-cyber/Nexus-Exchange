@@ -38,17 +38,14 @@ def valid_historical_phrase(capability_id, phrase):
 
 PUBLIC_SOURCES = ('uk_tender', 'canada', 'ted', 'uk_contracts')
 CPV_PREFIXES = ('72', '79')
+# Keep the local title catalogue within its existing 24-term review budget.
+# Accent folding makes the separate French reconciliation spelling redundant.
 CANADA_TITLE_TERMS = ('software', 'data processing', 'data entry', 'database',
-    'information technology', 'digital', 'records management', 'digitization',
-    'digitisation', 'document', 'transcription', 'spreadsheet', 'reporting',
-    'data analysis', 'informatique', 'données', 'logiciel', 'numérisation',
-    'gestion des dossiers', 'tableur', 'reconciliation', 'réconciliation', 'csv', 'json',
-    'data management', 'data conversion', 'data quality', 'data migration',
-    'information management', 'information systems', 'it services', 'technical support',
-    'administrative support', 'business intelligence', 'analytics', 'archiving',
-    'scanning', 'record keeping', 'gestion documentaire', 'traitement de données',
-    'saisie de données', 'services numériques', 'soutien administratif',
-    'systèmes d information', 'archivage', 'analyse de données')
+    'information technology', 'records management', 'digitization', 'digitisation',
+    'document', 'transcription', 'spreadsheet', 'reporting', 'data analysis',
+    'informatique', 'données', 'logiciel', 'numérisation', 'gestion des dossiers',
+    'tableur', 'reconciliation', 'data migration', 'it services',
+    'soutien administratif', 'systèmes d information')
 
 
 def starter_profile():
