@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import tempfile
 import stat
+import struct
 import sys
 import re
 
@@ -318,15 +319,17 @@ class _StorageFileIdInfo(ctypes.Structure):
 _WIDE_STORAGE_STAT_IDS = sys.version_info >= (3, 12)
 
 
-def _inspect_windows_storage_handle_dacl(path):
+def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False):
     """Read-only diagnostic bound to an open handle; no effective ACL proof.
 
     Match the identity width used by the supported CPython stat implementation.
     Unsupported or ambiguous identity representations deny. No handle or
-    security pointer is returned.
+    security pointer is returned. The private strict-profile mode returns
+    only a boolean diagnostic; it never proves effective access or authority.
     """
     denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
-    if os.name != 'nt' or type(path) is not str or '\x00' in path:
+    if (type(_strict_profile) is not bool or os.name != 'nt'
+            or type(path) is not str or '\x00' in path):
         raise PermissionError(denied)
     from .owner_authorization_epoch import _check_windows_storage_name
     parsed = PureWindowsPath(path)
@@ -406,10 +409,19 @@ def _inspect_windows_storage_handle_dacl(path):
                 present = bool(flags.value & 4)
                 if dacl.value and not present:
                     raise PermissionError(denied)
+                profile = False
+                if _strict_profile:
+                    profile = _native_profile(
+                        owner, dacl, protected=present and bool(flags.value & 0x1000),
+                        directory=before[-1][-1] == stat.S_IFDIR)
+                    if type(profile) is not bool:
+                        raise PermissionError(denied)
                 if check_identity() != opened_identity:
                     raise PermissionError(denied)
                 if _storage_descriptor_path_snapshot(path) != before:
                     raise PermissionError(denied)
+                if _strict_profile:
+                    return profile
                 return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
             finally:
                 if descriptor.value and free(descriptor):
@@ -417,5 +429,153 @@ def _inspect_windows_storage_handle_dacl(path):
         finally:
             if not close(handle):
                 raise PermissionError(denied)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
+
+
+_OWNER_ACL_FULL = 0x1F01FF  # FILE_ALL_ACCESS, without generic or maximum-allowed bits
+_OWNER_ACL_SYSTEM = bytes.fromhex('010100000000000512000000')  # S-1-5-18
+_OWNER_ACL_ADMINS = bytes.fromhex('01020000000000052000000020020000')  # S-1-5-32-544
+
+
+def _owner_acl_valid_sid(value):
+    return (type(value) is bytes and 12 <= len(value) <= 68
+            and value[0] == 1 and 1 <= value[1] <= 15
+            and len(value) == 8 + 4 * value[1])
+
+
+def _owner_acl_parse_allow_ace(raw):
+    if type(raw) is not bytes or not 20 <= len(raw) <= 76:
+        return None
+    kind, flags, size, mask = struct.unpack_from('<BBHI', raw)
+    who = raw[8:]
+    if kind != 0 or size != len(raw) or not _owner_acl_valid_sid(who):
+        return None
+    return who, flags, mask
+
+
+def _matches_owner_acl_profile(*, owner_sid, process_sid, protected, directory, entries):
+    """Match a deliberately narrow profile; inputs must be trusted observations."""
+    if (protected is not True or type(directory) is not bool
+            or not _owner_acl_valid_sid(owner_sid) or not _owner_acl_valid_sid(process_sid)
+            or owner_sid != process_sid or owner_sid in (_OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS)
+            or type(entries) is not tuple or not 1 <= len(entries) <= 3):
+        return False
+    allowed = {owner_sid, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS}
+    seen = set()
+    required_flags = 3 if directory else 0  # OBJECT_INHERIT | CONTAINER_INHERIT
+    for raw in entries:
+        parsed = _owner_acl_parse_allow_ace(raw)
+        if parsed is None:
+            return False
+        who, flags, mask = parsed
+        if who not in allowed or who in seen or flags != required_flags or mask != _OWNER_ACL_FULL:
+            return False
+        seen.add(who)
+    return owner_sid in seen
+
+
+def _native_profile(owner, dacl, *, protected, directory):
+    """Inspect live OS-owned pointers before their caller frees the descriptor.
+
+    Private Windows adapter, no security mutation, token duplication or SID
+    output. Native query failure denies; a well-formed nonmatching profile is
+    False. Never call with untrusted pointer values.
+    """
+    if not protected or not owner.value or not dacl.value:
+        return False
+    denied = 'OWNER_STORAGE_ACL_PROFILE_UNAVAILABLE'
+
+    def bind(dll, name, args, result):
+        fn = getattr(dll, name)
+        fn.argtypes, fn.restype = args, result
+        return fn
+
+    try:
+        kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
+        security = ctypes.WinDLL('advapi32.dll', winmode=0x800, use_last_error=True)
+        ptr = ctypes.c_void_p
+        dword = wintypes.DWORD
+        bool_t = wintypes.BOOL
+        valid_sid = bind(security, 'IsValidSid', [ptr], bool_t)
+        sid_length = bind(security, 'GetLengthSid', [ptr], dword)
+
+        def sid_bytes(address, *, bounds=None):
+            if not address or (bounds is not None and not bounds[0] <= address <= bounds[1] - 8):
+                raise PermissionError(denied)
+            # Bound the SID using its fixed header before asking native APIs to
+            # validate it. The descriptor pointer itself is OS-owned.
+            head = ctypes.string_at(address, 8)
+            if head[0] != 1 or not 1 <= head[1] <= 15:
+                raise PermissionError(denied)
+            size = 8 + 4 * head[1]
+            if bounds is not None and address + size > bounds[1]:
+                raise PermissionError(denied)
+            if not valid_sid(address) or sid_length(address) != size:
+                raise PermissionError(denied)
+            return ctypes.string_at(address, size)
+
+        owner_sid = sid_bytes(owner.value)
+        if owner_sid in (_OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS):
+            return False
+        process = bind(kernel, 'GetCurrentProcess', [], wintypes.HANDLE)
+        close = bind(kernel, 'CloseHandle', [wintypes.HANDLE], bool_t)
+        open_token = bind(security, 'OpenProcessToken', [wintypes.HANDLE, dword,
+                          ctypes.POINTER(wintypes.HANDLE)], bool_t)
+        token_info = bind(security, 'GetTokenInformation', [wintypes.HANDLE,
+                          ctypes.c_int, ptr, dword, ctypes.POINTER(dword)], bool_t)
+        token = wintypes.HANDLE()
+        if not open_token(process(), 8, ctypes.byref(token)) or not token.value:
+            raise PermissionError(denied)
+        try:
+            class TokenUser(ctypes.Structure):
+                _fields_ = [('sid', ptr), ('attributes', dword)]
+
+            needed = dword()
+            if (token_info(token, 1, None, 0, ctypes.byref(needed))
+                    or ctypes.get_last_error() != 122
+                    or not ctypes.sizeof(TokenUser) <= needed.value <= 65536):
+                raise PermissionError(denied)
+            buffer = ctypes.create_string_buffer(needed.value)
+            used = dword()
+            if (not token_info(token, 1, buffer, len(buffer), ctypes.byref(used))
+                    or not ctypes.sizeof(TokenUser) <= used.value <= len(buffer)):
+                raise PermissionError(denied)
+            user = TokenUser.from_buffer(buffer)
+            start = ctypes.addressof(buffer)
+            process_sid = sid_bytes(user.sid, bounds=(start, start + used.value))
+        finally:
+            if not close(token):
+                raise PermissionError(denied)
+        if owner_sid != process_sid:
+            return False
+
+        class AclSize(ctypes.Structure):
+            _fields_ = [('count', dword), ('used', dword), ('free', dword)]
+
+        valid_acl = bind(security, 'IsValidAcl', [ptr], bool_t)
+        acl_info = bind(security, 'GetAclInformation', [ptr, ptr, dword, ctypes.c_int], bool_t)
+        get_ace = bind(security, 'GetAce', [ptr, dword, ctypes.POINTER(ptr)], bool_t)
+        size = AclSize()
+        if (not valid_acl(dacl) or not acl_info(dacl, ctypes.byref(size), ctypes.sizeof(size), 2)
+                or not 8 <= size.used <= 65535):
+            raise PermissionError(denied)
+        if not 1 <= size.count <= 3:
+            return False
+        entries = []
+        end = dacl.value + size.used
+        for index in range(size.count):
+            address = ptr()
+            if (not get_ace(dacl, index, ctypes.byref(address)) or not address.value
+                    or not dacl.value + 8 <= address.value <= end - 4):
+                raise PermissionError(denied)
+            kind, _, length = struct.unpack('<BBH', ctypes.string_at(address.value, 4))
+            if kind != 0 or not 20 <= length <= 76:
+                return False
+            if address.value + length > end:
+                raise PermissionError(denied)
+            entries.append(ctypes.string_at(address.value, length))
+        return _matches_owner_acl_profile(owner_sid=owner_sid, process_sid=process_sid,
+                               protected=protected, directory=directory, entries=tuple(entries))
     except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
         raise PermissionError(denied) from None

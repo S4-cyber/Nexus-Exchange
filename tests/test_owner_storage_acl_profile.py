@@ -1,0 +1,180 @@
+"""Synthetic ACL profile tests; no real credential or permission changes."""
+import os
+import struct
+import unittest
+
+from nexus_exchange.account_vault import _matches_owner_acl_profile, _owner_acl_parse_allow_ace, _OWNER_ACL_FULL, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS
+
+
+def sid(*parts, authority=5):
+    return bytes((1, len(parts))) + authority.to_bytes(6, 'big') + struct.pack('<' + 'I'*len(parts), *parts)
+
+
+OWNER = sid(21, 111, 222, 333, 1001)
+OTHER = sid(21, 111, 222, 333, 1002)
+EVERYONE = sid(0, authority=1)
+
+
+def ace(who=OWNER, *, mask=_OWNER_ACL_FULL, flags=0, kind=0):
+    return struct.pack('<BBHI', kind, flags, 8 + len(who), mask) + who
+
+
+class OwnerStorageAclProfileTests(unittest.TestCase):
+    def check(self, entries, **overrides):
+        args = dict(owner_sid=OWNER, process_sid=OWNER, protected=True, directory=False)
+        args.update(overrides)
+        return _matches_owner_acl_profile(entries=entries, **args)
+
+    def test_explicit_private_profile_matches(self):
+        self.assertTrue(self.check((ace(),)))
+        self.assertTrue(self.check((ace(_OWNER_ACL_SYSTEM), ace(), ace(_OWNER_ACL_ADMINS))))
+        self.assertTrue(self.check(tuple(ace(who, flags=3) for who in (OWNER, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS)), directory=True))
+
+    def test_unknown_trustee_and_wrong_owner_deny(self):
+        for who in (OTHER, EVERYONE):
+            with self.subTest(who=who):
+                self.assertFalse(self.check((ace(), ace(who))))
+        self.assertFalse(self.check((ace(),), process_sid=OTHER))
+        self.assertFalse(self.check((ace(_OWNER_ACL_SYSTEM),), owner_sid=_OWNER_ACL_SYSTEM, process_sid=_OWNER_ACL_SYSTEM))
+
+    def test_no_owner_grant_null_empty_or_unprotected_denies(self):
+        for entries in (None, (), (ace(_OWNER_ACL_SYSTEM),), (ace(), ace()), (ace(), ace(_OWNER_ACL_SYSTEM), ace(_OWNER_ACL_ADMINS), ace())):
+            with self.subTest(entries=entries):
+                self.assertFalse(self.check(entries))
+        self.assertFalse(self.check((ace(),), protected=False))
+        self.assertFalse(self.check((ace(),), protected=1))
+
+    def test_reject_partial_generic_inherited_deny_and_callback_entries(self):
+        for entry in (ace(mask=1), ace(mask=0x10000000), ace(flags=0x10), ace(flags=3), ace(kind=1), ace(kind=9)):
+            with self.subTest(entry=entry):
+                self.assertFalse(self.check((entry,)))
+        self.assertFalse(self.check((ace(),), directory=True))
+        self.assertFalse(self.check((ace(flags=7),), directory=True))
+
+    def test_malformed_entry_and_sid_rejected_without_exception(self):
+        raw = ace()
+        for entry in (None, bytearray(raw), raw[:-1], raw+b'\0'*4,
+                      ace(b'\x01\x0f'+b'\0'*6), ace(b'\x02\x01'+b'\0'*10), ace(b'\x01\x00'+b'\0'*6)):
+            with self.subTest(entry=entry):
+                self.assertIsNone(_owner_acl_parse_allow_ace(entry))
+                self.assertFalse(self.check((entry,)))
+        self.assertFalse(self.check((raw,), owner_sid=b'bad'))
+        self.assertFalse(self.check((raw,), directory=1))
+
+    @unittest.skipUnless(os.name == 'nt', 'native Windows ACL profile diagnostic')
+    def test_native_handle_diagnostic_is_read_only(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from nexus_exchange.account_vault import _inspect_windows_storage_handle_dacl
+        with TemporaryDirectory() as folder:
+            file = Path(folder) / 'owned-fixture.bin'
+            file.write_bytes(b'fixture')
+            for path in (Path(folder), file):
+                with self.subTest(path=path.name):
+                    result = _inspect_windows_storage_handle_dacl(str(path.absolute()), _strict_profile=True)
+                    self.assertIs(type(result), bool)
+            self.assertEqual(file.read_bytes(), b'fixture')
+
+    @unittest.skipUnless(os.name == 'nt', 'native Windows ACL API fixture')
+    def test_native_positive_and_broad_grant_in_memory(self):
+        import csv
+        import ctypes
+        from ctypes import wintypes
+        from pathlib import Path
+        import re
+        import subprocess
+        from nexus_exchange.account_vault import _native_profile
+
+        # Independent current-token observation; capture locally, never print SID.
+        whoami = Path(os.environ['SystemRoot']) / 'System32' / 'whoami.exe'
+        result = subprocess.run([str(whoami), '/user', '/fo', 'csv', '/nh'],
+                                capture_output=True, check=True, timeout=15,
+                                encoding='utf-8', errors='replace')
+        user = next(csv.reader(result.stdout.splitlines()))[-1].strip()
+        self.assertTrue(re.fullmatch(r'S-1-\d+(?:-\d+){1,15}', user) is not None)
+        if user in ('S-1-5-18', 'S-1-5-32-544'):
+            self.skipTest('ordinary owner token unavailable')
+        kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800)
+        security = ctypes.WinDLL('advapi32.dll', winmode=0x800)
+        ptr, dword, bool_t = ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL
+        convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = [wintypes.LPCWSTR, dword, ctypes.POINTER(ptr), ctypes.POINTER(dword)]
+        convert.restype = bool_t
+        owner_api = security.GetSecurityDescriptorOwner
+        owner_api.argtypes = [ptr, ctypes.POINTER(ptr), ctypes.POINTER(bool_t)]
+        owner_api.restype = bool_t
+        dacl_api = security.GetSecurityDescriptorDacl
+        dacl_api.argtypes = [ptr, ctypes.POINTER(bool_t), ctypes.POINTER(ptr), ctypes.POINTER(bool_t)]
+        dacl_api.restype = bool_t
+        free = kernel.LocalFree
+        free.argtypes, free.restype = [ptr], ptr
+        for extra, expected in (('', True), ('(A;OICI;FA;;;WD)', False)):
+            descriptor, owner, dacl = ptr(), ptr(), ptr()
+            defaulted, present = bool_t(), bool_t()
+            self.assertTrue(convert(f'O:{user}D:P(A;OICI;FA;;;{user}){extra}', 1,
+                                    ctypes.byref(descriptor), None))
+            try:
+                self.assertTrue(owner_api(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)))
+                self.assertTrue(dacl_api(descriptor, ctypes.byref(present), ctypes.byref(dacl), ctypes.byref(defaulted)))
+                self.assertTrue(present.value)
+                self.assertIs(_native_profile(owner, dacl, protected=True, directory=True), expected)
+            finally:
+                self.assertFalse(free(descriptor))
+
+    def test_native_adapter_bounds_and_cleanup_with_owned_mock_memory(self):
+        import ctypes
+        from ctypes import wintypes
+        from unittest.mock import Mock, patch
+        from nexus_exchange.account_vault import _native_profile
+
+        ptr = ctypes.c_void_p
+        class User(ctypes.Structure):
+            _fields_ = [('sid', ptr), ('attributes', wintypes.DWORD)]
+        owner = ctypes.create_string_buffer(OWNER)
+        raw = ace()
+        acl = ctypes.create_string_buffer(b'\0'*8 + raw)
+        kernel, security = Mock(), Mock()
+        kernel.GetCurrentProcess.return_value = 1
+        kernel.CloseHandle.return_value = 1
+        security.IsValidSid.return_value = 1
+        security.GetLengthSid.return_value = len(OWNER)
+        security.IsValidAcl.return_value = 1
+        def open_token(process, access, out):
+            out._obj.value = 42
+            return 1
+        def token_info(token, kind, buffer, length, out):
+            out._obj.value = ctypes.sizeof(User) + len(OWNER)
+            if buffer is None:
+                return 0
+            user = User.from_buffer(buffer)
+            address = ctypes.addressof(buffer) + ctypes.sizeof(User)
+            user.sid = address
+            ctypes.memmove(address, OWNER, len(OWNER))
+            return 1
+        def acl_info(pointer, out, length, kind):
+            out._obj.count = 1
+            out._obj.used = 8 + len(raw)
+            out._obj.free = 0
+            return 1
+        def get_ace(pointer, index, out):
+            out._obj.value = ctypes.addressof(acl) + 8
+            return 1
+        security.OpenProcessToken.side_effect = open_token
+        security.GetTokenInformation.side_effect = token_info
+        security.GetAclInformation.side_effect = acl_info
+        security.GetAce.side_effect = get_ace
+        def inspect():
+            with patch.object(ctypes, 'WinDLL', create=True, side_effect=[kernel, security]), patch.object(
+                    ctypes, 'get_last_error', create=True, return_value=122):
+                return _native_profile(ptr(ctypes.addressof(owner)), ptr(ctypes.addressof(acl)),
+                                       protected=True, directory=False)
+        self.assertIs(inspect(), True)
+        kernel.CloseHandle.assert_called_once()
+        kernel.CloseHandle.reset_mock()
+        def outside(pointer, index, out):
+            out._obj.value = 1
+            return 1
+        security.GetAce.side_effect = outside
+        with self.assertRaises(PermissionError):
+            inspect()
+        kernel.CloseHandle.assert_called_once()
