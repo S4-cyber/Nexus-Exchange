@@ -181,3 +181,36 @@ class OwnerStoreTransactionObservationTests(TestCase):
         for mode in ('epoch-read', 'epoch-write', 'credential-write'):
             with self.subTest(mode=mode):
                 self.exercise(mode, sidecar=True)
+
+
+class OwnerEpochReadOnlyTests(TestCase):
+    def test_read_connection_denies_mutation_even_if_query_only_disabled(self):
+        for disable_query_only in (False, True):
+            with self.subTest(disable_query_only=disable_query_only), TemporaryDirectory() as temp:
+                path = Path(temp).resolve() / 'fixture.sqlite3'
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute('CREATE TABLE fixture (value INTEGER)')
+                    db.execute('INSERT INTO fixture VALUES (1)')
+                store = auth.OwnerAuthorizationEpoch(path)
+                with self.assertRaises(PermissionError):
+                    with store._transaction(write=False) as db:
+                        self.assertEqual(db.execute('SELECT value FROM fixture').fetchall(), [(1,)])
+                        if disable_query_only:
+                            db.execute('PRAGMA query_only=OFF')
+                        db.execute('UPDATE main.fixture SET value=2')
+                with store._transaction(write=False) as db:
+                    self.assertEqual(db.execute('SELECT value FROM fixture').fetchall(), [(1,)])
+
+    def test_read_query_only_and_write_transaction_preserved(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / 'fixture.sqlite3'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('CREATE TABLE fixture (value INTEGER)')
+            store = auth.OwnerAuthorizationEpoch(path)
+            with store._transaction(write=False) as db:
+                self.assertEqual(db.execute('PRAGMA query_only').fetchone(), (1,))
+            with store._transaction(write=True) as db:
+                self.assertEqual(db.execute('PRAGMA query_only').fetchone(), (0,))
+                db.execute('INSERT INTO fixture VALUES (7)')
+            with store._transaction(write=False) as db:
+                self.assertEqual(db.execute('SELECT value FROM fixture').fetchall(), [(7,)])

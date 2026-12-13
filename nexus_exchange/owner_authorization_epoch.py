@@ -107,10 +107,15 @@ class OwnerAuthorizationEpoch:
         db = None
         try:
             observed = _observe_owner_store(self._path, _check_epoch_path)
-            db = sqlite3.connect(self._path.as_uri() + '?mode=rw', uri=True,
+            mode = 'rw' if write else 'ro'
+            db = sqlite3.connect(self._path.as_uri() + '?mode=' + mode, uri=True,
                                  timeout=2, isolation_level=None)
             db.execute('PRAGMA trusted_schema=OFF')
             db.execute('PRAGMA synchronous=FULL')
+            if not write:
+                db.execute('PRAGMA query_only=ON')
+                if db.execute('PRAGMA query_only').fetchone() != (1,):
+                    raise PermissionError(_DENIED)
             db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             if db.execute('PRAGMA journal_mode').fetchone()[0] not in ('delete', 'truncate', 'persist', 'wal'):
                 raise PermissionError(_DENIED)
