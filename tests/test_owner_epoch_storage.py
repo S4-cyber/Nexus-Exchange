@@ -1,6 +1,8 @@
 """Owned fixtures for authorization-store path preflight, not OS access control."""
+from contextlib import closing
 from pathlib import Path
 import os
+import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -8,6 +10,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from nexus_exchange import owner_authorization_epoch as auth
+from nexus_exchange import owner_passphrase as credentials
+from nexus_exchange import account_vault as vault
 
 
 class OwnerEpochStorageTests(TestCase):
@@ -105,3 +109,75 @@ class OwnerEpochStorageTests(TestCase):
         self.assertTrue(self.store.login_is_claimed(self.subject, expected=2, login=self.login))
         self.assertEqual(self.store.change(self.subject, expected=2, enabled=False), 3)
         self.assertEqual(self.store.current(self.subject), (3, False))
+
+
+class OwnerStoreTransactionObservationTests(TestCase):
+    def exercise(self, mode, *, drift_at=None, sidecar=False):
+        with TemporaryDirectory() as temp:
+            path = Path(temp).resolve() / 'fixture.sqlite3'
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('CREATE TABLE fixture (value INTEGER)')
+            if mode == 'epoch-write':
+                operation = auth.OwnerAuthorizationEpoch(path)._transaction(write=True)
+            elif mode == 'epoch-read':
+                operation = auth.OwnerAuthorizationEpoch(path)._transaction(write=False)
+            else:
+                operation = credentials.OwnerPassphraseStore(path)._write()
+            original = vault._storage_descriptor_path_snapshot
+            original_lstat = Path.lstat
+            observations = []
+            entered = []
+
+            def observe(target):
+                identity = original(target)
+                observations.append(identity)
+                if len(observations) == drift_at:
+                    dev, ino, kind = identity[-1]
+                    return (*identity[:-1], (dev, ino + 1, kind))
+                return identity
+
+            def metadata(target, *args, **kwargs):
+                if sidecar and entered and target == path.with_name(path.name + '-wal'):
+                    return SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=1,
+                                           st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return original_lstat(target, *args, **kwargs)
+
+            def run():
+                with operation as db:
+                    entered.append(True)
+                    if mode != 'epoch-read':
+                        db.execute('INSERT INTO fixture VALUES (1)')
+                    else:
+                        db.execute('SELECT value FROM fixture').fetchall()
+
+            with patch.object(vault, '_storage_descriptor_path_snapshot', side_effect=observe), patch.object(Path, 'lstat', metadata):
+                if drift_at is not None or sidecar:
+                    with self.assertRaises(PermissionError):
+                        run()
+                else:
+                    run()
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute('SELECT value FROM fixture').fetchall()
+            self.assertEqual(rows, [(1,)] if mode != 'epoch-read' and drift_at is None and not sidecar else [])
+            self.assertEqual(bool(entered), drift_at != 2)
+            self.assertEqual(len(observations), drift_at or (2 if sidecar else 3))
+
+    def test_stable_observations_preserve_read_and_write(self):
+        for mode in ('epoch-read', 'epoch-write', 'credential-write'):
+            with self.subTest(mode=mode):
+                self.exercise(mode)
+
+    def test_changed_identity_before_body_denies(self):
+        for mode in ('epoch-read', 'epoch-write', 'credential-write'):
+            with self.subTest(mode=mode):
+                self.exercise(mode, drift_at=2)
+
+    def test_changed_identity_before_commit_denies_and_rolls_back(self):
+        for mode in ('epoch-read', 'epoch-write', 'credential-write'):
+            with self.subTest(mode=mode):
+                self.exercise(mode, drift_at=3)
+
+    def test_new_unsafe_sidecar_denies_and_rolls_back(self):
+        for mode in ('epoch-read', 'epoch-write', 'credential-write'):
+            with self.subTest(mode=mode):
+                self.exercise(mode, sidecar=True)

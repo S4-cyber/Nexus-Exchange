@@ -80,6 +80,18 @@ def _check_epoch_path(path, *, creating):
             raise PermissionError(_DENIED)
 
 
+def _observe_owner_store(path, check_path):
+    """Recheck path shape and identity, including parent and sidecar preflight.
+
+    Observations are not SQLite handle identities or effective ACL proof.
+    Sidecars may legitimately appear or disappear during a transaction.
+    """
+    from .account_vault import _storage_descriptor_path_snapshot
+
+    check_path(path, creating=False)
+    return _storage_descriptor_path_snapshot(str(path))
+
+
 class OwnerAuthorizationEpoch:
     """Single pinned opaque subject; CAS changes are durable and default deny.
 
@@ -94,7 +106,7 @@ class OwnerAuthorizationEpoch:
     def _transaction(self, *, write):
         db = None
         try:
-            _check_epoch_path(self._path, creating=False)
+            observed = _observe_owner_store(self._path, _check_epoch_path)
             db = sqlite3.connect(self._path.as_uri() + '?mode=rw', uri=True,
                                  timeout=2, isolation_level=None)
             db.execute('PRAGMA trusted_schema=OFF')
@@ -102,7 +114,11 @@ class OwnerAuthorizationEpoch:
             db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             if db.execute('PRAGMA journal_mode').fetchone()[0] not in ('delete', 'truncate', 'persist', 'wal'):
                 raise PermissionError(_DENIED)
+            if _observe_owner_store(self._path, _check_epoch_path) != observed:
+                raise PermissionError(_DENIED)
             yield db
+            if _observe_owner_store(self._path, _check_epoch_path) != observed:
+                raise PermissionError(_DENIED)
             db.commit()
         except (OSError, sqlite3.Error, ValueError):
             raise PermissionError(_DENIED) from None

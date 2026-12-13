@@ -13,7 +13,7 @@ import re
 import sqlite3
 import stat
 
-from .owner_authorization_epoch import _check_windows_fixed_storage
+from .owner_authorization_epoch import _check_windows_fixed_storage, _observe_owner_store
 
 _DENIED = 'OWNER_PASSPHRASE_UNAVAILABLE'
 _SCHEMA = ('CREATE TABLE owner_passphrase (slot INTEGER PRIMARY KEY CHECK(slot=1), '
@@ -77,7 +77,7 @@ class OwnerPassphraseStore:
     def _write(self):
         db = None
         try:
-            _check_credential_path(self._path, creating=False)
+            observed = _observe_owner_store(self._path, _check_credential_path)
             db = sqlite3.connect(self._path.as_uri() + '?mode=rw', uri=True,
                                  timeout=10, isolation_level=None)
             db.execute('PRAGMA trusted_schema=OFF')
@@ -85,7 +85,11 @@ class OwnerPassphraseStore:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('PRAGMA journal_mode').fetchone()[0] not in ('delete', 'truncate', 'persist', 'wal'):
                 raise PermissionError(_DENIED)
+            if _observe_owner_store(self._path, _check_credential_path) != observed:
+                raise PermissionError(_DENIED)
             yield db
+            if _observe_owner_store(self._path, _check_credential_path) != observed:
+                raise PermissionError(_DENIED)
             db.commit()
         except (OSError, sqlite3.Error, ValueError, MemoryError):
             raise PermissionError(_DENIED) from None
