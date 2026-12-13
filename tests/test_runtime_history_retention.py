@@ -46,7 +46,12 @@ class RuntimeHistoryRetentionTests(unittest.TestCase):
 
     def test_scope_and_trusted_permit_forwarded(self):
         result = self.guard.preview_transaction_retention(**self.scope, confirmed=True)
-        self.vault.assert_called_once_with(self.guard._directory, permit=self.guard._require_history_ready)
+        preview_permit = self.vault.call_args.kwargs['permit']
+        self.vault.assert_called_once_with(self.guard._directory, permit=preview_permit)
+        self.assertTrue(callable(preview_permit))
+        self.assertFalse(self.guard._operator_active)
+        with self.assertRaises(PermissionError):
+            preview_permit()
         self.vault.return_value.preview_retention.assert_called_once_with(**self.scope)
         self.assertIs(result, self.vault.return_value.preview_retention.return_value)
         self.vault.return_value.apply_retention.assert_not_called()

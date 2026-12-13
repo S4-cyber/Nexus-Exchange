@@ -37,7 +37,12 @@ class RuntimeTransactionHistoryTests(unittest.TestCase):
 
     def test_confirmed_read_and_record_are_scoped_to_owned_directory(self):
         result = self.runtime.read_transaction_history(award_id='fixture', confirmed=True)
-        self.vault.assert_called_once_with(self.runtime._directory, permit=self.runtime._require_history_ready)
+        read_permit = self.vault.call_args.kwargs['permit']
+        self.vault.assert_called_once_with(self.runtime._directory, permit=read_permit)
+        self.assertTrue(callable(read_permit))
+        self.assertFalse(self.runtime._operator_active)
+        with self.assertRaises(PermissionError):
+            read_permit()
         self.vault.return_value.read.assert_called_once_with(award_id='fixture')
         self.assertIs(result, self.vault.return_value.read.return_value)
         result = self.runtime.record_transaction_history([b'fixture'], award_id='fixture',

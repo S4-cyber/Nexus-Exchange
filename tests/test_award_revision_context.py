@@ -110,12 +110,13 @@ class AwardRevisionContextTests(unittest.TestCase):
             with RuntimeGuard(root, clock=lambda: NOW) as guard:
                 guard.resume()
                 with patch.object(ScenarioCouncil, 'inspect', return_value=selected()) as inspect, \
-                        patch.object(guard, 'read_transaction_history',
-                                     return_value=view([('a','1',3)], [('a','1',-1)])) as read:
+                        patch('nexus_exchange.usaspending_history_vault.TransactionHistory.read',
+                              return_value=view([('a','1',3)], [('a','1',-1)])) as read:
                     result = guard.inspect_award_revision_context(PLAN, award_id=AWARD, confirmed=True)
                     self.assertFalse(result['execution_eligible'])
                     self.assertEqual(read.call_count, 2)
                     self.assertEqual(inspect.call_count, 2)
+                    self.assertFalse(guard._operator_active)
                     self.assertFalse((root/'council.sqlite3').exists())
                     self.assertFalse((root/'scout-usaspending-history.dpapi').exists())
                     guard.set()
