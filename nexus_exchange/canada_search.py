@@ -12,6 +12,7 @@ from .governor import decide_canada_read
 from .revenue_pathways import CHECKS
 from .sam_search import SearchError
 from .scout import _text, _timestamp, normalize
+from .scout_defaults import CANADA_TITLE_TERMS, canada_title_match
 
 HOST = "canadabuys.canada.ca"
 PATH = "/opendata/pub/openTenderNotice-ouvertAvisAppelOffres.csv"
@@ -44,6 +45,11 @@ class CanadaQuery:
         if len(keyword)<3:
             raise ValueError("keyword must contain at least three characters")
         return keyword.casefold()
+
+@dataclass(frozen=True, slots=True)
+class CanadaStarterQuery:
+    """Fixed bilingual public title vocabulary, one official dataset download."""
+
 
 def notice_url(reference):
     if type(reference) is not str or not re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}|SSC-[0-9]{2}-[0-9]{8}:T)",reference):
@@ -143,9 +149,10 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
         if not decision.allowed:
             raise PermissionError(decision.reason)
     require_consent()
-    if type(query) is not CanadaQuery:
+    if type(query) not in (CanadaQuery, CanadaStarterQuery):
         raise ValueError("validated CanadaBuys query required")
-    keyword=query.validated()
+    starter = type(query) is CanadaStarterQuery
+    keyword = None if starter else query.validated()
     clock=clock if clock is not None else lambda:datetime.now(timezone.utc)
     now=clock()
     if type(now) is not datetime or now.utcoffset() is None:
@@ -201,7 +208,10 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                     if identity in seen:
                         raise ValueError("duplicate notice reference")
                     seen.add(identity)
-                    if keyword in (row[TITLE]+" "+row.get(FRENCH_TITLE,"")).casefold():
+                    english, french = row[TITLE], row.get(FRENCH_TITLE, "")
+                    matches_title = (canada_title_match(english, french) if starter else
+                                     keyword in (english + " " + french).casefold())
+                    if matches_title:
                         leads.append(_lead(row,fields[0],observed,freshness))
             finally:
                 csv.field_size_limit(previous)
@@ -214,7 +224,8 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     return dict(format=FORMAT,scope="Public daily snapshot research; no execution eligibility",
         source="CanadaBuys",source_file=DATA_URL,
         attribution="Contains information licensed under the Open Government Licence – Canada.",
-        query={"title_keyword":keyword},requests=1,reported_total=matches,returned=min(matches,MAX_RESULTS),
+        query=({"title_keywords": list(CANADA_TITLE_TERMS)} if starter else {"title_keyword": keyword}),
+        requests=1,reported_total=matches,returned=min(matches,MAX_RESULTS),
         source_row_count=count,truncated=matches>MAX_RESULTS,
         source_last_modified=stamp.isoformat() if stamp else None,
         dataset_freshness=freshness or "WITHIN_48_HOUR_HTTP_METADATA_WINDOW",

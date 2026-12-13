@@ -1,0 +1,74 @@
+"""Synthetic integration coverage for native public discovery presets."""
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from nexus_exchange import canada_search, engagement
+from nexus_exchange.owner_profile import ProfileStore
+from nexus_exchange.scout_defaults import PUBLIC_SOURCES, CANADA_TITLE_TERMS
+from test_canada_search import dataset, notice, NOW, MODIFIED, TITLE, FRENCH_TITLE
+
+
+class NativeScoutStarterTests(unittest.TestCase):
+    def test_canada_one_download_multiple_terms_and_legacy_query(self):
+        rows = [notice(1, **{TITLE: 'Software and database support'}),
+                notice(2, **{TITLE: 'Document conversion'}),
+                notice(3, **{TITLE: '', FRENCH_TITLE: 'Gestion des données'}),
+                notice(4, **{TITLE: 'Road repair', FRENCH_TITLE: 'Travaux routiers'})]
+        transport = Mock(return_value=(200, dataset(rows), MODIFIED))
+        kwargs = dict(approved=True, halt_check=lambda: False, clock=lambda: NOW, transport=transport)
+        result = canada_search.search(canada_search.CanadaStarterQuery(), **kwargs)
+        transport.assert_called_once_with()
+        self.assertEqual(result['source_row_count'], 4)
+        self.assertEqual(result['reported_total'], 3)
+        self.assertEqual(result['returned'], 3)
+        self.assertEqual(result['query'], {'title_keywords': list(CANADA_TITLE_TERMS)})
+        self.assertEqual(len({row['notice_id'] for row in result['leads']}), 3)
+        self.assertTrue(all(row['external_authority'] is False for row in result['leads']))
+        old = canada_search.search(canada_search.CanadaQuery('software'), **kwargs)
+        self.assertEqual(old['query'], {'title_keyword': 'software'})
+        self.assertEqual(old['returned'], 1)
+
+    def test_starter_dispatch_fixed_routes_and_halt(self):
+        now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
+        for source, name in (('ted', 'ted_search'), ('uk_tender', 'fts_search'),
+                             ('uk_contracts', 'cf_search'), ('canada', 'canada_search')):
+            with self.subTest(source=source), patch('nexus_exchange.engagement.' + name + '.search') as fetch:
+                stop = lambda: False
+                engagement.search_starter(source, now, stop, prefixes=['72310000'])
+                query = fetch.call_args.args[0]
+                if source in ('ted', 'uk_contracts'):
+                    self.assertEqual(query.cpv_prefix, '72310000')
+                self.assertIs(fetch.call_args.kwargs['halt_check'], stop)
+                self.assertIs(fetch.call_args.kwargs['approved'], True)
+                fetch.reset_mock()
+                with self.assertRaises(PermissionError):
+                    engagement.search_starter(source, now, lambda: True)
+                fetch.assert_not_called()
+
+    def test_first_run_and_saved_source_selection_without_profile_creation(self):
+        formats = {'ted': 'nexus-ted-research-v1', 'uk_tender': 'nexus-fts-research-v1',
+                   'uk_contracts': 'nexus-cf-research-v1', 'canada': 'nexus-canada-research-v1'}
+        seen = []
+        def fetch(source, now, stopped, *, prefixes):
+            seen.append((source, prefixes))
+            return dict(format=formats[source], returned=0, leads=[], truncated=False,
+                        page_sha256=['a'*64])
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            brief = engagement.cycle(path, lambda: False, lambda _: None,
+                                     starter=True, starter_fetch=fetch, clock=lambda: NOW)
+            self.assertEqual([row[0] for row in seen], list(PUBLIC_SOURCES))
+            self.assertEqual(len(brief['sources']), len(PUBLIC_SOURCES))
+            self.assertFalse((path/'owner-profile.sqlite3').exists())
+            with ProfileStore(path/'owner-profile.sqlite3') as store:
+                store.save(dict(mode='genesis', budget='0', hours_per_week=2,
+                    sources=['ted'], naics=[], cpv=['72310000'], keywords=[]), halted=False)
+            seen.clear()
+            engagement.cycle(path, lambda: False, lambda _: None,
+                             starter=True, starter_fetch=fetch, clock=lambda: NOW)
+            self.assertEqual(seen, [('ted', ['72310000'])])
+            with ProfileStore(path/'owner-profile.sqlite3') as store:
+                self.assertEqual(store.load(halted=False)['sources'], ['ted'])

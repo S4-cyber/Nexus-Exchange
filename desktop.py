@@ -25,6 +25,7 @@ from nexus_exchange.event_store import EventStore
 from nexus_exchange.runtime_guard import RuntimeGuard
 from nexus_exchange.lead_store import LeadStore, ResultChangedError, SOURCES as LEAD_FORMATS
 from nexus_exchange.owner_profile import ProfileChangedError, ProfileStore, PROFILE_SOURCES, profile_revision
+from nexus_exchange.scout_defaults import PUBLIC_SOURCES, CPV_PREFIXES, starter_profile
 from nexus_exchange.checklist_store import ChecklistStore, context_for
 from nexus_exchange.scenario_workspace import open_scenario_window
 from nexus_exchange.operator_workspace import open_operator_window
@@ -47,7 +48,7 @@ from nexus_exchange.sam_search import Query, search as search_sam, SearchError, 
 from nexus_exchange.ted_search import TedQuery, search as search_ted, notice_url as ted_notice_url
 from nexus_exchange.fts_search import FtsQuery, search as search_fts, notice_url as fts_notice_url
 from nexus_exchange.cf_search import CfQuery, search as search_cf, notice_url as cf_notice_url
-from nexus_exchange.canada_search import CanadaQuery, search as search_canada, notice_url as canada_notice_url
+from nexus_exchange.canada_search import CanadaStarterQuery, search as search_canada, notice_url as canada_notice_url
 from nexus_exchange.usaspending_search import SpendingQuery, search as search_spending, award_url
 
 def demo(*, halted=False):
@@ -247,7 +248,7 @@ def main(*, data_directory=None, gui_smoke=False):
         return row
 
     heading(home, "Scout overview")
-    ttk.Label(home, text="Engage runs Scout every hour while this window is open.",
+    ttk.Label(home, text="Engage uses built-in EU, UK and Canada public-search presets (or your saved sources), then repeats hourly. Saved findings remain available.",
               wraplength=440, justify="left").pack(anchor="w", pady=(0, 7))
     home_actions = action_row(home)
     cycle_status = ttk.Label(home, wraplength=490, justify="left")
@@ -703,8 +704,12 @@ def main(*, data_directory=None, gui_smoke=False):
         count = sum(lead["research_candidate"] for lead in report["leads"])
         ttk.Label(content,text=f"{report['returned']} notices | {count} research candidates | {report['requests']} requests").pack(pady=6)
         ttk.Label(content,text="No lead is approved for execution. Unknown cash exposure blocks Genesis.",wraplength=1000).pack()
+        if source_format == "nexus-canada-research-v1":
+            scanned, matched = report.get("source_row_count"), report.get("reported_total")
+            if type(scanned) is int and type(matched) is int and 0 <= matched <= scanned:
+                ttk.Label(content,text=f"{scanned} federal dataset rows scanned · {matched} title matches.").pack()
         if report.get("truncated"):
-            ttk.Label(content,text="Search capped by request budget; additional notices not retrieved.").pack()
+            ttk.Label(content,text="Search capped by request or result budget; coverage incomplete.").pack()
         if source_format=="nexus-usaspending-research-v1":
             ttk.Label(content,text="Historical prime awards, NOT open subcontracting offers. Verify actual demand.").pack()
         if source_format=="nexus-canada-research-v1":
@@ -957,18 +962,9 @@ def main(*, data_directory=None, gui_smoke=False):
             if stop.is_set() or busy():
                 write_details("Halted or busy. Resume or finish the current task first.")
                 return
-            keyword=simpledialog.askstring("CanadaBuys public search",
-                "Filter open tender titles by keyword (no personal data).",initialvalue="software",parent=window)
-            if keyword is None:
-                return
-            request=CanadaQuery(keyword)
-            try:
-                request.validated()
-            except ValueError:
-                write_details("Enter a keyword of 3–120 characters.")
-                return
+            request=CanadaStarterQuery()
             if not messagebox.askyesno("Authorize one CanadaBuys download",
-                    "Download the official daily open tender dataset? One read-only request, up to 32 MiB. No account, bid or spending.",
+                    "Download the official daily open tender dataset and search the built-in bilingual service terms? One read-only request, up to 32 MiB. No account, bid or spending.",
                     parent=window):
                 return
             def work(*,halted):
@@ -1283,7 +1279,7 @@ def main(*, data_directory=None, gui_smoke=False):
             return [v.strip() for v in values[key].get().split(",") if v.strip()]
         def populate(profile):
             if profile is None:
-                profile=dict(mode="genesis",budget="0",hours_per_week=0,naics=[],cpv=[],keywords=[],sources=[])
+                profile=starter_profile()
             for key,var in values.items():
                 v=profile[key]
                 var.set(", ".join(v) if type(v) is list else str(v))
@@ -1304,7 +1300,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 save_button.state(["!disabled"])
                 if profile is not None:
                     clear_button.state(["!disabled"])
-                message.configure(text="Preferences loaded." if profile else "Enter your available hours and select the sources you want to search.")
+                message.configure(text="Preferences loaded." if profile else "Public sources and CPV presets are ready. Enter actual hours only if saving custom preferences; Engage works without a saved profile.")
             except PermissionError:
                 message.configure(text="Select Resume offline in the main window, then Reload.")
             except (ValueError, OSError, sqlite3.Error):
@@ -1367,11 +1363,21 @@ def main(*, data_directory=None, gui_smoke=False):
                     return
                 load()
                 finish_change()
+        def use_public_presets():
+            if stop.is_set() or save_button.instate(["disabled"]):
+                return
+            for source in PUBLIC_SOURCES:
+                flags[source].set(True)
+            if not values["cpv"].get().strip():
+                values["cpv"].set(", ".join(CPV_PREFIXES))
+            message.configure(text="Public presets selected. Save to keep them; existing budget and hours unchanged.")
+
         save_button = ttk.Button(buttons, text="Save and return" if on_changed else "Save preferences", command=save)
         save_button.pack(side="left", padx=4)
         ttk.Button(buttons, text="Reload", command=load).pack(side="left", padx=4)
         clear_button = ttk.Button(buttons, text="Clear profile", command=clear)
         clear_button.pack(side="left", padx=4)
+        ttk.Button(buttons, text="Use public presets", command=use_public_presets).pack(side="left", padx=4)
         load()
         return window
     def checklist_window(row,parent,*,smoke=False,previous=None):
@@ -1772,13 +1778,15 @@ def main(*, data_directory=None, gui_smoke=False):
             cycle_timer.schedule(1000, start_cycle)
             return
         next_due = None
-        kwargs = {}
+        kwargs = {"starter": True}
         if gui_smoke:
-            def fixture_search(source, *args):
+            def fixture_search(source, *args, **options):
                 if not release_search.wait(10):
                     raise RuntimeError("Timed out waiting for the live GUI fixture")
-                fmt = {"uk_tender": "nexus-fts-research-v1", "canada": "nexus-canada-research-v1"}[source]
+                fmt = {"uk_tender": "nexus-fts-research-v1", "canada": "nexus-canada-research-v1",
+                       "ted": "nexus-ted-research-v1", "uk_contracts": "nexus-cf-research-v1"}[source]
                 return dict(format=fmt, returned=0, leads=[], truncated=False, page_sha256=["0"*64])
+            kwargs["starter_fetch"] = fixture_search
             kwargs["default_search"] = fixture_search
         future = executor.submit(engagement.cycle, directory, stop.is_set, updates.put, **kwargs)
         root.after(100, poll_cycle)
@@ -2052,7 +2060,7 @@ def main(*, data_directory=None, gui_smoke=False):
             root.update()
             sleep(0.01)
         brief = cycle_history.latest(directory)
-        if future is not None or not engaged or not brief or len(brief["sources"]) != 2 or not cycle_timer.pending:
+        if future is not None or not engaged or not brief or len(brief["sources"]) != len(PUBLIC_SOURCES) or not cycle_timer.pending:
             raise RuntimeError("One-click first-run engagement did not compile and schedule the next search")
         open_brief()
         if tabs.select() != str(reports) or review.tabs.select() != str(review.summary):
@@ -2595,6 +2603,11 @@ def main(*, data_directory=None, gui_smoke=False):
         hours = next(widget for widget in descendants(editor) if widget.winfo_name() == "hours")
         hours.delete(0, "end")
         hours.insert(0, "20")
+        for source in PUBLIC_SOURCES:
+            checkbox = control(editor, ttk.Checkbutton, SOURCE_LABELS[source])
+            if not checkbox.instate(["selected"]):
+                raise RuntimeError("Fresh search settings did not preselect public sources")
+            checkbox.invoke()
         control(editor, ttk.Checkbutton, "SAM.gov").invoke()
         control(editor, ttk.Button, "Save and return").invoke()
         declared = load_profile(directory, halt_check=stop.is_set)

@@ -4,7 +4,8 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from . import canada_search, fts_search, sam_search
+from . import canada_search, fts_search, sam_search, ted_search, cf_search
+from .scout_defaults import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault
 from .cycle_history import BRIEF, CycleHistory
@@ -40,6 +41,25 @@ def search_default(source, term, now, stopped, key):
     if source == "sam" and key:
         return sam_search.search(sam_search.Query(today-timedelta(days=14), today, term), key, **kwargs)
     raise ValueError("Unsupported baseline source.")
+
+
+def search_starter(source, now, stopped, *, prefixes=()):
+    """One consented, bounded public source; no capability or commercial claim."""
+    ensure_active(stopped)
+    kwargs = dict(approved=True, halt_check=stopped)
+    if source == "canada":
+        return canada_search.search(canada_search.CanadaStarterQuery(), **kwargs)
+    if source == "uk_tender":
+        return fts_search.search(fts_search.FtsQuery(*fts_window(now)), **kwargs)
+    if source == "ted":
+        prefix = starter_cpv(now, prefixes)
+        today = now.astimezone(timezone.utc).date()
+        return ted_search.search(ted_search.TedQuery(prefix, today-timedelta(days=30), today), **kwargs)
+    if source == "uk_contracts":
+        prefix = starter_cpv(now, prefixes)
+        start, end = cf_window(now)
+        return cf_search.search(cf_search.CfQuery(start, end, prefix), **kwargs)
+    raise ValueError("Unsupported starter source.")
 
 
 def read_bank(vault, stopped, now):
@@ -81,7 +101,10 @@ def compile_brief(path, profile, bank, now, stopped):
     return rows[:15]
 
 
-def cycle(directory, stopped, progress, *, default_search=search_default, clock=utcnow):
+def cycle(directory, stopped, progress, *, default_search=search_default, clock=utcnow,
+          starter=False, starter_fetch=search_starter):
+    if type(starter) is not bool:
+        raise ValueError("explicit starter mode required")
     directory = Path(directory)
     ensure_active(stopped)
     try:
@@ -119,7 +142,8 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             profile = load_profile(directory, halt_check=stopped)
         except NoSavedProfile:
             profile = None
-        sources = profile["sources"] if profile else ["uk_tender", "canada", "sam"]
+        sources = profile["sources"] if profile else (
+            [*PUBLIC_SOURCES, "sam"] if starter else ["uk_tender", "canada", "sam"])
         stages([(s, "Pending", SOURCE_LABELS[s], "Queued for discovery.") for s in sources if profile or s != "sam"] +
                [("brief", "Pending", "Compile review shortlist", ""),
                 ("files", "Pending", "Process local work files", "")])
@@ -177,7 +201,12 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                     continue
             now = clock()
             selection = None
-            if profile:
+            starter_public = starter and source in PUBLIC_SOURCES
+            if starter_public and profile and not profile["hours_per_week"]:
+                stage(source, "Skipped", label, "Current search preferences exclude this search.")
+                notes.append(label + " skipped under current search preferences.")
+                continue
+            if profile and not starter_public:
                 plan = build_plan(profile, capability, now=now, halted=False)
                 choices = [r for r in plan["options"] if r["source"] == source and r["state"] == READY]
                 if not choices:
@@ -193,7 +222,9 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             stage(source, "Engaged", label, "Searching the public source.")
             progress("Searching " + label)
             try:
-                if profile:
+                if starter_public:
+                    report = starter_fetch(source, now, stopped, prefixes=profile["cpv"] if profile else ())
+                elif profile:
                     report = execute_discovery(plan, selection, profile, now=now, approved=True,
                                                halt_check=stopped, api_key=key)
                 else:
@@ -210,7 +241,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 continue
             ensure_active(stopped)
             receipt = (dict(plan=plan, profile=profile, option_id=selection, started_at=now,
-                            task_id=uuid4().hex) if profile else None)
+                            task_id=uuid4().hex) if profile and not starter_public else None)
             rejection = None
             try:
                 if not isinstance(report, dict) or SOURCES.get(report.get("format"), (None,))[0] != source:
@@ -232,8 +263,19 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 outcomes.append(dict(source=source, status="Not saved", detail=detail, found=0, saved=0))
                 continue
             write_activity([finding_row(source, label, lead) for lead in report["leads"]])
-            stage(source, "Completed", label, f"{report['returned']} notices returned · {saved} observations saved.")
-            outcomes.append(dict(source=source, status="Searched", found=report["returned"], saved=saved))
+            detail = f"{report['returned']} notices returned · {saved} observations saved."
+            if starter_public and source == "canada":
+                scanned, matched = report.get("source_row_count"), report.get("reported_total")
+                if (type(scanned) is int and type(matched) is int
+                        and 0 <= report["returned"] <= matched <= scanned <= canada_search.MAX_ROWS):
+                    detail = f"{scanned} dataset rows scanned · {matched} title matches · " + detail
+            if starter_public and report.get("truncated") is True:
+                detail += " Search capped; coverage incomplete."
+            stage(source, "Completed", label, detail)
+            outcome = dict(source=source, status="Searched", found=report["returned"], saved=saved)
+            if starter_public:
+                outcome["detail"] = detail
+            outcomes.append(outcome)
         ensure_active(stopped)
         progress("Checking source holds and compiling the review brief")
         stage("brief", "Engaged", "Compile review shortlist")
@@ -292,7 +334,7 @@ def shortlist_summary(brief):
 def brief_text(brief):
     lines = [brief["status"] + "  ·  " + brief["finished"][:16].replace("T", " ") + " UTC"]
     for item in brief["sources"]:
-        text = (f"{item['found']} notices, {item['saved']} observations saved"
+        text = (item.get("detail", f"{item['found']} notices, {item['saved']} observations saved")
                 if item["status"] == "Searched" else item.get("detail", "unavailable this cycle"))
         lines.append(SOURCE_LABELS[item["source"]] + " — " + text)
     jobs = brief["jobs"]
