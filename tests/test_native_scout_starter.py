@@ -31,6 +31,19 @@ class NativeScoutStarterTests(unittest.TestCase):
         self.assertEqual(old['query'], {'title_keyword': 'software'})
         self.assertEqual(old['returned'], 1)
 
+    def test_source_health_distinguishes_provider_failure_and_stale_snapshot(self):
+        from nexus_exchange.sam_search import SearchError
+        for code, expected in (("TED_HTTP_FAILURE_400", "HTTP 400"),
+                               ("TED_PROVIDER_TIMEOUT", "timed out"),
+                               ("CANADA_CSV_INVALID_OR_SCHEMA_CHANGED", "CSV validation"),
+                               ("CANADA_RESPONSE_TOO_LARGE_OR_INVALID", "invalid HTTP framing")):
+            self.assertIn(expected, engagement.source_failure_detail(SearchError(code)))
+        detail = engagement.source_coverage_detail("canada", dict(returned=0, leads=[],
+            source_row_count=20, reported_total=0, dataset_freshness="DATASET_STALE"), 0)
+        self.assertIn("Dataset is stale", detail)
+        self.assertIn("20 dataset rows scanned", detail)
+        self.assertNotIn("untrusted", engagement.source_failure_detail(SearchError("untrusted")))
+
     def test_starter_dispatch_fixed_routes_and_halt(self):
         now = datetime(2026, 12, 13, 12, tzinfo=timezone.utc)
         for source, name in (('ted', 'ted_search'), ('uk_tender', 'fts_search'),

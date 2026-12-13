@@ -5,6 +5,7 @@ The first phrase is the legacy default, the second is an explicit alternative.
 """
 from datetime import datetime, timedelta, timezone
 import re
+import unicodedata
 
 _PHRASES = {
     'csv_preserve_and_standardize_v2': ('csv sorting', 'csv standardization'),
@@ -41,7 +42,13 @@ CANADA_TITLE_TERMS = ('software', 'data processing', 'data entry', 'database',
     'information technology', 'digital', 'records management', 'digitization',
     'digitisation', 'document', 'transcription', 'spreadsheet', 'reporting',
     'data analysis', 'informatique', 'données', 'logiciel', 'numérisation',
-    'gestion des dossiers', 'tableur', 'reconciliation', 'réconciliation', 'csv', 'json')
+    'gestion des dossiers', 'tableur', 'reconciliation', 'réconciliation', 'csv', 'json',
+    'data management', 'data conversion', 'data quality', 'data migration',
+    'information management', 'information systems', 'it services', 'technical support',
+    'administrative support', 'business intelligence', 'analytics', 'archiving',
+    'scanning', 'record keeping', 'gestion documentaire', 'traitement de données',
+    'saisie de données', 'services numériques', 'soutien administratif',
+    'systèmes d information', 'archivage', 'analyse de données')
 
 
 def starter_profile():
@@ -83,9 +90,28 @@ def cf_window(now):
     return end - timedelta(days=1), end
 
 
+def _search_words(value):
+    folded = unicodedata.normalize("NFKD", value.casefold())
+    plain = "".join(char for char in folded if not unicodedata.combining(char))
+    return " ".join(re.findall(r"[^\W_]+", plain))
+
+
+_CANADA_NORMAL_TERMS = tuple(dict.fromkeys(_search_words(term) for term in CANADA_TITLE_TERMS))
+
+
 def canada_title_match(english, french):
-    title = (english + ' ' + french).casefold()
-    return any(term in title for term in CANADA_TITLE_TERMS)
+    return any(term in title for title in (_search_words(english), _search_words(french))
+               for term in _CANADA_NORMAL_TERMS)
+
+
+def ted_starter_scope(now, prefixes=()):
+    """Rotate bounded date bands as well as CPV; revisit older active notices."""
+    now = _whole_utc(now)
+    prefix = starter_cpv(now, prefixes)
+    choices = tuple(prefixes) or CPV_PREFIXES
+    bands = ((0, 6), (7, 13), (14, 20), (21, 30), (31, 60))
+    recent, older = bands[(int(now.timestamp() // 3600) // len(choices)) % len(bands)]
+    return prefix, now.date() - timedelta(days=older), now.date() - timedelta(days=recent)
 
 
 SAM_TITLE_TERMS = ('data processing', 'software', 'information technology', 'records',

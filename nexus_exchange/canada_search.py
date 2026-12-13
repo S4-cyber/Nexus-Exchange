@@ -62,6 +62,8 @@ def notice_url(reference):
 def _request():
     try:
         return read_feed("canada")
+    except ValueError:
+        raise SearchError("CANADA_RESPONSE_TOO_LARGE_OR_INVALID") from None
     except Exception:
         raise SearchError("CANADA_TRANSPORT_FAILURE") from None
 
@@ -161,6 +163,10 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     request=_request if transport is None else transport
     try:
         status,raw,last_modified=request()
+    except SearchError as error:
+        if error.args == ("CANADA_RESPONSE_TOO_LARGE_OR_INVALID",):
+            raise SearchError("CANADA_RESPONSE_TOO_LARGE_OR_INVALID") from None
+        raise SearchError("CANADA_TRANSPORT_FAILURE") from None
     except Exception:
         raise SearchError("CANADA_TRANSPORT_FAILURE") from None
     require_consent()

@@ -130,6 +130,13 @@ class CanadaTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.evaluate(transport=transport,halt_check=Mock(side_effect=[False,True]))
 
+    def test_invalid_feed_framing_is_not_connection_failure(self):
+        with patch("nexus_exchange.canada_search.read_feed", side_effect=ValueError("untrusted")):
+            with self.assertRaisesRegex(SearchError, "^CANADA_RESPONSE_TOO_LARGE_OR_INVALID$"):
+                self.evaluate(transport=_request)
+        with self.assertRaisesRegex(SearchError, "^CANADA_TRANSPORT_FAILURE$"):
+            self.evaluate(transport=Mock(side_effect=SearchError("untrusted provider text")))
+
     def test_fixed_origin_no_redirect(self):
         from urllib.error import HTTPError
         from nexus_exchange.public_feeds import NoRedirect

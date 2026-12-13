@@ -116,6 +116,17 @@ class TedTests(unittest.TestCase):
             self.evaluate(transport,halt_check=Mock(side_effect=[False,False,True]))
         self.assertEqual(transport.call_count,1)
 
+    def test_sanitized_failure_categories(self):
+        for status in (400,401,403):
+            with self.subTest(status=status), self.assertRaisesRegex(SearchError, "TED_HTTP_FAILURE_" + str(status)):
+                self.evaluate(Mock(return_value=(status,b"")))
+        with self.assertRaisesRegex(SearchError, "TED_PROVIDER_TIMEOUT"):
+            self.evaluate(Mock(return_value=(200,page([],timedOut=True))))
+        with self.assertRaisesRegex(SearchError, "TED_RESPONSE_TOO_LARGE"):
+            self.evaluate(Mock(side_effect=SearchError("TED_RESPONSE_TOO_LARGE")))
+        with self.assertRaisesRegex(SearchError, "^TED_TRANSPORT_FAILURE$"):
+            self.evaluate(Mock(side_effect=SearchError("untrusted provider text")))
+
     def test_duplicate_incomplete_and_timeout(self):
         for raw in (page([notice()],total=30),page([notice(),notice(**{"publication-number":"00000001-2026"})]),
                     page([],timedOut=True),b"{}",b" "*(MAX_BYTES+1),page([notice(**{"publication-number":"bad"})])):

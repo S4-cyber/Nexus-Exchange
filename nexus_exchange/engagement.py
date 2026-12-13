@@ -5,7 +5,7 @@ import sqlite3
 from uuid import uuid4
 
 from . import canada_search, fts_search, sam_search, ted_search, cf_search
-from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window, sam_starter_scope
+from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window, sam_starter_scope, ted_starter_scope
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault
 from .cycle_history import BRIEF, CycleHistory
@@ -52,9 +52,8 @@ def search_starter(source, now, stopped, *, prefixes=()):
     if source == "uk_tender":
         return fts_search.search(fts_search.FtsQuery(*fts_window(now)), **kwargs)
     if source == "ted":
-        prefix = starter_cpv(now, prefixes)
-        today = now.astimezone(timezone.utc).date()
-        return ted_search.search(ted_search.TedQuery(prefix, today-timedelta(days=30), today), **kwargs)
+        prefix, start, end = ted_starter_scope(now, prefixes)
+        return ted_search.search(ted_search.TedQuery(prefix, start, end), **kwargs)
     if source == "uk_contracts":
         prefix = starter_cpv(now, prefixes)
         start, end = cf_window(now)
@@ -100,6 +99,15 @@ def source_coverage_detail(source, report, saved=None):
     detail = " · ".join(parts) + "."
     if report.get("truncated") is True:
         detail += " Search capped; coverage incomplete."
+    if source == "canada":
+        freshness = report.get("dataset_freshness")
+        messages = {
+            "DATASET_FRESHNESS_UNVERIFIED": "Dataset freshness unverified; review holds retained.",
+            "DATASET_STALE": "Dataset is stale; research holds retained until a fresh snapshot.",
+            "DATASET_TIMESTAMP_IN_FUTURE": "Dataset timestamp is in the future; check clock and provider metadata.",
+        }
+        if type(freshness) is str and freshness in messages:
+            detail += " " + messages[freshness]
     if returned == 0:
         detail += " No notices in this search scope; not proof of no open opportunities."
     return detail
@@ -110,6 +118,16 @@ def source_failure_detail(error):
     if type(error) is not sam_search.SearchError or len(error.args) != 1 or type(error.args[0]) is not str:
         return "Provider response could not be used."
     code = error.args[0]
+    if code == "TED_HTTP_FAILURE_400":
+        return "TED rejected the search query (HTTP 400); update the adapter/query. No new coverage."
+    if code in ("TED_HTTP_FAILURE_401", "TED_HTTP_FAILURE_403"):
+        return "TED denied public search access; check network/provider availability. No new coverage."
+    if code == "TED_PROVIDER_TIMEOUT":
+        return "TED search timed out; the next bounded cycle can retry. No new coverage."
+    if code == "CANADA_CSV_INVALID_OR_SCHEMA_CHANGED":
+        return "CanadaBuys CSV validation failed (schema, reference or row integrity). Review the adapter; no new coverage."
+    if code == "CANADA_RESPONSE_TOO_LARGE_OR_INVALID":
+        return "CanadaBuys snapshot was oversized, incomplete or had invalid HTTP framing. Review feed compatibility; no new coverage."
     if code in ("TED_RATE_LIMIT_STOP", "FTS_RATE_LIMIT_STOP", "SAM_RATE_LIMIT_STOP",
                 "CANADA_RATE_LIMIT_STOP", "USASPENDING_RATE_LIMIT_STOP"):
         return "Provider rate limit reached; research paused for this cycle."

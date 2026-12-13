@@ -176,6 +176,10 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
         calls+=1
         try:
             status,raw=request(query.parameters(now,page))
+        except SearchError as error:
+            if error.args == ("TED_RESPONSE_TOO_LARGE",):
+                raise SearchError("TED_RESPONSE_TOO_LARGE") from None
+            raise SearchError("TED_TRANSPORT_FAILURE") from None
         except Exception:
             raise SearchError("TED_TRANSPORT_FAILURE") from None
         require_consent()
@@ -184,6 +188,8 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
         if status in (500,502,503,504) and not retried and calls<MAX_REQUESTS:
             retried=True
             continue
+        if status in (400,401,403):
+            raise SearchError("TED_HTTP_FAILURE_" + str(status))
         if status!=200:
             raise SearchError("TED_HTTP_FAILURE")
         if type(raw) is not bytes or len(raw)>MAX_BYTES:
@@ -191,8 +197,12 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
         try:
             data=json.loads(raw.decode("utf-8"),object_pairs_hook=_pairs,
                 parse_int=_integer,parse_float=_decimal,parse_constant=_constant)
-            if type(data) is not dict or data.get("timedOut",False) is not False:
+            if type(data) is not dict:
                 raise ValueError("incomplete response")
+            if data.get("timedOut") is True:
+                raise SearchError("TED_PROVIDER_TIMEOUT")
+            if data.get("timedOut",False) is not False:
+                raise ValueError("invalid timeout status")
             count=data.get("totalNoticeCount")
             records=data.get("notices")
             if type(count) is not int or count<0 or (total is not None and total!=count):
