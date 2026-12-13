@@ -237,3 +237,85 @@ class ThreadTokenTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 vault._require_unimpersonated_thread(kernel, security)
         kernel.CloseHandle.assert_not_called()
+
+
+class NativeTokenBufferTests(unittest.TestCase):
+    def observe(self, *, overlap=False, stale=False, gap=False, trailing=False):
+        from ctypes import wintypes
+        ptr = ctypes.c_void_p
+        class User(ctypes.Structure):
+            _fields_ = [('sid', ptr), ('attributes', wintypes.DWORD)]
+        raw = struct.pack('<BBHI', 0, 0, 8 + len(OWNER), vault._OWNER_ACL_FULL) + OWNER
+        owner = ctypes.create_string_buffer(OWNER)
+        prefix = b'\0' * (12 if gap else 8)
+        acl = ctypes.create_string_buffer(prefix + raw + (b'\0'*4 if trailing else b''))
+        kernel, security = Mock(), Mock()
+        last = [0]
+        def set_error(value):
+            last[0] = value
+        def open_thread(thread, access, as_self, out):
+            set_error(1008)
+            return 0
+        def open_token(process, access, out):
+            out._obj.value = 42
+            set_error(122)  # successful APIs need not clear last error
+            return 1
+        def token_info(token, kind, buffer, length, out):
+            out._obj.value = ctypes.sizeof(User) + len(OWNER)
+            if buffer is None:
+                if not stale:
+                    set_error(122)
+                return 0
+            user = User.from_buffer(buffer)
+            offset = ctypes.sizeof(ptr) if overlap else ctypes.sizeof(User)
+            address = ctypes.addressof(buffer) + offset
+            user.sid = address
+            ctypes.memmove(address, OWNER, len(OWNER))
+            return 1
+        def acl_info(pointer, out, length, kind):
+            out._obj.count = 1
+            out._obj.used = len(prefix) + len(raw) + (4 if trailing else 0)
+            out._obj.free = 0
+            return 1
+        def get_ace(pointer, index, out):
+            out._obj.value = ctypes.addressof(acl) + len(prefix)
+            return 1
+        kernel.GetCurrentProcess.return_value = 1
+        kernel.GetCurrentThread.return_value = -2
+        kernel.CloseHandle.return_value = 1
+        security.OpenThreadToken.side_effect = open_thread
+        security.OpenProcessToken.side_effect = open_token
+        security.GetTokenInformation.side_effect = token_info
+        security.IsValidSid.return_value = 1
+        security.GetLengthSid.return_value = len(OWNER)
+        security.IsValidAcl.return_value = 1
+        security.GetAclInformation.side_effect = acl_info
+        security.GetAce.side_effect = get_ace
+        with patch.object(ctypes, 'WinDLL', create=True, side_effect=[kernel, security]), patch.object(
+                ctypes, 'set_last_error', create=True, side_effect=set_error), patch.object(
+                ctypes, 'get_last_error', create=True, side_effect=lambda: last[0]):
+            try:
+                return vault._native_profile(ptr(ctypes.addressof(owner)), ptr(ctypes.addressof(acl)),
+                                             protected=True, directory=False)
+            finally:
+                kernel.CloseHandle.assert_called_once()
+
+    def test_well_formed_observation(self):
+        self.assertIs(self.observe(), True)
+
+    def test_stale_sizing_error_denies(self):
+        with self.assertRaises(PermissionError):
+            self.observe(stale=True)
+
+    def test_sid_overlapping_token_header_denies(self):
+        with self.assertRaises(PermissionError):
+            self.observe(overlap=True)
+
+    def test_noncontiguous_acl_observation_denies(self):
+        with self.assertRaises(PermissionError):
+            self.observe(gap=True)
+
+    def test_unaccounted_acl_bytes_deny(self):
+        with self.assertRaises(PermissionError):
+            self.observe(trailing=True)
+

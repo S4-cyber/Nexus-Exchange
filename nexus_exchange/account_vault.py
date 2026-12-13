@@ -562,6 +562,7 @@ def _native_profile(owner, dacl, *, protected, directory):
                 _fields_ = [('sid', ptr), ('attributes', dword)]
 
             needed = dword()
+            ctypes.set_last_error(0)
             if (token_info(token, 1, None, 0, ctypes.byref(needed))
                     or ctypes.get_last_error() != 122
                     or not ctypes.sizeof(TokenUser) <= needed.value <= 65536):
@@ -573,7 +574,7 @@ def _native_profile(owner, dacl, *, protected, directory):
                 raise PermissionError(denied)
             user = TokenUser.from_buffer(buffer)
             start = ctypes.addressof(buffer)
-            process_sid = sid_bytes(user.sid, bounds=(start, start + used.value))
+            process_sid = sid_bytes(user.sid, bounds=(start + ctypes.sizeof(TokenUser), start + used.value))
         finally:
             if not close(token):
                 raise PermissionError(denied)
@@ -594,10 +595,11 @@ def _native_profile(owner, dacl, *, protected, directory):
             return False
         entries = []
         end = dacl.value + size.used
+        cursor = dacl.value + 8
         for index in range(size.count):
             address = ptr()
             if (not get_ace(dacl, index, ctypes.byref(address)) or not address.value
-                    or not dacl.value + 8 <= address.value <= end - 4):
+                    or address.value != cursor or cursor > end - 4):
                 raise PermissionError(denied)
             kind, _, length = struct.unpack('<BBH', ctypes.string_at(address.value, 4))
             if kind != 0 or not 20 <= length <= 76:
@@ -605,6 +607,9 @@ def _native_profile(owner, dacl, *, protected, directory):
             if address.value + length > end:
                 raise PermissionError(denied)
             entries.append(ctypes.string_at(address.value, length))
+            cursor += length
+        if cursor != end:
+            raise PermissionError(denied)
         _require_unimpersonated_thread(kernel, security)
         return _matches_owner_acl_profile(owner_sid=owner_sid, process_sid=process_sid,
                                protected=protected, directory=directory, entries=tuple(entries))
