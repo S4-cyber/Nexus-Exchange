@@ -62,6 +62,81 @@ def search_starter(source, now, stopped, *, prefixes=()):
     raise ValueError("Unsupported starter source.")
 
 
+def source_coverage_detail(source, report, saved=None):
+    """Bounded, local coverage summary; never infer a current open-job count."""
+    if type(report) is not dict:
+        return "Notice counts unavailable."
+    returned, rows = report.get("returned"), report.get("leads")
+    if (type(returned) is not int or not 0 <= returned <= 75
+            or type(rows) is not list or len(rows) != returned
+            or any(type(row) is not dict for row in rows)
+            or (saved is not None and (type(saved) is not int or not 0 <= saved <= returned))):
+        return "Notice counts unavailable."
+    parts = []
+    total = report.get("reported_total")
+    if source == "canada":
+        scanned = report.get("source_row_count")
+        if (type(scanned) is int and type(total) is int
+                and returned <= total <= scanned <= canada_search.MAX_ROWS):
+            parts.extend((f"{scanned} dataset rows scanned", f"{total} title matches"))
+    elif type(total) is int and returned <= total <= 2**63-1:
+        parts.append(f"{total} provider-reported matches")
+    parts.append(f"{returned} notices returned")
+    if all(type(row.get("research_candidate")) is bool for row in rows):
+        candidates = sum(row["research_candidate"] for row in rows)
+        parts.extend((f"{candidates} research candidates at collection", f"{returned-candidates} held"))
+    else:
+        parts.append("candidate/held counts unavailable")
+    if saved is not None:
+        parts.append(f"{saved} observations saved")
+    detail = " · ".join(parts) + "."
+    if report.get("truncated") is True:
+        detail += " Search capped; coverage incomplete."
+    if returned == 0:
+        detail += " No notices in this search scope; not proof of no open opportunities."
+    return detail
+
+
+def source_failure_detail(error):
+    """Translate only known adapter failure codes, never echo external text."""
+    if type(error) is not sam_search.SearchError or len(error.args) != 1 or type(error.args[0]) is not str:
+        return "Provider response could not be used."
+    code = error.args[0]
+    if code in ("TED_RATE_LIMIT_STOP", "FTS_RATE_LIMIT_STOP", "SAM_RATE_LIMIT_STOP",
+                "CANADA_RATE_LIMIT_STOP", "USASPENDING_RATE_LIMIT_STOP"):
+        return "Provider rate limit reached; research paused for this cycle."
+    if code in ("CF_LOCAL_COOLDOWN", "CF_LOCAL_REQUEST_BUSY"):
+        return "Provider request cooldown or busy state; no new search performed."
+    if code in ("CANADA_ACCESS_DENIED_STOP", "CF_ACCESS_OR_RATE_LIMIT_STOP",
+                "SAM_HTTP_FAILURE_401", "SAM_HTTP_FAILURE_403"):
+        return "Provider access denied or restricted; review source access."
+    if code in ("TED_TRANSPORT_FAILURE", "FTS_TRANSPORT_FAILURE", "CF_TRANSPORT_FAILURE",
+                "CANADA_TRANSPORT_FAILURE", "SAM_TRANSPORT_FAILURE", "USASPENDING_TRANSPORT_FAILURE"):
+        return "Provider connection failed; check network access."
+    if code == "SAM_NO_DATA_OR_NOT_FOUND":
+        return "Provider reported not found or no data; availability unconfirmed."
+    if code in ("SAM_RESPONSE_CONTAINS_CREDENTIAL", "SAM_REPORT_CONTAINS_CREDENTIAL"):
+        return "Response withheld to protect protected data; review account settings."
+    if code in ("TED_RESPONSE_TOO_LARGE", "TED_RESPONSE_TOO_LARGE_OR_INVALID",
+                "FTS_RESPONSE_TOO_LARGE_OR_INVALID", "CF_RESPONSE_TOO_LARGE",
+                "CF_RESPONSE_TOO_LARGE_OR_INVALID", "CANADA_RESPONSE_TOO_LARGE_OR_INVALID",
+                "SAM_RESPONSE_TOO_LARGE", "SAM_RESPONSE_TOO_LARGE_OR_INVALID",
+                "USASPENDING_RESPONSE_TOO_LARGE", "USASPENDING_RESPONSE_TOO_LARGE_OR_INVALID"):
+        return "Response exceeded size limit or failed byte validation; coverage unavailable."
+    if code in ("TED_RESPONSE_INVALID_OR_INCONSISTENT", "FTS_RESPONSE_INVALID_OR_INCONSISTENT",
+                "CF_RESPONSE_INVALID_OR_INCONSISTENT", "CF_RESPONSE_MEDIA", "CANADA_CSV_INVALID_OR_SCHEMA_CHANGED",
+                "SAM_RESPONSE_INVALID_OR_INCONSISTENT", "USASPENDING_RESPONSE_INVALID_OR_INCONSISTENT",
+                "TED_NO_VALID_PAGE", "FTS_NO_VALID_PAGE", "SAM_NO_VALID_PAGE", "USASPENDING_NO_VALID_PAGE",
+                "CANADA_CLOCK_MOVED_BACKWARD"):
+        return "Provider response validation failed; no new coverage inferred."
+    if (code in ("TED_HTTP_FAILURE", "FTS_HTTP_FAILURE", "CANADA_HTTP_FAILURE", "SAM_HTTP_FAILURE",
+                 "USASPENDING_HTTP_FAILURE", "CF_HTTP_FAILURE")
+            or (len(code) == len("SAM_HTTP_FAILURE_500") and code.startswith("SAM_HTTP_FAILURE_")
+                and code[-3:].isascii() and code[-3:].isdigit() and 100 <= int(code[-3:]) <= 599)):
+        return "Provider HTTP error; availability unconfirmed."
+    return "Provider response could not be used."
+
+
 def read_bank(vault, stopped, now):
     record = vault.load("bank")
     if record is None:
@@ -231,11 +306,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                     report = default_search(source, term, now, stopped, key)
             except Exception as error:
                 ensure_active(stopped)
-                code = str(error) if isinstance(error, sam_search.SearchError) else ""
-                detail = ("Provider rate limit reached" if "RATE_LIMIT" in code else
-                          "Check source access or account credentials" if "ACCESS_DENIED" in code else
-                          "Could not reach the provider" if "TRANSPORT" in code else
-                          "Provider response could not be used")
+                detail = source_failure_detail(error)
                 stage(source, "Needs attention", label, detail)
                 outcomes.append(dict(source=source, status="Unavailable", detail=detail, found=0, saved=0))
                 continue
@@ -263,19 +334,10 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 outcomes.append(dict(source=source, status="Not saved", detail=detail, found=0, saved=0))
                 continue
             write_activity([finding_row(source, label, lead) for lead in report["leads"]])
-            detail = f"{report['returned']} notices returned · {saved} observations saved."
-            if starter_public and source == "canada":
-                scanned, matched = report.get("source_row_count"), report.get("reported_total")
-                if (type(scanned) is int and type(matched) is int
-                        and 0 <= report["returned"] <= matched <= scanned <= canada_search.MAX_ROWS):
-                    detail = f"{scanned} dataset rows scanned · {matched} title matches · " + detail
-            if starter_public and report.get("truncated") is True:
-                detail += " Search capped; coverage incomplete."
+            detail = source_coverage_detail(source, report, saved)
             stage(source, "Completed", label, detail)
-            outcome = dict(source=source, status="Searched", found=report["returned"], saved=saved)
-            if starter_public:
-                outcome["detail"] = detail
-            outcomes.append(outcome)
+            outcomes.append(dict(source=source, status="Searched", found=report["returned"],
+                                 saved=saved, detail=detail))
         ensure_active(stopped)
         progress("Checking source holds and compiling the review brief")
         stage("brief", "Engaged", "Compile review shortlist")
