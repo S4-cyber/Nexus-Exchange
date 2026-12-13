@@ -116,3 +116,42 @@ class PreviewZipAuditTests(unittest.TestCase):
             self.skipTest('symlink creation unavailable')
         with self.assertRaises(ValueError):
             audit_zip(target, zip_sha256=pin, manifest_sha256=self.manifest_pin)
+
+    def test_opened_identity_mismatch_denies_before_archive_processing(self):
+        from unittest.mock import patch
+        pin = self.write_zip()
+        with patch('tools.preview_zip_audit._opened_snapshot', return_value=((0, 0, 0), ())):
+            with self.assertRaisesRegex(ValueError, 'archive changed before audit'):
+                self.audit(pin)
+
+    def test_opened_snapshot_drift_denies_after_member_validation(self):
+        from unittest.mock import patch
+        from tools.preview_zip_audit import _opened_snapshot
+        pin = self.write_zip()
+        with patch('tools.preview_zip_audit._opened_snapshot', side_effect=lambda fd: drift(fd)):
+            calls = []
+            def drift(fd):
+                binding, snapshot = _opened_snapshot(fd)
+                calls.append(None)
+                return binding, (snapshot, len(calls))
+            with self.assertRaisesRegex(ValueError, 'archive changed during audit'):
+                self.audit(pin)
+
+    def test_windows_binding_uses_native_identity_not_crt_file_ids(self):
+        from types import SimpleNamespace
+        from tools.preview_zip_audit import _windows_binding
+        basic = SimpleNamespace(attributes=0, volume=4, index_high=0, index_low=8,
+                                size_high=0, size_low=19)
+        extended = SimpleNamespace(volume=5, file_id=(8).to_bytes(16, 'little'))
+        self.assertEqual(_windows_binding(basic, extended, wide=True), (5, 8, 19))
+        self.assertEqual(_windows_binding(basic, extended, wide=False), (4, 8, 19))
+        basic.attributes = 0x400
+        with self.assertRaises(ValueError):
+            _windows_binding(basic, extended, wide=True)
+        basic.attributes = 0
+        extended.file_id = (2**80+8).to_bytes(16, 'little')
+        with self.assertRaises(ValueError):
+            _windows_binding(basic, extended, wide=False)
+        extended.file_id = bytes(16)
+        with self.assertRaises(ValueError):
+            _windows_binding(basic, extended, wide=True)

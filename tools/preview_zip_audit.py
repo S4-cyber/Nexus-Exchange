@@ -54,6 +54,67 @@ def _ordinary(info):
             and 1 <= info.st_size <= MAX_ZIP)
 
 
+def _path_binding(info):
+    # Windows path stat and CRT descriptor stat can report different IDs
+    # and timestamp precision. Bind native IDs and size across sources;
+    # retain full same-source stability checks below.
+    identity = _identity(info)
+    return identity[:3] if os.name == 'nt' else identity
+
+
+def _windows_binding(basic, extended, *, wide):
+    index = (basic.index_high << 32) | basic.index_low
+    full_index = int.from_bytes(bytes(extended.file_id), 'little')
+    size = (basic.size_high << 32) | basic.size_low
+    if (basic.attributes & 0x410 or not full_index or not 1 <= size <= MAX_ZIP
+            or (not wide and (not index or full_index != index))):
+        raise ValueError('invalid native archive identity')
+    return (extended.volume, full_index, size) if wide else (basic.volume, index, size)
+
+
+def _opened_snapshot(fd):
+    info = os.fstat(fd)
+    if not _ordinary(info):
+        raise ValueError('invalid opened archive type or size')
+    if os.name != 'nt':
+        identity = _identity(info)
+        return identity, identity
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    import sys
+
+    class Basic(ctypes.Structure):
+        _fields_ = [('attributes', wintypes.DWORD), ('created', wintypes.FILETIME),
+                    ('accessed', wintypes.FILETIME), ('written', wintypes.FILETIME),
+                    ('volume', wintypes.DWORD), ('size_high', wintypes.DWORD),
+                    ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                    ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [('volume', ctypes.c_uint64), ('file_id', ctypes.c_ubyte * 16)]
+
+    kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800)
+    query = kernel.GetFileInformationByHandle
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Basic)]
+    query.restype = wintypes.BOOL
+    wide_query = kernel.GetFileInformationByHandleEx
+    wide_query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    wide_query.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(fd)
+    basic, extended = Basic(), Extended()
+    if (not query(handle, ctypes.byref(basic))
+            or not wide_query(handle, 18, ctypes.byref(extended), ctypes.sizeof(extended))):
+        raise ValueError('native archive identity unavailable')
+    binding = _windows_binding(basic, extended, wide=sys.version_info >= (3, 12))
+    if binding[2] != info.st_size:
+        raise ValueError('native archive size mismatch')
+    return binding, (_identity(info), extended.volume, bytes(extended.file_id),
+                     basic.attributes, basic.links, basic.created.dwLowDateTime,
+                     basic.created.dwHighDateTime, basic.written.dwLowDateTime,
+                     basic.written.dwHighDateTime)
+
+
 def audit_zip(path, *, zip_sha256, manifest_sha256):
     """Return a minimal receipt, requiring both pins from trusted CI evidence."""
     _hex(zip_sha256, 64)
@@ -64,8 +125,8 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
         raise ValueError('invalid archive size or type')
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     with os.fdopen(os.open(path, flags), 'rb') as handle:
-        initial = os.fstat(handle.fileno())
-        if not _ordinary(initial) or _identity(observed) != _identity(initial):
+        binding, initial = _opened_snapshot(handle.fileno())
+        if _path_binding(observed) != binding:
             raise ValueError('archive changed before audit')
         digest = hashlib.sha256()
         total = 0
@@ -77,7 +138,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
             if total > MAX_ZIP:
                 raise ValueError('archive exceeds byte budget')
             digest.update(chunk)
-        if total != initial.st_size or digest.hexdigest() != zip_sha256:
+        if total != observed.st_size or digest.hexdigest() != zip_sha256:
             raise ValueError('archive digest mismatch')
         handle.seek(0)
         with zipfile.ZipFile(handle) as archive:
@@ -135,9 +196,10 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
             security[name] = dict(report_sha256=report['report_sha256'], **refs[name])
         if manifest.get('security_reports') != security:
             raise ValueError('security report digest mismatch')
-        final = os.fstat(handle.fileno())
+        final_binding, final = _opened_snapshot(handle.fileno())
         latest = path.lstat()
-        if not _ordinary(latest) or _identity(initial) != _identity(final) or _identity(initial) != _identity(latest):
+        if (not _ordinary(latest) or binding != final_binding or initial != final
+                or _identity(observed) != _identity(latest) or _path_binding(latest) != final_binding):
             raise ValueError('archive changed during audit')
     return dict(zip_sha256=zip_sha256, manifest_sha256=manifest_sha256,
                 executable_sha256=exe['sha256'], build=manifest['build'],
