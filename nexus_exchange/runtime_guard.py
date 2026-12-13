@@ -688,7 +688,8 @@ class RuntimeGuard(OwnerRuntimeReview):
         Disk inspection stays outside the signal lock. A reservation is not a
         commit permit: already admitted work remains cooperatively cancellable.
         """
-        slots = {Action.EVALUATE: '_council_active', Action.DRAFT: '_operator_active'}
+        slots = {Action.EVALUATE: '_council_active', Action.DRAFT: '_operator_active',
+                 Action.SIMULATE: '_browser_active'}
         if type(action) is not Action or action not in slots:
             raise PermissionError('unsupported local reservation')
         self._require_idle()
@@ -1662,7 +1663,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .browser_contract import plan_fixture
         from .browser_fixture_runner import _run_fixture
         plan=plan_fixture(fixture_id,request_limit=2,timeout_ms=5000,halted=self.is_set())
-        self._browser_active=True
+        self._reserve_local_action(Action.SIMULATE)
         try:
             if self._council_pending():
                 self.set()
@@ -1705,7 +1706,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .browser_contract import plan_fixture
         from .browser_process import _supervise, DEFAULT_PARENT_MS
         plan=plan_fixture(fixture_id,request_limit=2,timeout_ms=5000,halted=self.is_set())
-        self._browser_active=True
+        self._reserve_local_action(Action.SIMULATE)
         try:
             if self._council_pending():
                 self.set()

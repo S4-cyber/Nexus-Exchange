@@ -26,6 +26,67 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_browser_reservation_denies_halt_during_status(self):
+        from threading import Thread
+        cases = (
+            ("nexus_exchange.browser_fixture_runner._run_fixture", "browser_fixture"),
+            ("nexus_exchange.runtime_guard.ThreadPoolExecutor", "start_browser_process"),
+        )
+        for target, method in cases:
+            with self.subTest(method=method), self.guard() as guard:
+                guard.resume()
+                observed = guard.status()
+                def halt():
+                    try:
+                        guard.set()
+                    except PermissionError:
+                        pass
+                def status():
+                    worker = Thread(target=halt, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), "signal lock held during status")
+                    return observed
+                with patch.object(guard, "status", side_effect=status), patch(target) as launch:
+                    with self.assertRaises(PermissionError):
+                        getattr(guard, method)("procurement", confirmed=True)
+                    launch.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertFalse(guard._browser_active)
+                self.assertFalse(guard.browser_process_pending())
+
+    def test_browser_reservation_denies_uncertain_cleanup(self):
+        with self.guard() as guard:
+            guard.resume()
+            state = dict(state="offline_ready", advisory_cleanup_unconfirmed=None)
+            for method in ("browser_fixture", "start_browser_process"):
+                with (self.subTest(method=method),
+                      patch.object(guard, "status", return_value=state),
+                      patch("nexus_exchange.browser_fixture_runner._run_fixture") as runner,
+                      patch("nexus_exchange.runtime_guard.ThreadPoolExecutor") as executor):
+                    with self.assertRaises(PermissionError):
+                        getattr(guard, method)("procurement", confirmed=True)
+                    runner.assert_not_called()
+                    executor.assert_not_called()
+                self.assertFalse(guard._browser_active)
+                self.assertFalse(guard.browser_process_pending())
+
+    def test_browser_reservation_marks_active_and_drains(self):
+        with self.guard() as guard:
+            guard.resume()
+            with patch("nexus_exchange.browser_fixture_runner._run_fixture") as runner:
+                def run(plan, *, halted, halt_check):
+                    self.assertTrue(guard._browser_active)
+                    self.assertFalse(halted or halt_check())
+                    with self.assertRaises(PermissionError):
+                        guard._reserve_local_action(Action.DRAFT)
+                    return {"external_authority": False}
+                runner.side_effect = run
+                self.assertEqual(guard.browser_fixture("procurement", confirmed=True),
+                                 {"external_authority": False})
+            self.assertFalse(guard._browser_active)
+            self.assertFalse(guard.browser_process_pending())
+
     def test_local_reservation_denies_halt_during_status(self):
         from threading import Thread
         cases = (
