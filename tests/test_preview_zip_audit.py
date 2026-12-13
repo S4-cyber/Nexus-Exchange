@@ -155,3 +155,32 @@ class PreviewZipAuditTests(unittest.TestCase):
         extended.file_id = bytes(16)
         with self.assertRaises(ValueError):
             _windows_binding(basic, extended, wide=True)
+
+    def test_parser_uses_the_exact_captured_archive_not_the_live_file(self):
+        from io import BytesIO
+        from unittest.mock import patch
+        pin = self.write_zip()
+        expected = self.path.read_bytes()
+        original = zipfile.ZipFile
+        streams = []
+
+        def inspect(stream, *args, **kwargs):
+            self.assertIsInstance(stream, BytesIO)
+            self.assertEqual(stream.getvalue(), expected)
+            self.assertEqual(digest(stream.getvalue()), pin)
+            streams.append(stream)
+            return original(stream, *args, **kwargs)
+
+        with patch('tools.preview_zip_audit.zipfile.ZipFile', side_effect=inspect):
+            receipt = self.audit(pin)
+        self.assertEqual(receipt['verified_members'], 6)
+        self.assertEqual(len(streams), 1)
+        self.assertTrue(streams[0].closed)
+
+    def test_unpinned_archive_never_reaches_parser(self):
+        from unittest.mock import patch
+        self.write_zip()
+        with patch('tools.preview_zip_audit.zipfile.ZipFile') as parser:
+            with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
+                self.audit('0'*64)
+            parser.assert_not_called()

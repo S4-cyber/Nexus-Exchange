@@ -6,6 +6,7 @@ semantic validation or an owner-machine installation/recovery drill.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -124,7 +125,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
     if not _ordinary(observed):
         raise ValueError('invalid archive size or type')
     flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    with os.fdopen(os.open(path, flags), 'rb') as handle:
+    with os.fdopen(os.open(path, flags), 'rb') as handle, io.BytesIO() as snapshot:
         binding, initial = _opened_snapshot(handle.fileno())
         if _path_binding(observed) != binding:
             raise ValueError('archive changed before audit')
@@ -138,10 +139,13 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
             if total > MAX_ZIP:
                 raise ValueError('archive exceeds byte budget')
             digest.update(chunk)
+            snapshot.write(chunk)
         if total != observed.st_size or digest.hexdigest() != zip_sha256:
             raise ValueError('archive digest mismatch')
-        handle.seek(0)
-        with zipfile.ZipFile(handle) as archive:
+        # Parse the same bounded bytes that were hashed, not a second read
+        # from a potentially mutable source. Retain the final identity checks.
+        snapshot.seek(0)
+        with zipfile.ZipFile(snapshot) as archive:
             entries = archive.infolist()
             if len(entries) != len(NAMES) or {i.filename for i in entries} != set(NAMES):
                 raise ValueError('unexpected archive layout')
@@ -215,7 +219,7 @@ def main():
     try:
         receipt = audit_zip(args.archive, zip_sha256=args.zip_sha256,
                             manifest_sha256=args.manifest_sha256)
-    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError):
+    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError, MemoryError):
         parser.exit(1, 'Preview archive audit failed.\n')
     print(json.dumps(receipt, sort_keys=True))
     return 0
