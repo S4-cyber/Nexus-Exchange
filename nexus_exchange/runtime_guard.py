@@ -310,14 +310,53 @@ class RuntimeGuard(OwnerRuntimeReview):
             inspect=lambda: council.inspect(plan_id), read_history=self.read_transaction_history,
             permit=self._require_history_ready, clock=self._clock)
 
+    @contextmanager
+    def _history_write_operation(self):
+        """Hold the existing local Operator slot through one history write.
+
+        The scoped callback expires with this operation. It is an observation
+        immediately before publication, not an atomic file replacement permit.
+        """
+        self._reserve_local_action(Action.DRAFT)
+        active = True
+        try:
+            with self._halt_lock:
+                generation = self._halt_generation
+
+            def permit():
+                self._require_owner()
+                if not active or self._faulted or self.is_set():
+                    raise PermissionError("transaction history write unavailable")
+                state = self.status()
+                if (state['state'] != 'offline_ready'
+                        or state['advisory_cleanup_unconfirmed'] is not False
+                        or self._council_pending() or self._advisory_pending()
+                        or project(self.events.read())["tasks"]):
+                    raise PermissionError("transaction history requires recovered runtime")
+                self._require_owner()
+                with self._halt_lock:
+                    if (not active or self._closed or self._faulted
+                            or self._halt_generation != generation
+                            or self._operator_active is not True
+                            or self._council_active or self._browser_active or self._advisory_active
+                            or not decide(Action.DRAFT, halted=self.is_set()).allowed):
+                        raise PermissionError("transaction history write unavailable")
+
+            permit()
+            yield permit
+            permit()
+        finally:
+            active = False
+            self._operator_active = False
+
     def record_transaction_history(self, pages, *, award_id, retrieved_at, confirmed=None):
         """Record owned offline fixture bytes under the existing session lock."""
         if confirmed is not True:
             raise PermissionError("explicit local history confirmation required")
-        self._require_history_ready()
         from .usaspending_history_vault import TransactionHistory
-        return TransactionHistory(self._directory, permit=self._require_history_ready).record(
-            pages, award_id=award_id, retrieved_at=retrieved_at)
+        with self._history_write_operation() as permit:
+            return TransactionHistory(self._directory, permit=permit).record(
+                pages, award_id=award_id, retrieved_at=retrieved_at)
 
     def preview_transaction_retention(self, *, award_id, before, confirmed=None):
         """Owner-only offline retention preview; never writes history."""
@@ -332,11 +371,11 @@ class RuntimeGuard(OwnerRuntimeReview):
         """Apply an explicitly confirmed exact-state retention plan under the session lock."""
         if confirmed is not True:
             raise PermissionError("explicit local retention confirmation required")
-        self._require_history_ready()
         from .usaspending_history_vault import TransactionHistory
-        return TransactionHistory(self._directory, permit=self._require_history_ready).apply_retention(
-            award_id=award_id, before=before, expected_plan_sha256=expected_plan_sha256,
-            confirmed=True)
+        with self._history_write_operation() as permit:
+            return TransactionHistory(self._directory, permit=permit).apply_retention(
+                award_id=award_id, before=before, expected_plan_sha256=expected_plan_sha256,
+                confirmed=True)
 
     def _council_path(self):
         path=self._directory/"council.sqlite3"
