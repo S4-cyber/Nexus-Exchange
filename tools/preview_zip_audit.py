@@ -1,0 +1,163 @@
+"""Audit an unsigned v2 preview ZIP against independently obtained CI pins.
+
+No extraction, execution, network access, signature or release authority.
+This is a byte-consistency check, not a replacement for preview_bundle's
+semantic validation or an owner-machine installation/recovery drill.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import zipfile
+
+NAMES = {'NexusExchange.exe': 128 * 1024**2, 'SHA256.txt': 65,
+         'PREVIEW.json': 65536, 'GENESIS.json': 65536,
+         'BUILD-INVENTORY.json': 256 * 1024, 'SOURCE-REVIEW.json': 256 * 1024}
+MAX_ZIP = 128 * 1024**2
+
+
+def _hex(value, length):
+    if type(value) is not str or not re.fullmatch('[0-9a-f]{%d}' % length, value):
+        raise ValueError('invalid expected digest')
+    return value
+
+
+def _digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _canonical(data):
+    return json.dumps(data, ensure_ascii=True, sort_keys=True,
+                      separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def _decode(raw, field):
+    data = json.loads(raw.decode('ascii'))
+    if type(data) is not dict or _canonical(data) + b'\n' != raw:
+        raise ValueError('noncanonical preview metadata')
+    claimed = _hex(data.get(field), 64)
+    if _digest(_canonical({k: v for k, v in data.items() if k != field})) != claimed:
+        raise ValueError('metadata digest mismatch')
+    return data
+
+
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _ordinary(info):
+    return (stat.S_ISREG(info.st_mode)
+            and not getattr(info, 'st_file_attributes', 0) & 0x400
+            and 1 <= info.st_size <= MAX_ZIP)
+
+
+def audit_zip(path, *, zip_sha256, manifest_sha256):
+    """Return a minimal receipt, requiring both pins from trusted CI evidence."""
+    _hex(zip_sha256, 64)
+    _hex(manifest_sha256, 64)
+    path = Path(path)
+    observed = path.lstat()
+    if not _ordinary(observed):
+        raise ValueError('invalid archive size or type')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as handle:
+        initial = os.fstat(handle.fileno())
+        if not _ordinary(initial) or _identity(observed) != _identity(initial):
+            raise ValueError('archive changed before audit')
+        digest = hashlib.sha256()
+        total = 0
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_ZIP:
+                raise ValueError('archive exceeds byte budget')
+            digest.update(chunk)
+        if total != initial.st_size or digest.hexdigest() != zip_sha256:
+            raise ValueError('archive digest mismatch')
+        handle.seek(0)
+        with zipfile.ZipFile(handle) as archive:
+            entries = archive.infolist()
+            if len(entries) != len(NAMES) or {i.filename for i in entries} != set(NAMES):
+                raise ValueError('unexpected archive layout')
+            refs, metadata = {}, {}
+            for info in entries:
+                name = info.filename
+                mode = stat.S_IFMT(info.external_attr >> 16)
+                if (info.orig_filename != name or info.is_dir() or mode not in (0, stat.S_IFREG)
+                        or info.flag_bits & 1 or not 1 <= info.file_size <= NAMES[name]
+                        or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    raise ValueError('unsupported archive member')
+                member_hash = hashlib.sha256()
+                size = 0
+                retained = bytearray()
+                with archive.open(info) as member:
+                    while True:
+                        chunk = member.read(65536)
+                        if not chunk:
+                            break
+                        if name == 'NexusExchange.exe' and size == 0 and not chunk.startswith(b'MZ'):
+                            raise ValueError('missing Windows executable header')
+                        size += len(chunk)
+                        if size > NAMES[name]:
+                            raise ValueError('member exceeds byte budget')
+                        member_hash.update(chunk)
+                        if name != 'NexusExchange.exe':
+                            retained.extend(chunk)
+                if size != info.file_size:
+                    raise ValueError('member size mismatch')
+                refs[name] = dict(bytes=size, sha256=member_hash.hexdigest())
+                if name != 'NexusExchange.exe':
+                    metadata[name] = bytes(retained)
+        manifest = _decode(metadata['PREVIEW.json'], 'manifest_sha256')
+        if (manifest['manifest_sha256'] != manifest_sha256
+                or manifest.get('format') != 'nexus-windows-preview-bundle-v2'
+                or manifest.get('kind') != 'UNSIGNED_PORTABLE_PREVIEW'
+                or manifest.get('platform') != 'windows-x64'
+                or any(manifest.get(k) is not False for k in ('signed', 'publisher_authenticated',
+                    'production_ready', 'release_eligible', 'external_authority', 'actual_revenue_verified'))):
+            raise ValueError('unexpected manifest identity or authority')
+        exe = refs['NexusExchange.exe']
+        if (manifest.get('executable') != dict(name='NexusExchange.exe', **exe)
+                or metadata['SHA256.txt'] != (exe['sha256'] + '\n').encode('ascii')):
+            raise ValueError('executable digest mismatch')
+        genesis = _decode(metadata['GENESIS.json'], 'report_sha256')
+        if manifest.get('source_diagnostic') != dict(name='GENESIS.json',
+                report_sha256=genesis['report_sha256'], **refs['GENESIS.json']):
+            raise ValueError('diagnostic digest mismatch')
+        security = {}
+        for name in ('BUILD-INVENTORY.json', 'SOURCE-REVIEW.json'):
+            report = _decode(metadata[name], 'report_sha256')
+            security[name] = dict(report_sha256=report['report_sha256'], **refs[name])
+        if manifest.get('security_reports') != security:
+            raise ValueError('security report digest mismatch')
+        final = os.fstat(handle.fileno())
+        latest = path.lstat()
+        if not _ordinary(latest) or _identity(initial) != _identity(final) or _identity(initial) != _identity(latest):
+            raise ValueError('archive changed during audit')
+    return dict(zip_sha256=zip_sha256, manifest_sha256=manifest_sha256,
+                executable_sha256=exe['sha256'], build=manifest['build'],
+                verified_members=len(NAMES), release_accepted=False, external_authority=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('archive')
+    parser.add_argument('--zip-sha256', required=True)
+    parser.add_argument('--manifest-sha256', required=True)
+    args = parser.parse_args()
+    try:
+        receipt = audit_zip(args.archive, zip_sha256=args.zip_sha256,
+                            manifest_sha256=args.manifest_sha256)
+    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError):
+        parser.exit(1, 'Preview archive audit failed.\n')
+    print(json.dumps(receipt, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -197,3 +197,14 @@ failure (matching blob hashes); four integration tests added; exact full
 checkout DNS blocked and hosted candidate checks pending. No new runtime
 dependencies, external actions, cost, Operative changes or formal main
 acceptance (0/42).
+
+
+## Audit the downloaded archive before extraction (candidate, 2026-12-12)
+
+From the reviewed source checkout, run:
+
+```text
+python -m tools.preview_zip_audit <downloaded.zip> --zip-sha256 <artifact-metadata-sha256> --manifest-sha256 <manifest-payload-sha256-from-CI-log>
+```
+
+Obtain the two pins independently from the exact successful GitHub workflow and artifact metadata; do not trust pins supplied solely by the archive. A passing receipt covers ZIP/member bytes, exact layout, report bindings and manifest consistency. It never extracts or executes the executable and does not replace the existing strict-directory semantic verifier, OS security review, signature verification or owner recovery drill. Use a trusted local directory; observational file identity checks are not race-proof. The verified example for head 9ad725b37fc72e460e55fa54e67c66e4af194f52 is artifact 16651466094, run 49054648754, archive pin 2135bc7ccd392dde194961fd456f1f989e56a64fee29e91f97b56b0fe44a11d8, manifest pin 02af496af80689cf74b756c91484908e55d79f3eb47e247183af6d6060c914be. It is an unsigned development preview, not an accepted release.

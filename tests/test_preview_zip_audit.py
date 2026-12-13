@@ -1,0 +1,118 @@
+"""Owned synthetic archives; no executable is launched or extracted."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+from tools.preview_zip_audit import audit_zip
+
+
+def canonical(data):
+    return json.dumps(data, ensure_ascii=True, sort_keys=True,
+                      separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def report(data, field):
+    return canonical(dict(data, **{field: digest(canonical(data))})) + b'\n'
+
+
+def ref(raw):
+    return dict(bytes=len(raw), sha256=digest(raw))
+
+
+class PreviewZipAuditTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / 'fixture.zip'
+        exe = b'MZowned fixture, not executable code'
+        self.members = {'NexusExchange.exe': exe, 'SHA256.txt': (digest(exe) + '\n').encode('ascii')}
+        for name in ('GENESIS.json', 'BUILD-INVENTORY.json', 'SOURCE-REVIEW.json'):
+            self.members[name] = report({'fixture': name}, 'report_sha256')
+        def diagnostic_ref(name):
+            raw = self.members[name]
+            return dict(report_sha256=json.loads(raw)['report_sha256'], **ref(raw))
+        manifest = dict(format='nexus-windows-preview-bundle-v2', kind='UNSIGNED_PORTABLE_PREVIEW',
+            platform='windows-x64', build=dict(checkout_commit='a'*40, checkout_tree='b'*40,
+                run_id=1, run_attempt=1, event='pull_request'),
+            executable=dict(name='NexusExchange.exe', **ref(exe)),
+            source_diagnostic=dict(name='GENESIS.json', **diagnostic_ref('GENESIS.json')),
+            security_reports={name: diagnostic_ref(name) for name in ('BUILD-INVENTORY.json', 'SOURCE-REVIEW.json')},
+            **dict.fromkeys(('signed', 'publisher_authenticated', 'production_ready',
+                            'release_eligible', 'external_authority', 'actual_revenue_verified'), False))
+        self.members['PREVIEW.json'] = report(manifest, 'manifest_sha256')
+        self.manifest_pin = json.loads(self.members['PREVIEW.json'])['manifest_sha256']
+
+    def write_zip(self, *, extra=None):
+        with zipfile.ZipFile(self.path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, raw in self.members.items():
+                archive.writestr(name, raw)
+            if extra:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', UserWarning)
+                    archive.writestr(*extra)
+        return digest(self.path.read_bytes())
+
+    def audit(self, pin):
+        return audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin)
+
+    def test_exact_fixture_bytes_pass_without_extraction_or_authority(self):
+        receipt = self.audit(self.write_zip())
+        self.assertEqual(receipt['verified_members'], 6)
+        self.assertEqual(receipt['executable_sha256'], digest(self.members['NexusExchange.exe']))
+        self.assertIs(receipt['release_accepted'], False)
+        self.assertIs(receipt['external_authority'], False)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_wrong_archive_pin_denies(self):
+        self.write_zip()
+        with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
+            self.audit('0'*64)
+
+    def test_wrong_manifest_pin_denies(self):
+        pin = self.write_zip()
+        with self.assertRaises(ValueError):
+            audit_zip(self.path, zip_sha256=pin, manifest_sha256='0'*64)
+
+    def test_executable_replacement_denies_even_with_updated_archive_pin(self):
+        self.members['NexusExchange.exe'] += b'changed'
+        with self.assertRaisesRegex(ValueError, 'executable digest mismatch'):
+            self.audit(self.write_zip())
+
+    def test_security_report_replacement_denies_even_with_updated_archive_pin(self):
+        self.members['SOURCE-REVIEW.json'] = report({'fixture': 'changed'}, 'report_sha256')
+        with self.assertRaisesRegex(ValueError, 'security report digest mismatch'):
+            self.audit(self.write_zip())
+
+    def test_traversal_and_duplicate_members_deny(self):
+        for name in ('../unexpected', 'PREVIEW.json'):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, 'unexpected archive layout'):
+                    self.audit(self.write_zip(extra=(name, b'fixture')))
+
+    def test_missing_member_denies(self):
+        del self.members['GENESIS.json']
+        with self.assertRaisesRegex(ValueError, 'unexpected archive layout'):
+            self.audit(self.write_zip())
+
+    def test_oversized_metadata_denies(self):
+        self.members['SHA256.txt'] = b'x'*66
+        with self.assertRaisesRegex(ValueError, 'unsupported archive member'):
+            self.audit(self.write_zip())
+
+    def test_redirected_archive_denies(self):
+        pin = self.write_zip()
+        target = self.path.with_name('redirect.zip')
+        try:
+            target.symlink_to(self.path)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlink creation unavailable')
+        with self.assertRaises(ValueError):
+            audit_zip(target, zip_sha256=pin, manifest_sha256=self.manifest_pin)
