@@ -116,10 +116,42 @@ def _opened_snapshot(fd):
                      basic.written.dwHighDateTime)
 
 
-def audit_zip(path, *, zip_sha256, manifest_sha256):
-    """Return a minimal receipt, requiring both pins from trusted CI evidence."""
+def _ci_number(value):
+    if type(value) is not int or not 1 <= value <= 10**16:
+        raise ValueError('invalid CI identifier')
+    return value
+
+
+def _build_identity(build):
+    if type(build) is not dict or set(build) != {
+            'checkout_commit', 'checkout_tree', 'run_id', 'run_attempt', 'event'}:
+        raise ValueError('invalid build identity')
+    _hex(build['checkout_commit'], 40)
+    _hex(build['checkout_tree'], 40)
+    _ci_number(build['run_id'])
+    _ci_number(build['run_attempt'])
+    if type(build['event']) is not str or build['event'] not in (
+            'push', 'pull_request', 'workflow_dispatch'):
+        raise ValueError('unsupported CI event')
+    return build
+
+
+def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
+              expected_run_id=None, expected_run_attempt=None):
+    """Check trusted digest pins and, optionally, an entire expected CI scope.
+
+    Obtain scope pins independently of the downloaded archive. A tree pin
+    permits a PR merge checkout only when its reviewed source tree matches.
+    This receipt does not establish publisher identity or release acceptance.
+    """
     _hex(zip_sha256, 64)
     _hex(manifest_sha256, 64)
+    expected = (expected_tree, expected_run_id, expected_run_attempt)
+    check_build = any(value is not None for value in expected)
+    if check_build:
+        _hex(expected_tree, 40)
+        _ci_number(expected_run_id)
+        _ci_number(expected_run_attempt)
     path = Path(path)
     observed = path.lstat()
     if not _ordinary(observed):
@@ -186,6 +218,9 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
                 or any(manifest.get(k) is not False for k in ('signed', 'publisher_authenticated',
                     'production_ready', 'release_eligible', 'external_authority', 'actual_revenue_verified'))):
             raise ValueError('unexpected manifest identity or authority')
+        build = _build_identity(manifest.get('build'))
+        if check_build and (build['checkout_tree'], build['run_id'], build['run_attempt']) != expected:
+            raise ValueError('preview build scope mismatch')
         exe = refs['NexusExchange.exe']
         if (manifest.get('executable') != dict(name='NexusExchange.exe', **exe)
                 or metadata['SHA256.txt'] != (exe['sha256'] + '\n').encode('ascii')):
@@ -206,7 +241,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256):
                 or _identity(observed) != _identity(latest) or _path_binding(latest) != final_binding):
             raise ValueError('archive changed during audit')
     return dict(zip_sha256=zip_sha256, manifest_sha256=manifest_sha256,
-                executable_sha256=exe['sha256'], build=manifest['build'],
+                executable_sha256=exe['sha256'], build=build, build_pins_checked=check_build,
                 verified_members=len(NAMES), release_accepted=False, external_authority=False)
 
 
@@ -215,10 +250,15 @@ def main():
     parser.add_argument('archive')
     parser.add_argument('--zip-sha256', required=True)
     parser.add_argument('--manifest-sha256', required=True)
+    parser.add_argument('--expected-tree')
+    parser.add_argument('--expected-run-id', type=int)
+    parser.add_argument('--expected-run-attempt', type=int)
     args = parser.parse_args()
     try:
         receipt = audit_zip(args.archive, zip_sha256=args.zip_sha256,
-                            manifest_sha256=args.manifest_sha256)
+                            manifest_sha256=args.manifest_sha256, expected_tree=args.expected_tree,
+                            expected_run_id=args.expected_run_id,
+                            expected_run_attempt=args.expected_run_attempt)
     except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError, MemoryError):
         parser.exit(1, 'Preview archive audit failed.\n')
     print(json.dumps(receipt, sort_keys=True))

@@ -184,3 +184,36 @@ class PreviewZipAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
                 self.audit('0'*64)
             parser.assert_not_called()
+
+    def test_invalid_build_identity_denied_with_matching_archive_and_manifest_pins(self):
+        original = json.loads(self.members['PREVIEW.json'])
+        del original['manifest_sha256']
+        build = original['build']
+        for bad in (None, dict(build, run_id=True), dict(build, run_attempt=0),
+                    dict(build, checkout_tree='invalid'), dict(build, checkout_commit='A'*40),
+                    dict(build, event='schedule'), dict(build, extra=1)):
+            with self.subTest(build=bad):
+                self.members['PREVIEW.json'] = report(dict(original, build=bad), 'manifest_sha256')
+                self.manifest_pin = json.loads(self.members['PREVIEW.json'])['manifest_sha256']
+                with self.assertRaises(ValueError):
+                    self.audit(self.write_zip())
+
+    def test_exact_build_pins_and_legacy_receipt(self):
+        pin = self.write_zip()
+        self.assertIs(self.audit(pin)['build_pins_checked'], False)
+        receipt = audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                            expected_tree='b'*40, expected_run_id=1, expected_run_attempt=1)
+        self.assertIs(receipt['build_pins_checked'], True)
+        self.assertIs(receipt['release_accepted'], False)
+        self.assertIs(receipt['external_authority'], False)
+
+    def test_mismatched_or_partial_build_pins_deny(self):
+        pin = self.write_zip()
+        for pins in (dict(expected_tree='c'*40, expected_run_id=1, expected_run_attempt=1),
+                     dict(expected_tree='b'*40, expected_run_id=2, expected_run_attempt=1),
+                     dict(expected_tree='b'*40, expected_run_id=1, expected_run_attempt=2),
+                     dict(expected_tree='b'*40),
+                     dict(expected_tree='b'*40, expected_run_id=True, expected_run_attempt=1)):
+            with self.subTest(pins=pins):
+                with self.assertRaises(ValueError):
+                    audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin, **pins)
