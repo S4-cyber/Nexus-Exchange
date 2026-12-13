@@ -1262,7 +1262,7 @@ def main(*, data_directory=None, gui_smoke=False):
         for i, (source, flag) in enumerate(flags.items()):
             ttk.Checkbutton(source_box, text=SOURCE_LABELS[source], variable=flag).grid(
                 row=i//2, column=i%2, sticky="w", padx=4, pady=2)
-        ttk.Label(basics, text="SAM.gov asks for your API key when you run a search. EU TED and UK Contracts Finder use the CPV codes you enter under Budget and filters.",
+        ttk.Label(basics, text="Save a SAM.gov public API key in Accounts for automatic discovery. Manual searches ask for a key. EU TED and UK Contracts Finder use the CPV codes under Budget and filters.",
                   wraplength=500, justify="left").pack(anchor="w", pady=4)
         fields = (("Operating pathway", "mode"), ("Planning budget in USD", "budget"),
                   ("NAICS industry codes (6 digits)", "naics"), ("CPV procurement codes (2–8 digits)", "cpv"),
@@ -2060,8 +2060,11 @@ def main(*, data_directory=None, gui_smoke=False):
             root.update()
             sleep(0.01)
         brief = cycle_history.latest(directory)
-        if future is not None or not engaged or not brief or len(brief["sources"]) != len(PUBLIC_SOURCES) or not cycle_timer.pending:
+        if future is not None or not engaged or not brief or len(brief["sources"]) != len(PUBLIC_SOURCES) + 1 or not cycle_timer.pending:
             raise RuntimeError("One-click first-run engagement did not compile and schedule the next search")
+        sam_result = next(item for item in brief["sources"] if item["source"] == "sam")
+        if sam_result["status"] != "Skipped" or "Accounts" not in sam_result["detail"]:
+            raise RuntimeError("Missing SAM key was not reported on the initial cycle")
         open_brief()
         if tabs.select() != str(reports) or review.tabs.select() != str(review.summary):
             raise RuntimeError("Home did not open the full-window report")

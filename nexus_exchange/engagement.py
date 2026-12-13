@@ -5,7 +5,7 @@ import sqlite3
 from uuid import uuid4
 
 from . import canada_search, fts_search, sam_search, ted_search, cf_search
-from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window
+from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window, sam_starter_scope
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault
 from .cycle_history import BRIEF, CycleHistory
@@ -60,6 +60,14 @@ def search_starter(source, now, stopped, *, prefixes=()):
         start, end = cf_window(now)
         return cf_search.search(cf_search.CfQuery(start, end, prefix), **kwargs)
     raise ValueError("Unsupported starter source.")
+
+
+def search_sam_starter(now, stopped, key, *, keywords=()):
+    """One automatic SAM page per engaged cycle; preserve role-based API limits."""
+    ensure_active(stopped)
+    start, end, term, kind = sam_starter_scope(now, keywords)
+    query = sam_search.Query(start, end, term, kind)
+    return sam_search.search(query, key, approved=True, halt_check=stopped, request_limit=1)
 
 
 def source_coverage_detail(source, report, saved=None):
@@ -219,7 +227,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             profile = None
         sources = profile["sources"] if profile else (
             [*PUBLIC_SOURCES, "sam"] if starter else ["uk_tender", "canada", "sam"])
-        stages([(s, "Pending", SOURCE_LABELS[s], "Queued for discovery.") for s in sources if profile or s != "sam"] +
+        stages([(s, "Pending", SOURCE_LABELS[s], "Queued for discovery.") for s in sources if starter or profile or s != "sam"] +
                [("brief", "Pending", "Compile review shortlist", ""),
                 ("files", "Pending", "Process local work files", "")])
         vault = AccountVault(directory)
@@ -270,18 +278,23 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 except (OSError, ValueError):
                     notes.append("Reconnect your SAM.gov key in Accounts.")
                 if not key:
-                    if profile:
-                        stage(source, "Skipped", label, "Add a SAM.gov key in Accounts to enable this source.")
-                        notes.append("Add a SAM.gov key in Accounts to enable this source.")
+                    if profile or starter:
+                        detail = "Add a SAM.gov key in Accounts to enable this source."
+                        stage(source, "Skipped", label, detail)
+                        notes.append(detail)
+                        if starter:
+                            outcomes.append(dict(source=source, status="Skipped", detail=detail,
+                                                 found=0, saved=0))
                     continue
             now = clock()
             selection = None
             starter_public = starter and source in PUBLIC_SOURCES
-            if starter_public and profile and not profile["hours_per_week"]:
+            starter_sam = starter and source == "sam"
+            if (starter_public or starter_sam) and profile and not profile["hours_per_week"]:
                 stage(source, "Skipped", label, "Current search preferences exclude this search.")
                 notes.append(label + " skipped under current search preferences.")
                 continue
-            if profile and not starter_public:
+            if profile and not (starter_public or starter_sam):
                 plan = build_plan(profile, capability, now=now, halted=False)
                 choices = [r for r in plan["options"] if r["source"] == source and r["state"] == READY]
                 if not choices:
@@ -299,6 +312,8 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             try:
                 if starter_public:
                     report = starter_fetch(source, now, stopped, prefixes=profile["cpv"] if profile else ())
+                elif starter_sam:
+                    report = search_sam_starter(now, stopped, key, keywords=profile["keywords"] if profile else ())
                 elif profile:
                     report = execute_discovery(plan, selection, profile, now=now, approved=True,
                                                halt_check=stopped, api_key=key)
@@ -312,7 +327,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 continue
             ensure_active(stopped)
             receipt = (dict(plan=plan, profile=profile, option_id=selection, started_at=now,
-                            task_id=uuid4().hex) if profile and not starter_public else None)
+                            task_id=uuid4().hex) if profile and not (starter_public or starter_sam) else None)
             rejection = None
             try:
                 if not isinstance(report, dict) or SOURCES.get(report.get("format"), (None,))[0] != source:

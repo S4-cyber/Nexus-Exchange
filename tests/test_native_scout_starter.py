@@ -61,7 +61,10 @@ class NativeScoutStarterTests(unittest.TestCase):
             brief = engagement.cycle(path, lambda: False, lambda _: None,
                                      starter=True, starter_fetch=fetch, clock=lambda: NOW)
             self.assertEqual([row[0] for row in seen], list(PUBLIC_SOURCES))
-            self.assertEqual(len(brief['sources']), len(PUBLIC_SOURCES))
+            self.assertEqual(len(brief['sources']), len(PUBLIC_SOURCES) + 1)
+            sam = next(row for row in brief['sources'] if row['source'] == 'sam')
+            self.assertEqual(sam['status'], 'Skipped')
+            self.assertIn('Accounts', sam['detail'])
             self.assertFalse((path/'owner-profile.sqlite3').exists())
             with ProfileStore(path/'owner-profile.sqlite3') as store:
                 store.save(dict(mode='genesis', budget='0', hours_per_week=2,
@@ -72,3 +75,31 @@ class NativeScoutStarterTests(unittest.TestCase):
             self.assertEqual(seen, [('ted', ['72310000'])])
             with ProfileStore(path/'owner-profile.sqlite3') as store:
                 self.assertEqual(store.load(halted=False)['sources'], ['ted'])
+
+
+    def test_native_sam_saved_key_and_keywords_use_one_request(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            with ProfileStore(path/'owner-profile.sqlite3') as store:
+                store.save(dict(mode='genesis', budget='0', hours_per_week=2,
+                    sources=['sam'], naics=[], cpv=[], keywords=['document processing']), halted=False)
+            report = dict(format='nexus-sam-research-v1', returned=0, leads=[],
+                          truncated=False, page_sha256=['a'*64], reported_total=0)
+            with patch('nexus_exchange.engagement.AccountVault') as vault, patch(
+                    'nexus_exchange.engagement.sam_search.search', return_value=report) as fetch, patch(
+                    'nexus_exchange.engagement.execute_discovery') as old:
+                vault.return_value.load.side_effect = lambda kind: (
+                    {'key': 'synthetic-fixture-key'} if kind == 'sam' else None)
+                brief = engagement.cycle(path, lambda: False, lambda _: None,
+                                         starter=True, clock=lambda: NOW)
+                old.assert_not_called()
+                fetch.assert_called_once()
+                query, key = fetch.call_args.args
+                self.assertEqual(query.title, 'document processing')
+                self.assertEqual((query.posted_to-query.posted_from).days, 30)
+                self.assertIn(query.procurement_type, ('k', 'o'))
+                self.assertEqual(key, 'synthetic-fixture-key')
+                self.assertEqual(fetch.call_args.kwargs['request_limit'], 1)
+                self.assertIs(fetch.call_args.kwargs['approved'], True)
+            self.assertEqual(brief['sources'][0]['status'], 'Searched')
+            self.assertNotIn('synthetic-fixture-key', repr(brief))

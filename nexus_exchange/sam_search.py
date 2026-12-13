@@ -120,7 +120,8 @@ def _notice(raw, now):
         todo=[dict(key=key,notice_id=notice,instruction=text,status="needs independent evidence")
               for key,text in CHECKS])
 
-def search(query, api_key, *, approved=None, halt_check=None, transport=None, clock=None):
+def search(query, api_key, *, approved=None, halt_check=None, transport=None, clock=None,
+           request_limit=MAX_REQUESTS):
     """One owner-initiated search, at most three requests, never auto-executes."""
     def require_consent():
         halted = halt_check() if callable(halt_check) else None
@@ -128,6 +129,8 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
         if not decision.allowed:
             raise PermissionError(decision.reason)
     require_consent()
+    if type(request_limit) is not int or not 1 <= request_limit <= MAX_REQUESTS:
+        raise ValueError("invalid SAM request budget")
     if type(query) is not Query:
         raise ValueError("validated SAM query required")
     if type(api_key) is not str or not re.fullmatch("[A-Za-z0-9_-]{8,256}",api_key):
@@ -149,7 +152,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
     retried=False
     page_digests=[]
     last_observed=now
-    while calls<MAX_REQUESTS:
+    while calls<request_limit:
         if calls:
             sleep(1)
         require_consent()
@@ -163,7 +166,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
             raise SearchError("SAM_NO_DATA_OR_NOT_FOUND")
         if status==429:
             raise SearchError("SAM_RATE_LIMIT_STOP")
-        if status in (500,502,503,504) and not retried and calls<MAX_REQUESTS:
+        if status in (500,502,503,504) and not retried and calls<request_limit:
             retried=True
             continue
         if status!=200:

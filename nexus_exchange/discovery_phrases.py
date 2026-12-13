@@ -86,3 +86,21 @@ def cf_window(now):
 def canada_title_match(english, french):
     title = (english + ' ' + french).casefold()
     return any(term in title for term in CANADA_TITLE_TERMS)
+
+
+SAM_TITLE_TERMS = ('data processing', 'software', 'information technology', 'records',
+                   'document', 'digitization', 'administrative support', 'professional services')
+
+
+def sam_starter_scope(now, keywords=()):
+    """Rotate a single broad title/type pair; saved keywords override defaults."""
+    now = _whole_utc(now)
+    if (type(keywords) not in (list, tuple) or len(keywords) > 24
+            or any(type(word) is not str or not re.fullmatch('[a-z0-9][a-z0-9 -]{1,47}', word)
+                   or word != word.strip() for word in keywords)
+            or len(set(keywords)) != len(keywords)):
+        raise ValueError('invalid research title keywords')
+    terms = tuple(keywords) or SAM_TITLE_TERMS
+    slot = int(now.timestamp() // 3600) % (2 * len(terms))
+    end = now.date()
+    return end - timedelta(days=30), end, terms[slot // 2], ('k', 'o')[slot % 2]
