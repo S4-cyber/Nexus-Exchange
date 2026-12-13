@@ -26,6 +26,86 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_advisory_reservations_deny_halt_during_status(self):
+        from threading import Thread
+        cases = (
+            lambda guard: guard.prepare_advisory_process("unused"),
+            lambda guard: guard.start_advisory_process("unused", confirmed=True),
+        )
+        for invoke in cases:
+            with self.subTest(invoke=invoke), self.guard() as guard:
+                guard.resume()
+                observed = guard.status()
+                def halt():
+                    try:
+                        guard.set()
+                    except PermissionError:
+                        pass
+                def status():
+                    worker = Thread(target=halt, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), "signal lock held during status")
+                    return observed
+                with (patch.object(guard, "status", side_effect=status),
+                      patch("nexus_exchange.runtime_guard.ScenarioCouncil") as council,
+                      patch("nexus_exchange.runtime_guard.AdvisoryAttemptStore") as ledger,
+                      patch("nexus_exchange.runtime_guard.ThreadPoolExecutor") as executor):
+                    with self.assertRaises(PermissionError):
+                        invoke(guard)
+                    council.assert_not_called()
+                    ledger.assert_not_called()
+                    executor.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertFalse(guard._advisory_active)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertFalse(guard.advisory_process_pending())
+
+    def test_advisory_reservations_deny_uncertain_cleanup(self):
+        with self.guard() as guard:
+            guard.resume()
+            for cleanup in (None, True, 0):
+                with (self.subTest(cleanup=cleanup),
+                      patch.object(guard, "status", return_value=dict(
+                          state="offline_ready", advisory_cleanup_unconfirmed=cleanup)),
+                      patch("nexus_exchange.runtime_guard.ScenarioCouncil") as council,
+                      patch("nexus_exchange.runtime_guard.AdvisoryAttemptStore") as ledger):
+                    with self.assertRaises(PermissionError):
+                        guard.prepare_advisory_process("unused")
+                    with self.assertRaises(PermissionError):
+                        guard.start_advisory_process("unused", confirmed=True)
+                    council.assert_not_called()
+                    ledger.assert_not_called()
+                self.assertFalse(guard._advisory_active)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertFalse(guard.advisory_process_pending())
+            with patch.object(guard, "status") as status:
+                with self.assertRaises(PermissionError):
+                    guard.start_advisory_process("unused", confirmed=False)
+                status.assert_not_called()
+
+    def test_advisory_preview_and_start_release_slot_on_inspection_failure(self):
+        with self.guard() as guard:
+            guard.resume()
+            def reject(*args, **kwargs):
+                self.assertTrue(guard._advisory_active)
+                with self.assertRaises(PermissionError):
+                    guard._reserve_local_action(Action.DRAFT)
+                raise RuntimeError("synthetic inspection failure")
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil") as council:
+                council.return_value.inspect.side_effect = reject
+                with self.assertRaisesRegex(RuntimeError, "synthetic inspection failure"):
+                    guard.prepare_advisory_process("unused")
+                self.assertFalse(guard._advisory_active)
+                self.assertIsNone(guard._advisory_preview)
+                self.assertFalse(guard.is_set())
+                with self.assertRaisesRegex(RuntimeError, "synthetic inspection failure"):
+                    guard.start_advisory_process("unused", confirmed=True)
+                self.assertFalse(guard._advisory_active)
+                self.assertFalse(guard.advisory_process_pending())
+                self.assertIsNone(guard._advisory_reservation)
+                self.assertTrue(guard.is_set())
+
     def test_service_reservation_denies_halt_during_status(self):
         from threading import Thread
         cases = (

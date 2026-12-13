@@ -478,6 +478,13 @@ class RuntimeGuard(OwnerRuntimeReview):
         """Owner-only, one-use in-memory consent preview; no ledger or child created."""
         self._require_idle()
         self._advisory_preview=None
+        self._reserve_local_action(Action.RESEARCH_LOCAL)
+        try:
+            return self._prepare_advisory_preview(plan_id, history_entries=history_entries)
+        finally:
+            self._advisory_active=False
+
+    def _prepare_advisory_preview(self, plan_id, *, history_entries):
         if self._faulted or self.is_set():
             raise PermissionError("Advisory unavailable while halted or faulted")
         if self._live_advisory_marker_pending() or self._council_pending() or self._advisory_pending():
@@ -496,11 +503,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             if len(entries_json.encode("ascii"))>MAX_REQUEST_BYTES:
                 raise ValueError("staged RFQ declarations exceed byte budget")
             # Freeze the selected declarations; do not transmit them to the child.
-            self._advisory_active=True
-            try:
-                original,history_pin=self._advisory_history_snapshot(plan_id,entries_json)
-            finally:
-                self._advisory_active=False
+            original,history_pin=self._advisory_history_snapshot(plan_id,entries_json)
         path=self._advisory_path()
         budget=dict(state="NOT_STARTED",attempts_used=0,next_attempt=1)
         if path is not None:
@@ -515,13 +518,19 @@ class RuntimeGuard(OwnerRuntimeReview):
         build_request(original,FIXTURE_MODEL_SHA256,budget["next_attempt"],
                       now=self._clock(),approved=True,halted=self.is_set(),**history_kwargs)
         preview_id=uuid4().hex
-        self._advisory_preview=(preview_id,original,budget["next_attempt"],self._read()["revision"],
-                                entries_json,history_pin)
+        revision=self._read()["revision"]
         preview=dict(preview_id=preview_id,plan_id=plan_id,next_attempt=budget["next_attempt"],
                      snapshot_sha256=original["snapshot_sha256"],synthetic_only=True,
                      external_authority=False,dispatch_enabled=False)
         if history_pin is not None:
             preview["history_pin"]=dict(history_pin)
+        # Publish consent only while the reservation is still locally available.
+        # No disk I/O or model execution while holding the cancellation lock.
+        with self._halt_lock:
+            if self._faulted or self.is_set():
+                raise PermissionError("advisory preview withheld after halt")
+            self._advisory_preview=(preview_id,original,budget["next_attempt"],revision,
+                                    entries_json,history_pin)
         return preview
 
     def start_prepared_advisory_process(self,plan_id,preview_id,*,confirmed=None):
@@ -549,7 +558,11 @@ class RuntimeGuard(OwnerRuntimeReview):
         if confirmed is not True:
             raise PermissionError("explicit local advisory confirmation required")
         from .advisory_process import FIXTURE_MODEL_SHA256, DEFAULT_PARENT_MS, _supervise
-        self._advisory_active=True
+        # Preserve the launch marker's existing fail-closed recovery semantics.
+        if self._live_advisory_marker_pending():
+            self._advisory_fault()
+            raise PermissionError("previous advisory cleanup unconfirmed")
+        self._reserve_local_action(Action.RESEARCH_LOCAL)
         armed=False
         try:
             if self._live_advisory_marker_pending():
@@ -683,13 +696,13 @@ class RuntimeGuard(OwnerRuntimeReview):
                 raise
 
     def _reserve_local_action(self, action):
-        """Linearize local Council/Operator reservation with the halt signal.
+        """Linearize local workflow reservation with the halt signal.
 
         Disk inspection stays outside the signal lock. A reservation is not a
         commit permit: already admitted work remains cooperatively cancellable.
         """
         slots = {Action.EVALUATE: '_council_active', Action.DRAFT: '_operator_active',
-                 Action.SIMULATE: '_browser_active'}
+                 Action.SIMULATE: '_browser_active', Action.RESEARCH_LOCAL: '_advisory_active'}
         if type(action) is not Action or action not in slots:
             raise PermissionError('unsupported local reservation')
         self._require_idle()
