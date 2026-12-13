@@ -5,7 +5,7 @@ import sqlite3
 from uuid import uuid4
 
 from . import canada_search, fts_search, sam_search, ted_search, cf_search
-from .scout_defaults import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window
+from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault
 from .cycle_history import BRIEF, CycleHistory

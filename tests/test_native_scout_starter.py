@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from nexus_exchange import canada_search, engagement
 from nexus_exchange.owner_profile import ProfileStore
-from nexus_exchange.scout_defaults import PUBLIC_SOURCES, CANADA_TITLE_TERMS
+from nexus_exchange.discovery_phrases import PUBLIC_SOURCES, CANADA_TITLE_TERMS
 from test_canada_search import dataset, notice, NOW, MODIFIED, TITLE, FRENCH_TITLE
 
 

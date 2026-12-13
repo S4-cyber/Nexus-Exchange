@@ -25,7 +25,7 @@ from nexus_exchange.event_store import EventStore
 from nexus_exchange.runtime_guard import RuntimeGuard
 from nexus_exchange.lead_store import LeadStore, ResultChangedError, SOURCES as LEAD_FORMATS
 from nexus_exchange.owner_profile import ProfileChangedError, ProfileStore, PROFILE_SOURCES, profile_revision
-from nexus_exchange.scout_defaults import PUBLIC_SOURCES, CPV_PREFIXES, starter_profile
+from nexus_exchange.discovery_phrases import PUBLIC_SOURCES, CPV_PREFIXES, starter_profile
 from nexus_exchange.checklist_store import ChecklistStore, context_for
 from nexus_exchange.scenario_workspace import open_scenario_window
 from nexus_exchange.operator_workspace import open_operator_window

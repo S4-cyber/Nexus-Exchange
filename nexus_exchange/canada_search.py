@@ -12,7 +12,7 @@ from .governor import decide_canada_read
 from .revenue_pathways import CHECKS
 from .sam_search import SearchError
 from .scout import _text, _timestamp, normalize
-from .scout_defaults import CANADA_TITLE_TERMS, canada_title_match
+from .discovery_phrases import CANADA_TITLE_TERMS, canada_title_match
 
 HOST = "canadabuys.canada.ca"
 PATH = "/opendata/pub/openTenderNotice-ouvertAvisAppelOffres.csv"

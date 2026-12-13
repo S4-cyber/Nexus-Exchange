@@ -1,7 +1,7 @@
 """Fixed discovery defaults; these are search hints, never owner authority."""
 from datetime import datetime, timedelta, timezone
 import unittest
-from nexus_exchange.scout_defaults import (PUBLIC_SOURCES, CPV_PREFIXES, CANADA_TITLE_TERMS,
+from nexus_exchange.discovery_phrases import (PUBLIC_SOURCES, CPV_PREFIXES, CANADA_TITLE_TERMS,
     starter_profile, starter_cpv, fts_window, cf_window, canada_title_match)
 
 
