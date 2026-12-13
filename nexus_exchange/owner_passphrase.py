@@ -13,7 +13,8 @@ import re
 import sqlite3
 import stat
 
-from .owner_authorization_epoch import _check_windows_fixed_storage, _observe_owner_store
+from .owner_authorization_epoch import (_bounded_owner_schema, _check_windows_fixed_storage,
+                                        _observe_owner_store)
 
 _DENIED = 'OWNER_PASSPHRASE_UNAVAILABLE'
 _SCHEMA = ('CREATE TABLE owner_passphrase (slot INTEGER PRIMARY KEY CHECK(slot=1), '
@@ -99,14 +100,17 @@ class OwnerPassphraseStore:
 
     @staticmethod
     def _read(db, subject):
-        if db.execute('SELECT type, name, sql FROM main.sqlite_master ORDER BY name LIMIT 2').fetchall() != [
+        if _bounded_owner_schema(db, limit=2) != [
                 ('table', 'owner_passphrase', _SCHEMA)]:
             raise PermissionError(_DENIED)
-        rows = db.execute('SELECT slot, CASE WHEN typeof(subject)=\'text\' AND length(subject)=32 '
-                          'AND instr(subject,char(0))=0 THEN subject END, '
-                          'CASE WHEN typeof(salt)=\'blob\' AND length(salt)=32 THEN salt END, '
-                          'CASE WHEN typeof(verifier)=\'blob\' AND length(verifier)=32 THEN verifier END, '
-                          'failures FROM main.owner_passphrase LIMIT 2').fetchall()
+        rows = db.execute("""SELECT
+            CASE WHEN typeof(slot)='integer' THEN slot END,
+            CASE WHEN typeof(subject)='text' AND length(CAST(subject AS BLOB))<=64
+                 AND length(subject)=32 AND instr(subject,char(0))=0 THEN subject END,
+            CASE WHEN typeof(salt)='blob' AND length(salt)=32 THEN salt END,
+            CASE WHEN typeof(verifier)='blob' AND length(verifier)=32 THEN verifier END,
+            CASE WHEN typeof(failures)='integer' THEN failures END
+            FROM main.owner_passphrase LIMIT 2""").fetchall()
         if len(rows) != 1:
             raise PermissionError(_DENIED)
         slot, actual, salt, verifier, failures = rows[0]

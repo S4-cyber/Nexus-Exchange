@@ -92,6 +92,15 @@ def _observe_owner_store(path, check_path):
     return _storage_descriptor_path_snapshot(str(path))
 
 
+def _bounded_owner_schema(db, *, limit):
+    """Project only bounded metadata; unexpected schema must still deny."""
+    return db.execute("""SELECT
+        CASE WHEN typeof(type)='text' AND length(CAST(type AS BLOB))<=32 THEN type END,
+        CASE WHEN typeof(name)='text' AND length(CAST(name AS BLOB))<=128 THEN name END,
+        CASE WHEN typeof(sql)='text' AND length(CAST(sql AS BLOB))<=1024 THEN sql END
+        FROM main.sqlite_master ORDER BY name LIMIT ?""", (limit,)).fetchall()
+
+
 class OwnerAuthorizationEpoch:
     """Single pinned opaque subject; CAS changes are durable and default deny.
 
@@ -125,7 +134,7 @@ class OwnerAuthorizationEpoch:
             if _observe_owner_store(self._path, _check_epoch_path) != observed:
                 raise PermissionError(_DENIED)
             db.commit()
-        except (OSError, sqlite3.Error, ValueError):
+        except (OSError, sqlite3.Error, ValueError, MemoryError):
             raise PermissionError(_DENIED) from None
         finally:
             if db is not None:
@@ -150,7 +159,7 @@ class OwnerAuthorizationEpoch:
 
     @staticmethod
     def _schema_version(db):
-        schema = db.execute('SELECT type, name, sql FROM main.sqlite_master ORDER BY name LIMIT 3').fetchall()
+        schema = _bounded_owner_schema(db, limit=3)
         legacy = [('table', 'owner_epoch', _SCHEMA)]
         if schema == legacy:
             return 1
@@ -161,7 +170,12 @@ class OwnerAuthorizationEpoch:
     @staticmethod
     def _read(db, subject):
         OwnerAuthorizationEpoch._schema_version(db)
-        rows = db.execute('SELECT slot, subject, revision, enabled FROM main.owner_epoch LIMIT 2').fetchall()
+        rows = db.execute("""SELECT
+            CASE WHEN typeof(slot)='integer' THEN slot END,
+            CASE WHEN typeof(subject)='text' AND length(CAST(subject AS BLOB))<=64 THEN subject END,
+            CASE WHEN typeof(revision)='integer' THEN revision END,
+            CASE WHEN typeof(enabled)='integer' THEN enabled END
+            FROM main.owner_epoch LIMIT 2""").fetchall()
         if len(rows) != 1:
             raise PermissionError(_DENIED)
         slot, actual, revision, enabled = rows[0]
