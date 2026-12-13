@@ -58,10 +58,12 @@ def verify(root, expected_commit, *, platform=None, run=None):
 
     def ordinary_index():
         # Lowercase ls-files -v tags are assume-unchanged; S is skip-worktree.
-        # Reject hidden index state without clearing flags or altering files.
-        entries = git('ls-files', '-v', '-z').split('\0')
+        # A clean status also permits tracked symlinks and nested Git links.
+        # Admit only stage-zero ordinary files; never follow or initialize links.
+        entries = git('ls-files', '-v', '--stage', '-z').split('\0')
         return (len(entries) > 1 and entries[-1] == ''
-                and all(entry.startswith('H ') and len(entry) > 2
+                and all(re.fullmatch(r'H 100(?:644|755) [0-9a-f]{40} 0\t.+', entry,
+                                     flags=re.DOTALL) is not None
                         for entry in entries[:-1]))
 
     def ready():
