@@ -2,6 +2,9 @@
 import os
 import struct
 import unittest
+import ctypes
+from unittest.mock import Mock, patch
+from nexus_exchange import account_vault as vault
 
 from nexus_exchange.account_vault import _matches_owner_acl_profile, _owner_acl_parse_allow_ace, _OWNER_ACL_FULL, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS
 
@@ -135,6 +138,8 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
         acl = ctypes.create_string_buffer(b'\0'*8 + raw)
         kernel, security = Mock(), Mock()
         kernel.GetCurrentProcess.return_value = 1
+        kernel.GetCurrentThread.return_value = -2
+        security.OpenThreadToken.return_value = 0
         kernel.CloseHandle.return_value = 1
         security.IsValidSid.return_value = 1
         security.GetLengthSid.return_value = len(OWNER)
@@ -163,9 +168,10 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
         security.GetTokenInformation.side_effect = token_info
         security.GetAclInformation.side_effect = acl_info
         security.GetAce.side_effect = get_ace
-        def inspect():
+        def inspect(errors=(1008, 122, 1008)):
             with patch.object(ctypes, 'WinDLL', create=True, side_effect=[kernel, security]), patch.object(
-                    ctypes, 'get_last_error', create=True, return_value=122):
+                    ctypes, 'set_last_error', create=True), patch.object(
+                    ctypes, 'get_last_error', create=True, side_effect=errors):
                 return _native_profile(ptr(ctypes.addressof(owner)), ptr(ctypes.addressof(acl)),
                                        protected=True, directory=False)
         self.assertIs(inspect(), True)
@@ -178,3 +184,56 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             inspect()
         kernel.CloseHandle.assert_called_once()
+        security.GetAce.side_effect = get_ace
+        kernel.CloseHandle.reset_mock()
+        with self.assertRaises(PermissionError):
+            inspect((1008, 122, 5))
+        kernel.CloseHandle.assert_called_once()
+        kernel.CloseHandle.reset_mock()
+        security.OpenProcessToken.reset_mock()
+        with self.assertRaises(PermissionError):
+            inspect((5,))
+        security.OpenProcessToken.assert_not_called()
+        kernel.CloseHandle.assert_not_called()
+
+
+class ThreadTokenTests(unittest.TestCase):
+    def test_only_explicit_no_token_is_accepted(self):
+        for result, error, handle, closed, allowed in (
+                (0, 1008, None, 1, True),
+                (0, 5, None, 1, False),
+                (0, 1347, None, 1, False),
+                (0, 0, None, 1, False),
+                (0, 1008, 42, 1, False),
+                (1, 0, 42, 1, False),
+                (1, 0, 42, 0, False),
+                (1, 0, None, 1, False)):
+            with self.subTest(result=result, error=error, handle=handle, closed=closed):
+                kernel, security = Mock(), Mock()
+                kernel.GetCurrentThread.return_value = -2
+                kernel.CloseHandle.return_value = closed
+                def open_thread(thread, access, as_self, out):
+                    self.assertEqual((thread, access, as_self), (-2, 8, True))
+                    out._obj.value = handle
+                    return result
+                security.OpenThreadToken.side_effect = open_thread
+                with patch.object(ctypes, 'set_last_error', create=True) as clear, patch.object(
+                        ctypes, 'get_last_error', create=True, return_value=error):
+                    if allowed:
+                        self.assertIsNone(vault._require_unimpersonated_thread(kernel, security))
+                    else:
+                        with self.assertRaises(PermissionError):
+                            vault._require_unimpersonated_thread(kernel, security)
+                    clear.assert_called_once_with(0)
+                self.assertEqual(kernel.CloseHandle.call_count, int(bool(result and handle)))
+                if result and handle:
+                    self.assertEqual(kernel.CloseHandle.call_args.args[0].value, handle)
+
+    def test_native_query_exception_denies(self):
+        kernel, security = Mock(), Mock()
+        kernel.GetCurrentThread.return_value = -2
+        security.OpenThreadToken.side_effect = OSError('synthetic')
+        with patch.object(ctypes, 'set_last_error', create=True):
+            with self.assertRaises(PermissionError):
+                vault._require_unimpersonated_thread(kernel, security)
+        kernel.CloseHandle.assert_not_called()

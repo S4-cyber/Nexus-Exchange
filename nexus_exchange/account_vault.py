@@ -475,6 +475,35 @@ def _matches_owner_acl_profile(*, owner_sid, process_sid, protected, directory, 
     return owner_sid in seen
 
 
+def _require_unimpersonated_thread(kernel, security):
+    """Deny impersonation or indeterminate thread identity; never change a token."""
+    denied = 'OWNER_STORAGE_ACL_PROFILE_UNAVAILABLE'
+    try:
+        current = kernel.GetCurrentThread
+        current.argtypes, current.restype = [], wintypes.HANDLE
+        query = security.OpenThreadToken
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL,
+                          ctypes.POINTER(wintypes.HANDLE)]
+        query.restype = wintypes.BOOL
+        close = kernel.CloseHandle
+        close.argtypes, close.restype = [wintypes.HANDLE], wintypes.BOOL
+        token = wintypes.HANDLE()
+        thread = current()
+        if not thread:
+            raise PermissionError(denied)
+        ctypes.set_last_error(0)
+        result = query(thread, 8, True, ctypes.byref(token))  # TOKEN_QUERY
+        error = ctypes.get_last_error()
+        if result:
+            if token.value:
+                close(token)
+            raise PermissionError(denied)
+        if type(result) is not int or token.value or error != 1008:  # ERROR_NO_TOKEN
+            raise PermissionError(denied)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
+
+
 def _native_profile(owner, dacl, *, protected, directory):
     """Inspect live OS-owned pointers before their caller frees the descriptor.
 
@@ -494,6 +523,7 @@ def _native_profile(owner, dacl, *, protected, directory):
     try:
         kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
         security = ctypes.WinDLL('advapi32.dll', winmode=0x800, use_last_error=True)
+        _require_unimpersonated_thread(kernel, security)
         ptr = ctypes.c_void_p
         dword = wintypes.DWORD
         bool_t = wintypes.BOOL
@@ -575,6 +605,7 @@ def _native_profile(owner, dacl, *, protected, directory):
             if address.value + length > end:
                 raise PermissionError(denied)
             entries.append(ctypes.string_at(address.value, length))
+        _require_unimpersonated_thread(kernel, security)
         return _matches_owner_acl_profile(owner_sid=owner_sid, process_sid=process_sid,
                                protected=protected, directory=directory, entries=tuple(entries))
     except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
