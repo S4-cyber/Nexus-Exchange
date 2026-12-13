@@ -26,6 +26,78 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_local_reservation_denies_halt_during_status(self):
+        from threading import Thread
+        cases = (
+            ("nexus_exchange.runtime_guard.ScenarioCouncil",
+             lambda guard: guard.council_action("inspect", "unused")),
+            ("nexus_exchange.operator_scenarios.OperatorScenario",
+             lambda guard: guard.operator_action("history", "unused", draft_id="a"*64)),
+            ("nexus_exchange.operator_scenarios.OperatorScenario",
+             lambda guard: guard.operator_action("followup_forget", "unused",
+                 draft_id="a"*64, recipient_id="b"*64, expected=None, confirmed=True)),
+        )
+        for target, invoke in cases:
+            with self.subTest(target=target), self.guard() as guard:
+                guard.resume()
+                observed = guard.status()
+                def halt():
+                    try:
+                        guard.set()
+                    except PermissionError:
+                        pass  # Foreign thread signals cancellation but cannot persist it.
+                def status():
+                    worker = Thread(target=halt, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), "signal lock held during status")
+                    return observed
+                with patch.object(guard, "status", side_effect=status), patch(target) as adapter:
+                    with self.assertRaises(PermissionError):
+                        invoke(guard)
+                    adapter.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertFalse(guard._council_active or guard._operator_active)
+
+    def test_local_reservation_denies_nonready_and_uncertain_status(self):
+        with self.guard() as guard:
+            guard.resume()
+            for state in (dict(state="halted", advisory_cleanup_unconfirmed=False),
+                          dict(state="offline_ready", advisory_cleanup_unconfirmed=True),
+                          dict(state="offline_ready", advisory_cleanup_unconfirmed=None)):
+                with (self.subTest(state=state),
+                      patch.object(guard, "status", return_value=state),
+                      patch("nexus_exchange.runtime_guard.ScenarioCouncil") as adapter):
+                    with self.assertRaises(PermissionError):
+                        guard.council_action("inspect", "unused")
+                    adapter.assert_not_called()
+            for action in (Action.OUTREACH, "evaluate", None):
+                with self.assertRaises(PermissionError):
+                    guard._reserve_local_action(action)
+            self.assertFalse(guard._council_active or guard._operator_active)
+
+    def test_local_reservation_marks_active_and_drains(self):
+        with self.guard() as guard:
+            guard.resume()
+            with patch("nexus_exchange.runtime_guard.ScenarioCouncil") as adapter:
+                def inspect(plan_id):
+                    self.assertTrue(guard._council_active)
+                    self.assertFalse(guard._operator_active)
+                    with self.assertRaises(PermissionError):
+                        guard.operator_action("history", "unused", draft_id="a"*64)
+                    return {"external_authority": False}
+                adapter.return_value.inspect.side_effect = inspect
+                self.assertEqual(guard.council_action("inspect", "unused"), {"external_authority": False})
+            self.assertFalse(guard._council_active)
+            with patch("nexus_exchange.operator_scenarios.OperatorScenario") as adapter:
+                def history(plan_id, **inputs):
+                    self.assertTrue(guard._operator_active)
+                    raise ValueError("synthetic rejection")
+                adapter.return_value.history.side_effect = history
+                with self.assertRaisesRegex(ValueError, "synthetic rejection"):
+                    guard.operator_action("history", "unused", draft_id="a"*64)
+            self.assertFalse(guard._operator_active)
+
     def test_corporate_context_declined_or_halted_before_inspection(self):
         with self.guard() as guard:
             with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:

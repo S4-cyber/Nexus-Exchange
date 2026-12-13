@@ -13,6 +13,7 @@ from uuid import uuid4
 import os
 
 from .event_store import EventStore
+from .governor import Action, decide
 from .owner_runtime_review import OwnerRuntimeReview
 from . import advisory_launch_marker as launch_marker
 from .council_attempts import CouncilAttemptStore
@@ -681,6 +682,33 @@ class RuntimeGuard(OwnerRuntimeReview):
             if self._advisory_job is not None:
                 raise
 
+    def _reserve_local_action(self, action):
+        """Linearize local Council/Operator reservation with the halt signal.
+
+        Disk inspection stays outside the signal lock. A reservation is not a
+        commit permit: already admitted work remains cooperatively cancellable.
+        """
+        slots = {Action.EVALUATE: '_council_active', Action.DRAFT: '_operator_active'}
+        if type(action) is not Action or action not in slots:
+            raise PermissionError('unsupported local reservation')
+        self._require_idle()
+        with self._halt_lock:
+            generation = self._halt_generation
+            if self._faulted or self.is_set():
+                raise PermissionError('local action unavailable')
+        state = self.status()
+        if (state['state'] != 'offline_ready'
+                or state['advisory_cleanup_unconfirmed'] is not False):
+            raise PermissionError('local action unavailable')
+        self._require_idle()
+        with self._halt_lock:
+            if (self._closed or self._faulted or self._halt_generation != generation
+                    or self._council_active or self._operator_active
+                    or self._browser_active or self._advisory_active
+                    or not decide(action, halted=self.is_set()).allowed):
+                raise PermissionError('local action unavailable')
+            setattr(self, slots[action], True)
+
     def council_action(self,action,plan_id):
         """Explicit owner-thread local action for an exact saved scenario.
 
@@ -692,7 +720,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             raise PermissionError("Council unavailable while halted or faulted")
         if type(action) is not str or action not in ("inspect","register","run_once","history","advisory_status"):
             raise ValueError("unsupported Council action")
-        self._council_active=True
+        self._reserve_local_action(Action.EVALUATE)
         try:
             adapter=ScenarioCouncil(self._directory,halt_check=self.is_set,clock=self._clock)
             operations={"inspect":adapter.inspect,"register":adapter.register,
@@ -1097,7 +1125,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                 raise PermissionError("explicit local archive confirmation required")
             return self._followup_archive_action(action.removeprefix("followup_"),plan_id,**inputs)
         from .operator_scenarios import OperatorScenario
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             adapter=OperatorScenario(self._directory,halt_check=self.is_set,clock=self._clock)
             operations={"prepare":adapter.prepare,"save":adapter.save,"save_reviewed":adapter.save_reviewed,
@@ -1124,7 +1152,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .correspondence_workspace import preview_followup_snapshot
         from .diplomat_archive import DraftArchive
         from .runtime_followup import run_followup_action
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             def permit():
                 self._require_owner()
