@@ -274,7 +274,10 @@ class AccountVault:
         value = _decode_record(_crypt(data, False), kind)
         return _validate_zoho(value) if kind == "zoho" else value
 
-    def save(self, kind, value):
+    def save(self, kind, value, *, before_replace=None):
+        """Optionally recheck a trusted raising permit after staging the record."""
+        if before_replace is not None and not callable(before_replace):
+            raise ValueError("Invalid protected record publication permit.")
         path = self.path(kind)
         if type(value) is not dict:
             raise ValueError("Invalid protected account value.")
@@ -296,6 +299,8 @@ class AccountVault:
                 temp.unlink(missing_ok=True)
                 raise
         try:
+            if before_replace is not None:
+                before_replace()
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
