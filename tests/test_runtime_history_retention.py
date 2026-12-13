@@ -1,6 +1,7 @@
 """Owner-bound retention admission, using a mocked protected vault."""
 import unittest
 from pathlib import Path
+from threading import Lock, current_thread
 from unittest.mock import Mock, patch
 
 from nexus_exchange.runtime_guard import RuntimeGuard
@@ -11,6 +12,19 @@ class RuntimeHistoryRetentionTests(unittest.TestCase):
         self.guard = object.__new__(RuntimeGuard)
         self.guard._directory = Path('owned-fixture-directory')
         self.guard._require_idle = Mock()
+        # These isolated facade tests bypass __init__; initialize every
+        # reservation field used by the real Governor methods.
+        self.guard._halt_lock = Lock()
+        self.guard._halt_generation = 0
+        self.guard._closed = False
+        self.guard._owner_thread = current_thread()
+        self.guard._lock = Mock(closed=False)
+        self.guard._council_active = False
+        self.guard._operator_active = False
+        self.guard._browser_active = False
+        self.guard._advisory_active = False
+        self.guard.events = Mock()
+        self.guard.events.read.return_value = []
         self.guard._faulted = False
         self.guard.is_set = Mock(return_value=False)
         self.guard.status = Mock(return_value={'state': 'offline_ready',
@@ -41,6 +55,9 @@ class RuntimeHistoryRetentionTests(unittest.TestCase):
         self.vault.return_value.apply_retention.assert_called_once_with(**self.scope,
             expected_plan_sha256='a' * 64, confirmed=True)
         self.assertIs(result, self.vault.return_value.apply_retention.return_value)
+        self.assertFalse(self.guard._operator_active)
+        with self.assertRaises(PermissionError):
+            self.vault.call_args.kwargs['permit']()
         self.guard.is_set.return_value = True
         with self.assertRaises(PermissionError):
             self.vault.call_args.kwargs['permit']()

@@ -1,6 +1,7 @@
 """Admission tests for the owner-only offline transaction history boundary."""
 import unittest
 from pathlib import Path
+from threading import Lock, current_thread
 from unittest.mock import Mock, patch
 
 from nexus_exchange.runtime_guard import RuntimeGuard
@@ -12,6 +13,19 @@ class RuntimeTransactionHistoryTests(unittest.TestCase):
         self.runtime = object.__new__(RuntimeGuard)
         self.runtime._directory = Path('owned-fixture-directory')
         self.runtime._require_idle = Mock()
+        # These isolated facade tests bypass __init__; initialize every
+        # reservation field used by the real Governor methods.
+        self.runtime._halt_lock = Lock()
+        self.runtime._halt_generation = 0
+        self.runtime._closed = False
+        self.runtime._owner_thread = current_thread()
+        self.runtime._lock = Mock(closed=False)
+        self.runtime._council_active = False
+        self.runtime._operator_active = False
+        self.runtime._browser_active = False
+        self.runtime._advisory_active = False
+        self.runtime.events = Mock()
+        self.runtime.events.read.return_value = []
         self.runtime._faulted = False
         self.runtime.is_set = Mock(return_value=False)
         self.runtime.status = Mock(return_value={'state': 'offline_ready',
@@ -30,6 +44,9 @@ class RuntimeTransactionHistoryTests(unittest.TestCase):
                                                          retrieved_at=None, confirmed=True)
         self.vault.return_value.record.assert_called_once_with([b'fixture'], award_id='fixture', retrieved_at=None)
         self.assertIs(result, self.vault.return_value.record.return_value)
+        self.assertFalse(self.runtime._operator_active)
+        with self.assertRaises(PermissionError):
+            self.vault.call_args.kwargs['permit']()
 
     def test_exact_confirmation_required(self):
         for value in (None, False, 1, 'true'):
