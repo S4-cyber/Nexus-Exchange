@@ -226,6 +226,99 @@ class RuntimeGuardTests(unittest.TestCase):
                     guard.operator_action("history", "unused", draft_id="a"*64)
             self.assertFalse(guard._operator_active)
 
+    def test_corporate_reservations_deny_halt_during_status(self):
+        from threading import Thread
+        from nexus_exchange.atlas_sec_candidate import CandidatePreview
+        key = "a"*64
+        preview = CandidatePreview(None, None, "", None, "", (key,))
+        cases = (
+            ("nexus_exchange.deliverable_files.read_selected_csv",
+             lambda g: g.council_corporate_plan_summaries(
+                 preview=preview, compiled_path=None, confirmed=True)),
+            ("nexus_exchange.council_corporate_context.build_council_corporate_context",
+             lambda g: g.council_corporate_context(key, preview=preview,
+                 supplier_key=key, compiled_path=None, declaration_path=None, confirmed=True)),
+            ("nexus_exchange.operator_scenarios.OperatorScenario",
+             lambda g: g.council_corporate_correspondence(key, preview=preview,
+                 supplier_key=key, compiled_path=None, declaration_path=None,
+                 draft_id=key, recipient_id=key, confirmed=True)),
+        )
+        for target, invoke in cases:
+            with self.subTest(target=target), self.guard() as guard:
+                guard.resume()
+                for name in ("scout-leads.sqlite3", "archive.sqlite3", "owner-profile.sqlite3"):
+                    (self.directory / name).touch(exist_ok=True)
+                observed = guard.status()
+                def halt():
+                    try:
+                        guard.set()
+                    except PermissionError:
+                        pass
+                def status():
+                    worker = Thread(target=halt, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), "signal lock held during status")
+                    return observed
+                with (patch("nexus_exchange.atlas_sec_candidate.prepare_candidate_preview",
+                            return_value=preview),
+                      patch.object(guard, "status", side_effect=status),
+                      patch(target) as adapter):
+                    with self.assertRaises(PermissionError):
+                        invoke(guard)
+                    adapter.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertFalse(guard._council_active or guard._operator_active)
+
+    def test_corporate_reservations_deny_uncertain_cleanup(self):
+        from nexus_exchange.atlas_sec_candidate import CandidatePreview
+        key = "a"*64
+        preview = CandidatePreview(None, None, "", None, "", (key,))
+        with self.guard() as guard:
+            guard.resume()
+            for name in ("scout-leads.sqlite3", "archive.sqlite3", "owner-profile.sqlite3"):
+                (self.directory / name).touch(exist_ok=True)
+            with (patch("nexus_exchange.atlas_sec_candidate.prepare_candidate_preview",
+                        return_value=preview),
+                  patch.object(guard, "status", return_value=dict(
+                      state="offline_ready", advisory_cleanup_unconfirmed=None)),
+                  patch("nexus_exchange.deliverable_files.read_selected_csv") as read,
+                  patch("nexus_exchange.council_corporate_context.build_council_corporate_context") as build,
+                  patch("nexus_exchange.operator_scenarios.OperatorScenario") as adapter):
+                with self.assertRaises(PermissionError):
+                    guard.council_corporate_plan_summaries(
+                        preview=preview, compiled_path=None, confirmed=True)
+                with self.assertRaises(PermissionError):
+                    guard.council_corporate_context(key, preview=preview,
+                        supplier_key=key, compiled_path=None, declaration_path=None, confirmed=True)
+                with self.assertRaises(PermissionError):
+                    guard.council_corporate_correspondence(key, preview=preview,
+                        supplier_key=key, compiled_path=None, declaration_path=None,
+                        draft_id=key, recipient_id=key, confirmed=True)
+                read.assert_not_called()
+                build.assert_not_called()
+                adapter.assert_not_called()
+            self.assertFalse(guard._council_active or guard._operator_active)
+
+    def test_corporate_summary_reservation_drains_after_rejection(self):
+        from nexus_exchange.atlas_sec_candidate import CandidatePreview
+        preview = CandidatePreview(None, None, "", None, "", ())
+        with self.guard() as guard:
+            guard.resume()
+            def reject(*args, **kwargs):
+                self.assertTrue(guard._council_active)
+                with self.assertRaises(PermissionError):
+                    guard._reserve_local_action(Action.DRAFT)
+                raise ValueError("synthetic read failure")
+            with (patch("nexus_exchange.atlas_sec_candidate.prepare_candidate_preview",
+                        return_value=preview),
+                  patch("nexus_exchange.deliverable_files.read_selected_csv",
+                        side_effect=reject)):
+                with self.assertRaisesRegex(ValueError, "synthetic read failure"):
+                    guard.council_corporate_plan_summaries(
+                        preview=preview, compiled_path=None, confirmed=True)
+            self.assertFalse(guard._council_active or guard._operator_active)
+
     def test_corporate_context_declined_or_halted_before_inspection(self):
         with self.guard() as guard:
             with patch("nexus_exchange.runtime_guard.ScenarioCouncil.inspect_read_only") as inspect:

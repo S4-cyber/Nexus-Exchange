@@ -794,7 +794,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                 preview.receipt, preview.report, preview.declared_cik,
                 preview.qualification, preview.declaration_sha256):
             raise ValueError("ATLAS_CANDIDATE_PREVIEW_INVALID")
-        self._council_active = True
+        self._reserve_local_action(Action.EVALUATE)
         try:
             def permit():
                 self._require_owner()
@@ -909,7 +909,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                 or supplier_key not in canonical.supplier_keys):
             raise ValueError("ATLAS_CANDIDATE_PREVIEW_INVALID")
 
-        self._council_active = True
+        self._reserve_local_action(Action.EVALUATE)
         try:
             latest = None
 
@@ -1034,7 +1034,7 @@ class RuntimeGuard(OwnerRuntimeReview):
 
         def recall():
             permit()
-            self._operator_active = True
+            self._reserve_local_action(Action.DRAFT)
             try:
                 adapter = OperatorScenario(self._directory, halt_check=halted,
                                            clock=self._clock)
