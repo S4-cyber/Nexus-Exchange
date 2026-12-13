@@ -26,6 +26,73 @@ class RuntimeGuardTests(unittest.TestCase):
     def guard(self):
         return RuntimeGuard(self.directory,clock=lambda:self.now)
 
+    def test_service_reservation_denies_halt_during_status(self):
+        from threading import Thread
+        cases = (
+            ("nexus_exchange.knowledge_broker.run_knowledge_action",
+             lambda guard: guard.knowledge_action("list", "unused", role="Council", confirmed=True)),
+            ("nexus_exchange.quote_history_store.local_history_action",
+             lambda guard: guard.quote_history_action("list", "unused")),
+        )
+        for target, invoke in cases:
+            with self.subTest(target=target), self.guard() as guard:
+                guard.resume()
+                observed = guard.status()
+                def halt():
+                    try:
+                        guard.set()
+                    except PermissionError:
+                        pass
+                def status():
+                    worker = Thread(target=halt, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), "signal lock held during status")
+                    return observed
+                with patch.object(guard, "status", side_effect=status), patch(target) as adapter:
+                    with self.assertRaises(PermissionError):
+                        invoke(guard)
+                    adapter.assert_not_called()
+                self.assertTrue(guard.is_set())
+                self.assertFalse(guard._operator_active)
+
+    def test_csv_reservation_denies_uncertain_cleanup_and_unconfirmed_work(self):
+        with self.guard() as guard:
+            guard.resume()
+            for cleanup in (None, True):
+                with (self.subTest(cleanup=cleanup),
+                      patch.object(guard, "status", return_value=dict(
+                          state="offline_ready", advisory_cleanup_unconfirmed=cleanup)),
+                      patch.object(guard, "_csv_scoped") as produce):
+                    with self.assertRaises(PermissionError):
+                        guard.produce_csv_deliverable("unused", raw=b"", specification={}, confirmed=True)
+                    produce.assert_not_called()
+                    self.assertFalse(guard._operator_active)
+            with patch.object(guard, "status") as status:
+                with self.assertRaises(PermissionError):
+                    guard.produce_csv_deliverable("unused", raw=b"", specification={}, confirmed=False)
+                status.assert_not_called()
+
+    def test_csv_reservation_drains_on_success_and_failure(self):
+        with self.guard() as guard:
+            guard.resume()
+            def invoke():
+                return guard.produce_csv_deliverable("unused", raw=b"", specification={}, confirmed=True)
+            with patch.object(guard, "_csv_scoped") as produce:
+                def fail(*args, **kwargs):
+                    self.assertTrue(guard._operator_active)
+                    raise RuntimeError("synthetic failure")
+                produce.side_effect = fail
+                with self.assertRaisesRegex(RuntimeError, "synthetic failure"):
+                    invoke()
+                self.assertFalse(guard._operator_active)
+                def success(*args, **kwargs):
+                    self.assertTrue(guard._operator_active)
+                    return {"external_authority": False}
+                produce.side_effect = success
+                self.assertEqual(invoke(), {"external_authority": False})
+                self.assertFalse(guard._operator_active)
+
     def test_browser_reservation_denies_halt_during_status(self):
         from threading import Thread
         cases = (

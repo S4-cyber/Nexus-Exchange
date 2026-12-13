@@ -1187,7 +1187,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             raise PermissionError("Knowledge unavailable or unconfirmed")
         from .knowledge_broker import run_knowledge_action
         from .shared_knowledge import KnowledgeVault
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             def permit():
                 self._require_owner()
@@ -1222,7 +1222,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .quote_history_recall import build_recall, validate_recall_request
         if action=="recall":
             validate_recall_request(plan_id,inputs["scope_sha256"],inputs["limit"])
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             def permit():
                 self._require_owner()
@@ -1286,7 +1286,7 @@ class RuntimeGuard(OwnerRuntimeReview):
     def produce_csv_deliverable(self,plan_id,*,raw,specification,confirmed=None,source_format="UTF8_CSV",operation="PRESERVE",right_raw=None):
         """One explicit local, bounded work sample for an exact saved plan."""
         self._csv_ready(confirmed)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             return self._csv_scoped(plan_id,raw,specification,source_format=source_format,operation=operation,right_raw=right_raw)
         finally:
@@ -1296,7 +1296,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                                       raw,confirmed=None,right_raw=None):
         """Explicit transient local sample from caller-supplied authorized bytes."""
         self._csv_ready(confirmed)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             return self._scoped_service_sample(plan_id,context,requirements,expected_scope,
                                                raw=raw,right_raw=right_raw)
@@ -1311,7 +1311,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         self._require_idle()
         if self._faulted or self.is_set():
             raise PermissionError("Operator unavailable while halted or faulted")
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             snapshot=self._csv_snapshot(plan_id)
             review=RankingWorkspace(self._directory,halt_check=self.is_set,
@@ -1330,7 +1330,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                                      source_path,right_source_path=None,confirmed=None):
         """Read only explicitly selected local files after fresh scoped preflight."""
         self._csv_ready(confirmed)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             return self._scoped_service_sample(plan_id,context,requirements,expected_scope,
                 file_paths=(source_path,right_source_path))
@@ -1345,7 +1345,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .deliverable_files import preview_pins, publish_new_csv
         self._csv_ready(confirmed)
         pinned=checked_export_pins(expected_pins)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             result=self._scoped_service_sample(plan_id,context,requirements,expected_scope,
                 file_paths=(source_path,right_source_path))
@@ -1376,7 +1376,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .digital_deliverable import build_contract
         self._csv_ready(confirmed)
         pinned=checked_export_pins(expected_pins)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             result=self._scoped_service_sample(plan_id,context,requirements,expected_scope,
                 file_paths=(source_path,right_source_path))
@@ -1472,7 +1472,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .deliverable_files import read_selected_csv, publish_new_csv, preview_pins
         from .checklist_store import _hash
         from hashlib import sha256
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             snapshot=self._csv_snapshot(plan_id)
             if action in ("export","register"):
@@ -1531,7 +1531,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         from .deliverable_obligations import ObligationStore, NOTE_KINDS
         from .checklist_store import _hash
         _hash(plan_id)
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             path=self._directory/"operator-obligations.sqlite3"
             if action=="list" and not os.path.lexists(path):
@@ -1580,7 +1580,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         _hash(plan_id)
         if action in ("create","payment") and confirmed is not True:
             raise PermissionError("explicit local simulation confirmation required")
-        self._operator_active=True
+        self._reserve_local_action(Action.DRAFT)
         try:
             path=self._directory/"operator-simulated-invoices.sqlite3"
             obligations=self._directory/"operator-obligations.sqlite3"
