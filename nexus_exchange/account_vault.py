@@ -504,6 +504,21 @@ def _require_unimpersonated_thread(kernel, security):
         raise PermissionError(denied) from None
 
 
+def _require_no_restricting_sids(security, token):
+    """Reject restricting SID lists and ambiguous native results; not full token proof."""
+    denied = 'OWNER_STORAGE_ACL_PROFILE_UNAVAILABLE'
+    try:
+        query = security.IsTokenRestricted
+        query.argtypes, query.restype = [wintypes.HANDLE], wintypes.BOOL
+        ctypes.set_last_error(0)
+        result = query(token)
+        error = ctypes.get_last_error()
+        if type(result) is not int or result != 0 or type(error) is not int or error != 0:
+            raise PermissionError(denied)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        raise PermissionError(denied) from None
+
+
 def _native_profile(owner, dacl, *, protected, directory):
     """Inspect live OS-owned pointers before their caller frees the descriptor.
 
@@ -558,6 +573,7 @@ def _native_profile(owner, dacl, *, protected, directory):
         if not open_token(process(), 8, ctypes.byref(token)) or not token.value:
             raise PermissionError(denied)
         try:
+            _require_no_restricting_sids(security, token)
             class TokenUser(ctypes.Structure):
                 _fields_ = [('sid', ptr), ('attributes', dword)]
 

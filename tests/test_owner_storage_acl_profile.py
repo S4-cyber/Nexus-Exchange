@@ -165,10 +165,11 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
             out._obj.value = ctypes.addressof(acl) + 8
             return 1
         security.OpenProcessToken.side_effect = open_token
+        security.IsTokenRestricted.return_value = 0
         security.GetTokenInformation.side_effect = token_info
         security.GetAclInformation.side_effect = acl_info
         security.GetAce.side_effect = get_ace
-        def inspect(errors=(1008, 122, 1008)):
+        def inspect(errors=(1008, 0, 122, 1008)):
             with patch.object(ctypes, 'WinDLL', create=True, side_effect=[kernel, security]), patch.object(
                     ctypes, 'set_last_error', create=True), patch.object(
                     ctypes, 'get_last_error', create=True, side_effect=errors):
@@ -187,7 +188,7 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
         security.GetAce.side_effect = get_ace
         kernel.CloseHandle.reset_mock()
         with self.assertRaises(PermissionError):
-            inspect((1008, 122, 5))
+            inspect((1008, 0, 122, 5))
         kernel.CloseHandle.assert_called_once()
         kernel.CloseHandle.reset_mock()
         security.OpenProcessToken.reset_mock()
@@ -195,6 +196,10 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
             inspect((5,))
         security.OpenProcessToken.assert_not_called()
         kernel.CloseHandle.assert_not_called()
+        security.IsTokenRestricted.return_value = 1
+        with self.assertRaises(PermissionError):
+            inspect((1008, 0))
+        kernel.CloseHandle.assert_called_once()
 
 
 class ThreadTokenTests(unittest.TestCase):
@@ -237,6 +242,29 @@ class ThreadTokenTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 vault._require_unimpersonated_thread(kernel, security)
         kernel.CloseHandle.assert_not_called()
+
+
+class RestrictedTokenTests(unittest.TestCase):
+    def test_query_result_and_error_must_be_unambiguous(self):
+        for result, error, allowed in ((0, 0, True), (1, 0, False), (0, 5, False), (0, 6, False), (None, 0, False), (False, 0, False), (0, None, False)):
+            with self.subTest(result=result, error=error):
+                security = Mock()
+                security.IsTokenRestricted.return_value = result
+                with patch.object(ctypes, 'set_last_error', create=True) as clear, patch.object(ctypes, 'get_last_error', create=True, return_value=error):
+                    if allowed:
+                        self.assertIsNone(vault._require_no_restricting_sids(security, 42))
+                    else:
+                        with self.assertRaises(PermissionError):
+                            vault._require_no_restricting_sids(security, 42)
+                    clear.assert_called_once_with(0)
+                    security.IsTokenRestricted.assert_called_once_with(42)
+
+    def test_native_query_exception_denies(self):
+        security = Mock()
+        security.IsTokenRestricted.side_effect = OSError('synthetic')
+        with patch.object(ctypes, 'set_last_error', create=True):
+            with self.assertRaises(PermissionError):
+                vault._require_no_restricting_sids(security, 42)
 
 
 class NativeTokenBufferTests(unittest.TestCase):
@@ -285,6 +313,7 @@ class NativeTokenBufferTests(unittest.TestCase):
         kernel.CloseHandle.return_value = 1
         security.OpenThreadToken.side_effect = open_thread
         security.OpenProcessToken.side_effect = open_token
+        security.IsTokenRestricted.return_value = 0
         security.GetTokenInformation.side_effect = token_info
         security.IsValidSid.return_value = 1
         security.GetLengthSid.return_value = len(OWNER)
