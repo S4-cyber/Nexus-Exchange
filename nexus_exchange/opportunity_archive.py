@@ -283,7 +283,14 @@ class OpportunityArchive:
         if opportunity_keys == ():
             return ()
         result=[]
-        query="""SELECT opportunity_key,retrieved_at,
+        # Bound all projected fields before materializing corrupt rows.
+        # Keep filtering/order on the stored identities and reject, not skip,
+        # an invalid selected row. Canonical re-encoding still decides validity.
+        query="""SELECT
+            CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+                THEN opportunity_key ELSE NULL END,
+            CASE WHEN typeof(retrieved_at)='text' AND length(CAST(retrieved_at AS BLOB))<=64
+                THEN retrieved_at ELSE NULL END,
             CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
                 THEN payload ELSE NULL END
             FROM main.observations_v1"""
@@ -294,7 +301,7 @@ class OpportunityArchive:
         query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
         rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
-            if payload is None:
+            if key is None or stamp is None or payload is None:
                 raise ValueError("invalid stored observation")
             try:
                 data=json.loads(payload)

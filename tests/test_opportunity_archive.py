@@ -130,6 +130,42 @@ class ArchiveTests(unittest.TestCase):
                             archive.recent(now=NOW)
                         decode.assert_not_called()
 
+    def test_corrupt_identity_projection_rejected_before_json_decode(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            original = archive.db.execute(
+                "SELECT opportunity_key,retrieved_at FROM main.observations_v1").fetchone()
+            for column, position, valid in (("opportunity_key", 0, original[0]),
+                                             ("retrieved_at", 1, original[1])):
+                for bad in ("9" * (MAX_PAYLOAD_BYTES + 1),
+                            "😀" * 65, sqlite3.Binary(valid.encode("ascii"))):
+                    with self.subTest(column=column, kind=type(bad)):
+                        archive.db.execute(
+                            f"UPDATE main.observations_v1 SET {column}=?", (bad,))
+                        projected = []
+                        def capture(cursor, row):
+                            projected.append(row)
+                            return row
+                        archive.db.row_factory = capture
+                        try:
+                            with patch("nexus_exchange.opportunity_archive.json.loads",
+                                       side_effect=AssertionError("must not decode")) as decode:
+                                with self.assertRaisesRegex(ValueError, "invalid stored observation"):
+                                    archive.recent(now=NOW)
+                                decode.assert_not_called()
+                            self.assertEqual(len(projected), 1)
+                            self.assertIsNone(projected[0][position])
+                            if column == "retrieved_at":
+                                with self.assertRaisesRegex(ValueError, "invalid stored observation"):
+                                    archive.history_for(original[0], now=NOW)
+                                self.assertIsNone(projected[-1][position])
+                        finally:
+                            archive.db.row_factory = None
+                            archive.db.execute(
+                                f"UPDATE main.observations_v1 SET {column}=?", (valid,))
+            self.assertEqual(archive.recent(now=NOW)[0].observation, item)
+
     def test_corrupt_payload_shape_and_depth_fail_closed(self):
         item = observation()
         with OpportunityArchive(":memory:") as archive:
