@@ -128,3 +128,65 @@ class RecoveryConsentTests(TestCase):
             self.consume(token)
         with self.assertRaises(PermissionError):
             self.consume(token)
+
+    def test_initial_state_latency_charged_before_halt_or_preview(self):
+        def slow_state():
+            self.tick += 30_000_000_000
+            return self.revision
+        self.bridge._state = slow_state
+        with patch.object(self.bridge, '_halted', return_value=True) as halted:
+            with self.assertRaises(PermissionError):
+                self.prepare()
+            halted.assert_not_called()
+        self.preview.assert_not_called()
+
+    def test_initial_halt_latency_charged_before_preview(self):
+        def slow_halt():
+            self.tick += 30_000_000_000
+            return True
+        self.bridge._halted = slow_halt
+        with self.assertRaises(PermissionError):
+            self.prepare()
+        self.preview.assert_not_called()
+
+    def test_clock_regression_during_initial_state_read_denies(self):
+        def regressed_state():
+            self.tick -= 1
+            return self.revision
+        self.bridge._state = regressed_state
+        with self.assertRaises(PermissionError):
+            self.prepare()
+        self.preview.assert_not_called()
+
+    def test_expired_consume_does_not_call_state_or_halt(self):
+        token = self.prepare()
+        self.tick += 30_000_000_000
+        with patch.object(self.bridge, '_state', return_value=1) as state, \
+                patch.object(self.bridge, '_halted', return_value=True) as halted:
+            with self.assertRaises(PermissionError):
+                self.consume(token)
+            state.assert_not_called()
+            halted.assert_not_called()
+        self.recover.assert_not_called()
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_final_transaction_halt_latency_denies(self):
+        token = self.prepare()
+        def slow_halt():
+            self.tick += 30_000_000_000
+            return True
+        # The bridge deliberately sanitizes callback errors, so separately
+        # record whether the last gate actually rejected the late sample.
+        observed = []
+        def record_gate(*args, **kw):
+            self.assertIs(kw['halted_check'](), True)
+            self.bridge._halted = slow_halt
+            observed.append(kw['containment_check']())
+            raise PermissionError('fixture denied')
+        self.recover.side_effect = record_gate
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.assertEqual(observed, [False])
+        with self.assertRaises(PermissionError):
+            self.consume(token)

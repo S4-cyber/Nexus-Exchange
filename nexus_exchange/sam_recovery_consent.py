@@ -60,22 +60,44 @@ class RecoveryConsent:
         self._require_owner()
         self._pending = None
 
-    def _sample(self):
-        revision, tick = self._state(), self._clock()
-        if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
-                or type(tick) is not int or tick < 0 or self._halted() is not True):
-            raise PermissionError(_DENIED)
-        return revision, tick
+    @staticmethod
+    def _within(created, previous, tick):
+        return (type(tick) is int and previous <= tick
+                and 0 <= tick - created < _LIFETIME_NS)
 
-    def _checks(self, revision, created):
-        last = created
+    def _sample(self, created, entered):
+        revision, stamp = self._state(), self._clock()
+        if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
+                or not self._within(created, entered, stamp)
+                or self._halted() is not True):
+            raise PermissionError(_DENIED)
+        checked = self._clock()
+        if not self._within(created, stamp, checked):
+            raise PermissionError(_DENIED)
+        return revision, checked
+
+    def _checks(self, revision, created, checked):
+        last = checked
+        denied = False
 
         def valid():
-            nonlocal last
-            current, tick = self._sample()
-            if current != revision or not last <= tick < created + _LIFETIME_NS:
+            nonlocal last, denied
+            if denied:
+                return False
+            # Reject expiry or rollback before invoking either coordinator
+            # callback. Every observed failure is terminal for this preview.
+            denied = True
+            entered = self._clock()
+            if not self._within(created, last, entered):
+                return False
+            try:
+                current, tick = self._sample(created, entered)
+            except PermissionError:
+                return False
+            if current != revision:
                 return False
             last = tick
+            denied = False
             return True
 
         return valid
@@ -85,8 +107,11 @@ class RecoveryConsent:
         self._pending = None
         self._busy = True
         try:
-            revision, created = self._sample()
-            valid = self._checks(revision, created)
+            created = self._clock()
+            if type(created) is not int or created < 0:
+                raise PermissionError(_DENIED)
+            revision, checked = self._sample(created, created)
+            valid = self._checks(revision, created, checked)
             attempt = self._claimed_attempt
             preview = dict(preview_interruption(self._budget, now, halted_check=valid,
                                                 claimed_attempt=attempt))
