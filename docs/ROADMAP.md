@@ -3398,3 +3398,5 @@ Backup inspection now verifies five connection settings and probes only required
 - Next critical path: successor Windows/Python verification, complete backup/restore and reference coverage design, owner authenticated enrollment and recovery, independent offline lifecycle and owner-machine installation. No automatic deletion. Formal acceptance 0/42.
 
 - 2026-12-14: E18/E19/E31/E38/E40 combined archive observation validation candidate and predecessor CI evidence: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#combined-opportunity-observation-validation-e18e19e31e38e40-review-candidate-2026-12-14). Successor CI pending; no removal or accepted gates (0/42).
+
+- 2026-12-14: E18/E19/E31/E38/E40 combined process lineage validation candidate and verified predecessor CI: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#combined-process-lineage-validation-e18e19e31e38e40-review-candidate-2026-12-14). No archive removal; successor CI and independent acceptance pending (0/42).

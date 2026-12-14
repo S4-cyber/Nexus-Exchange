@@ -182,3 +182,40 @@ Python >=3.11, JSON dependencies not adopted. Vercel Hobby linkage and
 healthy Supabase project inspected read-only; no cloud writes. Skills listing
 empty; no Coder/TinyFish/Context7/Firecrawl needed for standard-library local
 validation. No added spend or authority.
+
+
+## Combined process lineage validation (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+V2 now verifies recorded process lineage in the same query-only transaction as
+canonical observations. It permits legacy absence of the lineage table or
+unlinked observations, but rejects an unexpected lineage object, mutation
+hooks, malformed or oversized identifiers, inconsistent release-derived
+keys, orphan references, duplicate identities, and over-capacity process
+scopes. All projected values are byte-bounded; iteration is limited to the
+existing observation ceiling plus one. No additional tables, dependencies,
+repair, deletion, source authentication, reference completeness, or authority.
+V1 remains unchanged. OCDS 1.1.5 [release identifier guidance](https://standard.open-contracting.org/latest/en/schema/identifiers/)
+confirms process-scoped release IDs; existing repository identity algorithm
+reused, no upstream code imported.
+
+Exact predecessor 08d1d4daf3b32a9fc8cdd3ddf79bf3c1285fb7a6 passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49393376451),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49393376736)
+and [push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49393362601).
+Windows logs: 3528 collected, 3525 passed, 3 skipped; source security and four
+packaged smoke tests passed. Checkout tree a0a2e22591523e73456cce2680a5155609afe211
+matches head. [Unsigned preview artifact 16809314972](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49393376451/artifacts/16809314972),
+14933216 bytes, GitHub-reported SHA256
+7b1485820b0d2b3781d9fa5b83dac58cbe3629affae43d1005090f58a525a486;
+not independently downloaded. No owner-machine or independent acceptance.
+
+Isolated SQLite harness with extracted identity functions and a no-op
+predecessor adapter: eight failing assertions before implementation, nine
+passing methods after (0.007s), Python 3.10 grammar passed. Six production-path
+methods added; full checkout DNS failure prevents local integrated execution.
+Hosted successor CI required. Formal gates 0/42. Frozen candidates preserved.
+Operative #116 and Exchange #2/adaptation/H01-H08 reviewed, no port; OCDSkit
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause requires Python >=3.11,
+not adopted. Vercel Hobby and healthy Supabase Nexus read-only checks; skills
+catalogue empty. No new cloud writes, spending or commercial authority.
+Next: durable pin/reference inventory, exact-state backup/restore evidence,
+protected owner enrollment, independent offline and owner-machine acceptance.

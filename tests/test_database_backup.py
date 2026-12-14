@@ -701,5 +701,47 @@ class DatabaseBackupTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(),damaged)
 
 
+    def test_v2_lineage_preservation_and_rehashed_corruption(self):
+        import sqlite3
+        from contextlib import closing
+        from hashlib import sha256
+        from nexus_exchange.database_backup import _manifest, _json
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+        from test_opportunity_archive import observation
+        path = self.source / "archive.sqlite3"
+        with OpportunityArchive(path) as archive:
+            archive.record_for_process("test", "ocds-test-1", {"r1": observation()})
+        valid = path.read_bytes()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE process_lineage_v1 SET release_id='other'")
+            db.commit()
+        invalid = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "archive lineage"):
+            self.create(build_id="b"*40)
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(path.read_bytes(), invalid)
+        path.write_bytes(valid)
+        manifest = self.create(build_id="b"*40)
+        self.assertEqual(verify_backup(self.backup), manifest)
+        restore_backup(self.backup, self.dest, confirmed=True)
+        self.assertEqual((self.dest / "archive.sqlite3").read_bytes(), valid)
+        target = self.backup / "archive.sqlite3"
+        with closing(sqlite3.connect(target)) as db:
+            db.execute("UPDATE process_lineage_v1 SET release_id='other'")
+            db.commit()
+        damaged = target.read_bytes()
+        entries = [dict(row, bytes=len(damaged), sha256=sha256(damaged).hexdigest())
+                   if row["name"] == "archive.sqlite3" else row for row in manifest["files"]]
+        rehashed = _manifest(entries, manifest["runtime_state"], "b"*40)
+        (self.backup / MANIFEST).write_bytes((_json(rehashed)+"\n").encode("ascii"))
+        with self.assertRaisesRegex(ValueError, "archive lineage"):
+            verify_backup(self.backup)
+        rejected = self.root / "rejected-lineage"
+        with self.assertRaisesRegex(ValueError, "archive lineage"):
+            restore_backup(self.backup, rejected, confirmed=True)
+        self.assertFalse(rejected.exists())
+        self.assertEqual(target.read_bytes(), damaged)
+
+
 if __name__=="__main__":
     unittest.main()

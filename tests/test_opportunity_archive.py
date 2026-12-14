@@ -271,3 +271,64 @@ class ObservationSnapshotTests(unittest.TestCase):
             archive.db.execute("BEGIN")
             with self.assertRaisesRegex(ValueError, "duplicate archive"):
                 validate_observation_snapshot(archive.db)
+
+
+
+class LineageSnapshotTests(unittest.TestCase):
+    def test_valid_lineage_and_legacy_absence(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record_for_process("test", "ocds-test-1", {"r1": item})
+            archive.db.execute("CREATE TEMP TABLE process_lineage_v1 (n INTEGER)")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            self.assertEqual(validate_observation_snapshot(archive.db), 1)
+            archive.db.execute("ROLLBACK")
+            archive.db.execute("PRAGMA query_only=OFF")
+            archive.db.execute("DROP TABLE main.process_lineage_v1")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            self.assertEqual(validate_observation_snapshot(archive.db), 1)
+
+    def test_invalid_and_oversized_lineage_identity(self):
+        for bad in ("other", "x" * 1025, sqlite3.Binary(b"r1"), "r#1"):
+            with self.subTest(kind=type(bad)), OpportunityArchive(":memory:") as archive:
+                archive.record_for_process("test", "ocds-test-1", {"r1": observation()})
+                archive.db.execute("UPDATE main.process_lineage_v1 SET release_id=?", (bad,))
+                archive.db.execute("PRAGMA query_only=ON")
+                archive.db.execute("BEGIN")
+                with self.assertRaisesRegex(ValueError, "archive lineage"):
+                    validate_observation_snapshot(archive.db)
+
+    def test_orphaned_lineage(self):
+        with OpportunityArchive(":memory:") as archive:
+            archive.record_for_process("test", "ocds-test-1", {"r1": observation()})
+            archive.db.execute("DELETE FROM main.observations_v1")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            with self.assertRaisesRegex(ValueError, "archive lineage reference"):
+                validate_observation_snapshot(archive.db)
+
+    def test_duplicate_lineage_without_primary_key(self):
+        with OpportunityArchive(":memory:") as archive:
+            archive.record_for_process("test", "ocds-test-1", {"r1": observation()})
+            archive.db.execute("ALTER TABLE main.process_lineage_v1 RENAME TO original_lineage")
+            archive.db.execute("CREATE TABLE main.process_lineage_v1 AS SELECT * FROM original_lineage")
+            archive.db.execute("INSERT INTO main.process_lineage_v1 SELECT * FROM original_lineage")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            with self.assertRaisesRegex(ValueError, "archive lineage reference"):
+                validate_observation_snapshot(archive.db)
+
+    def test_lineage_view_or_trigger_rejected(self):
+        for sql in (
+            ("DROP TABLE main.process_lineage_v1", "CREATE VIEW main.process_lineage_v1 AS SELECT 1"),
+            ("CREATE TRIGGER broken AFTER INSERT ON process_lineage_v1 BEGIN SELECT 1; END",),
+        ):
+            with self.subTest(sql=sql), OpportunityArchive(":memory:") as archive:
+                for statement in sql:
+                    archive.db.execute(statement)
+                archive.db.execute("PRAGMA query_only=ON")
+                archive.db.execute("BEGIN")
+                with self.assertRaisesRegex(ValueError, "archive lineage"):
+                    validate_observation_snapshot(archive.db)

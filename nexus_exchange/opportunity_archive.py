@@ -157,6 +157,50 @@ def _decode_stored_observation(key,stamp,payload):
     return item
 
 
+def validate_process_lineage_snapshot(connection, observed_keys):
+    """Validate stored lineage against already validated observation keys.
+
+    Legacy missing lineage is permitted; no source truth or coverage claim.
+    """
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if type(observed_keys) is not set or len(observed_keys) > MAX_ROWS:
+        raise ValueError('invalid archive lineage observation scope')
+    objects = connection.execute("""SELECT type, name COLLATE BINARY='process_lineage_v1'
+        FROM main.sqlite_master WHERE name COLLATE NOCASE='process_lineage_v1' LIMIT 2""").fetchall()
+    if not objects:
+        return 0
+    if objects != [('table', 1)]:
+        raise ValueError('invalid archive lineage schema')
+    if connection.execute("""SELECT 1 FROM main.sqlite_master
+        WHERE type='trigger' AND tbl_name COLLATE NOCASE='process_lineage_v1' LIMIT 1""").fetchone() is not None:
+        raise ValueError('archive lineage mutation hooks not permitted')
+    seen = set()
+    scopes = {}
+    for key, publisher, ocid, release_id in connection.execute("""SELECT
+        CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+            THEN opportunity_key END,
+        CASE WHEN typeof(publisher)='text' AND length(CAST(publisher AS BLOB))<=400
+            THEN publisher END,
+        CASE WHEN typeof(ocid)='text' AND length(CAST(ocid AS BLOB))<=1024 THEN ocid END,
+        CASE WHEN typeof(release_id)='text' AND length(CAST(release_id AS BLOB))<=1024 THEN release_id END
+        FROM main.process_lineage_v1 LIMIT ?""", (MAX_ROWS + 1,)):
+        try:
+            if _text(publisher, 100) != publisher or _text(ocid, 256) != ocid:
+                raise ValueError('noncanonical process scope')
+            expected = _opportunity_key(publisher, release_identity(publisher, {'ocid': ocid, 'id': release_id}))
+        except ValueError as exc:
+            raise ValueError('invalid archive lineage identity') from exc
+        if key != expected or key not in observed_keys or key in seen:
+            raise ValueError('invalid archive lineage reference')
+        seen.add(key)
+        scope = (publisher, ocid)
+        scopes[scope] = scopes.get(scope, 0) + 1
+        if scopes[scope] > MAX_BATCH:
+            raise ValueError('archive lineage capacity review required')
+    return len(seen)
+
+
 def validate_observation_snapshot(connection):
     """Validate every bounded observation, not source truth or reference coverage."""
     if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
@@ -175,6 +219,7 @@ def validate_observation_snapshot(connection):
         seen.add(identity)
     if len(seen) != count:
         raise ValueError('archive observation count mismatch')
+    validate_process_lineage_snapshot(connection, {key for key, _ in seen})
     return count
 
 
