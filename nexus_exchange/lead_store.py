@@ -137,7 +137,7 @@ def _project(fmt,lead,hashes,truncated):
         if payload["award_metadata"]["recipient"]!=op.title:
             raise ValueError("award recipient mismatch")
     if "source_description_excerpt" in lead:
-        if source not in ("canada", "uk_tender", "uk_contracts"):
+        if source not in ("canada", "uk_tender", "uk_contracts", "ted"):
             raise ValueError("description excerpt not supported for this source")
         excerpt=_text(lead["source_description_excerpt"],MAX_EXCERPT)
         if source_excerpt(excerpt)!=excerpt:

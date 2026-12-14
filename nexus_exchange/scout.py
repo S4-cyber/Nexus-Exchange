@@ -167,9 +167,14 @@ def source_excerpt(text):
 
 def render_notice(lead):
     excerpt = lead.get("source_description_excerpt")
+    missing = "No source description excerpt is saved. Consult the official notice for the actual requirements."
+    if lead["source"] == "sam":
+        missing += " SAM.gov provides a separate authenticated description endpoint; automatic retrieval is not enabled."
+    if lead["source"] == "usaspending":
+        missing = "Historical award information, not a current solicitation. No new procurement requirement is established."
     return "\n\n".join((
         lead["title"],
-        "WHAT THE NOTICE SAYS\n" + (excerpt or "No source description excerpt is saved. Only the published title is available; consult the official notice for the actual requirements."),
+        "WHAT THE NOTICE SAYS (SOURCE EXCERPT, NOT COMPLETE REQUIREMENTS)\n" + (excerpt or missing),
         "SOURCE\n" + lead["source"] + " · " + lead["notice_id"] + "\n" + lead["source_url"],
         "Reported deadline: " + (lead.get("deadline") or lead.get("earliest_deadline_date") or "Not verified"),
         "Latest saved observation: " + lead["retrieved_at"],

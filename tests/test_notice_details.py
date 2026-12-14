@@ -6,7 +6,8 @@ from unittest.mock import Mock
 from nexus_exchange.scout import plain_source_text, source_excerpt, render_notice
 from nexus_exchange import canada_search
 from nexus_exchange.lead_store import LeadStore, ResultChangedError
-from nexus_exchange import fts_search, cf_search
+from nexus_exchange import fts_search, cf_search, ted_search
+import test_ted_search as ted
 import test_fts_search as fts
 import test_cf_search as cf
 from nexus_exchange.scout import _opportunity_key
@@ -104,6 +105,41 @@ class NoticeDetailsTests(unittest.TestCase):
                     with self.assertRaises(PermissionError):
                         store.resolve_notice(source, notice_id, now=NOW, halted=True)
             self.assertEqual(path.read_bytes(), before)
+
+    def test_ted_procedure_excerpt_and_archive_handoff(self):
+        raw = ted.notice(**{"description-proc": {"fra": ["Autre"], "eng": ["<p>Supply 20 pounds of steel.</p>"]}})
+        transport = Mock(return_value=(200, ted.page([raw])))
+        report = ted_search.search(ted.QUERY, approved=True, halt_check=lambda: False,
+                                   clock=lambda: NOW, transport=transport)
+        transport.assert_called_once()
+        self.assertIn("description-proc", transport.call_args.args[0]["fields"])
+        self.assertEqual(report["leads"][0]["source_description_excerpt"], "Supply 20 pounds of steel.")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "notices.sqlite3"
+            with LeadStore(path) as store:
+                store.record(report, now=NOW, halted=False)
+            with LeadStore.open_read_only(path) as store:
+                row = store.resolve_notice("ted", raw["publication-number"], now=NOW, halted=False)
+                self.assertIn("Supply 20 pounds of steel.", render_notice(row))
+                self.assertIn("NOT COMPLETE REQUIREMENTS", render_notice(row))
+                self.assertFalse(row["external_authority"])
+                self.assertEqual(store.browse(now=NOW, query="20 pounds", halted=False)["matched"], 1)
+
+    def test_ted_optional_description_is_bounded_and_unambiguous(self):
+        for value in (None, {}, [], 4, {"bad key": "x"}, {"eng": ["one", "two"]},
+                      {"fra": "Acier", "deu": "Stahl"}, {"eng": "Contact buyer@example.org"}):
+            with self.subTest(value=value):
+                self.assertIsNone(ted_search._procedure_excerpt(value, None))
+        self.assertEqual(ted_search._procedure_excerpt({"fra": "Acier", "deu": "Stahl"}, "fra"), "Acier")
+        self.assertEqual(ted_search._procedure_excerpt({"fra": ["Acier"]}, None), "Acier")
+        self.assertLessEqual(len(ted_search._procedure_excerpt("steel " * 10000, None)), 1000)
+
+    def test_missing_sam_and_historical_award_details_distinguished(self):
+        row = dict(title="Example", source="sam", notice_id="synthetic", source_url="https://example.org",
+                   retrieved_at=NOW.isoformat())
+        self.assertIn("separate authenticated description endpoint", render_notice(row))
+        row["source"] = "usaspending"
+        self.assertIn("not a current solicitation", render_notice(row))
 
     def test_duplicate_reference_diagnostic_preserves_rejection(self):
         transport = Mock(return_value=(200, dataset([notice(), notice()]), MODIFIED))

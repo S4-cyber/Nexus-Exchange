@@ -8,7 +8,7 @@ import re
 from time import sleep
 from .local_import import _pairs, _integer, _decimal, _constant
 from .revenue_pathways import CHECKS
-from .scout import _text, normalize
+from .scout import _text, normalize, plain_source_text, source_excerpt
 from .sam_search import SearchError
 
 HOST = "api.ted.europa.eu"
@@ -19,7 +19,7 @@ MAX_REQUESTS = 3
 MAX_BYTES = 2 * 1024 * 1024
 OPEN_TYPES = ("cn-standard", "cn-social")
 FIELDS = ("publication-number", "publication-date", "notice-title", "form-type",
-          "notice-type", "classification-cpv", "deadline-receipt-tender-date-lot")
+          "notice-type", "classification-cpv", "deadline-receipt-tender-date-lot", "description-proc")
 
 @dataclass(frozen=True, slots=True)
 class TedQuery:
@@ -90,6 +90,27 @@ def _title(value):
     language="eng" if "eng" in value else sorted(value)[0]
     return _strings(value[language],20)[0],language
 
+def _procedure_excerpt(value, title_language):
+    """Keep one unambiguous published procedure description; never merge lots."""
+    if type(value) is dict:
+        if not 1 <= len(value) <= 40 or any(type(key) is not str or
+                not re.fullmatch(r"[a-zA-Z]{2,3}", key) for key in value):
+            return None
+        if "eng" in value:
+            value = value["eng"]
+        elif title_language in value:
+            value = value[title_language]
+        elif len(value) == 1:
+            value = next(iter(value.values()))
+        else:
+            return None
+    if type(value) is list:
+        if len(value) != 1:
+            return None
+        value = value[0]
+    return source_excerpt(plain_source_text(value))
+
+
 def _calendar(value):
     # Never invent a time of day or join unassociated lot dates and times.
     if type(value) is not str or not re.fullmatch(
@@ -138,13 +159,17 @@ def _notice(raw,query,now):
     blockers=reasons+["EXACT_LOT_DEADLINE_UNVERIFIED","CURRENT_NOTICE_VERSION_UNVERIFIED",
         "REQUIREMENTS_UNVERIFIED","ELIGIBILITY_UNVERIFIED","DELIVERY_CAPABILITY_UNVERIFIED",
         "COMPENSATION_UNVERIFIED","CASH_EXPOSURE_UNKNOWN","OWNER_APPROVAL_REQUIRED"]
-    return dict(key=op.key,notice_id=number,title=title,source_url=url,
+    lead = dict(key=op.key,notice_id=number,title=title,source_url=url,
         retrieved_at=now.isoformat(),publication_date=published.isoformat() if published else None,
         deadline=None,deadline_dates=dates,earliest_deadline_date=min(parsed).isoformat() if parsed else None,
         title_language=language,notice_type=kind if type(kind) is str and kind in OPEN_TYPES else None,
         classifications=cpvs,research_candidate=not reasons,execution_eligible=False,
         external_authority=False,cash_exposure=None,blockers=blockers,
         todo=[dict(key=k,notice_id=number,instruction=t,status="needs independent evidence") for k,t in CHECKS])
+    excerpt = _procedure_excerpt(raw.get("description-proc"), language)
+    if excerpt:
+        lead["source_description_excerpt"] = excerpt
+    return lead
 
 def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     from .governor import decide_ted_read
