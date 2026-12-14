@@ -39,22 +39,32 @@ class RegistrationConsent:
         if current_thread() is not self._owner or self._busy:
             raise PermissionError(_DENIED)
 
-    def _sample(self):
+    def _sample(self, preview=None):
         self._busy = True
         try:
-            revision, stamp = self._state(), self._clock()
-            # A halt or revision change during the clock callback must not
-            # leave a stale admission sample usable.
-            current = self._state()
-            # State inspection can take time. The trusted monotonic clock
-            # must also be sampled after it completes.
-            checked = self._clock()
-            if (type(revision) is not int or type(current) is not int
-                    or current != revision or not 1 <= revision <= 1_000_000_000
-                    or type(stamp) is not int or stamp < 0
-                    or type(checked) is not int or checked < stamp):
+            # Charge the first state read to the fixed deadline too. Reject
+            # expired or regressed entry before invoking the coordinator.
+            entered = self._clock()
+            if type(entered) is not int or entered < 0:
                 raise ValueError(_DENIED)
-            return revision, stamp, checked
+            created = entered if preview is None else preview[4]
+            last = entered if preview is None else preview[5]
+            if entered < last or not 0 <= entered - created < _LIFETIME_NS:
+                raise ValueError(_DENIED)
+            revision, stamp = self._state(), self._clock()
+            if (type(revision) is not int or not 1 <= revision <= 1_000_000_000
+                    or (preview is not None and revision != preview[3])
+                    or type(stamp) is not int or stamp < entered
+                    or not 0 <= stamp - created < _LIFETIME_NS):
+                raise ValueError(_DENIED)
+            # Recheck runtime state after the clock callback, then time again.
+            current = self._state()
+            checked = self._clock()
+            if (type(current) is not int or current != revision
+                    or type(checked) is not int or checked < stamp
+                    or not 0 <= checked - created < _LIFETIME_NS):
+                raise ValueError(_DENIED)
+            return revision, entered, checked
         except Exception:
             raise PermissionError(_DENIED) from None
         finally:
@@ -78,7 +88,7 @@ class RegistrationConsent:
 
     def _fresh_stamp(self, preview):
         old_revision, created, last_checked = preview[3:]
-        revision, stamp, checked = self._sample()
+        revision, stamp, checked = self._sample(preview)
         if (revision != old_revision or stamp < last_checked
                 or not 0 <= checked - created < _LIFETIME_NS):
             raise PermissionError(_DENIED)

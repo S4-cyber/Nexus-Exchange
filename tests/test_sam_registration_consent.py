@@ -185,3 +185,77 @@ class ConsentTests(TestCase):
         self.now += 1
         with self.assertRaises(PermissionError):
             self.consume(token)
+
+
+class EntryDeadlineTests(TestCase):
+    def setUp(self):
+        self.now = 100
+        self.calls = 0
+        self.change = None
+        self.task = 'a' * 32
+        self.binding = 'b' * 64
+        self.consent = RegistrationConsent(self.state, clock=lambda: self.now)
+
+    def state(self):
+        self.calls += 1
+        if self.change is not None:
+            self.change()
+        return 4
+
+    def prepare(self):
+        return self.consent.prepare(self.task, self.binding)
+
+    def consume(self, token):
+        return self.consent.consume(token, task=self.task, binding=self.binding, confirmed=True)
+
+    def test_first_prepare_read_cannot_hide_elapsed_time(self):
+        self.change = lambda: setattr(self, 'now', 100 + 30_000_000_000)
+        with self.assertRaises(PermissionError):
+            self.prepare()
+
+    def test_expired_entry_denies_without_state_read(self):
+        token = self.prepare()
+        calls = self.calls
+        self.now += 30_000_000_000
+        self.change = lambda: setattr(self, 'now', 101)
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+        self.assertEqual(self.calls, calls)
+        self.change = None
+        self.now = 101
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_rollback_within_first_state_read(self):
+        token = self.prepare()
+        self.now = 110
+        self.change = lambda: setattr(self, 'now', 109)
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_expiry_during_first_read_skips_second_read(self):
+        token = self.prepare()
+        calls = self.calls
+        self.change = lambda: setattr(self, 'now', 100 + 30_000_000_000)
+        with self.assertRaises(PermissionError):
+            self.consent.check_freshness()
+        self.assertEqual(self.calls, calls + 1)
+        self.change = None
+        self.now = 101
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_preflight_does_not_extend_deadline(self):
+        token = self.prepare()
+        self.now = 100 + 29_999_999_999
+        self.consent.check_freshness()
+        self.now += 1
+        with self.assertRaises(PermissionError):
+            self.consume(token)
+
+    def test_valid_preview_is_local_and_one_use(self):
+        token = self.prepare()
+        self.assertEqual(self.consume(token), {'consent_matched': True,
+                          'external_authority': False, 'dispatch_enabled': False})
+        with self.assertRaises(PermissionError):
+            self.consume(token)
