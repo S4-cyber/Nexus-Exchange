@@ -14,7 +14,7 @@ from .local_import import _pairs, _integer, _decimal, _constant
 from .ocds_identity import release_identity
 from .revenue_pathways import CHECKS
 from .sam_search import SearchError
-from .scout import _text, _timestamp
+from .scout import _text, _timestamp, plain_source_text, source_excerpt
 
 HOST="www.contractsfinder.service.gov.uk"
 PATH="/Published/Notices/OCDS/Search"
@@ -127,7 +127,7 @@ def _notice(raw,query,now):
             reasons.append("REPORTED_DEADLINE_PASSED")
     except ValueError:
         reasons.append("REPORTED_DEADLINE_UNVERIFIED")
-    return dict(key=release_identity("contractsfinder.service.gov.uk",raw),
+    lead = dict(key=release_identity("contractsfinder.service.gov.uk",raw),
                 notice_id=rid,ocid=ocid,title=title,source_url=url,
                 retrieved_at=now.isoformat(),release_date=published.isoformat(),
                 tags=tags,reported_codes=codes,deadline=deadline.isoformat() if deadline else None,
@@ -138,6 +138,10 @@ def _notice(raw,query,now):
                     "COMPENSATION_UNVERIFIED","CASH_EXPOSURE_UNKNOWN","OWNER_APPROVAL_REQUIRED"],
                 todo=[dict(key=k,notice_id=rid,instruction=t,status="needs independent evidence")
                       for k,t in CHECKS])
+    excerpt = source_excerpt(plain_source_text(tender.get("description")))
+    if excerpt:
+        lead["source_description_excerpt"] = excerpt
+    return lead
 
 
 def _mark_latest(rows):

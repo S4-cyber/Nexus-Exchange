@@ -12,7 +12,7 @@ from .local_import import _pairs, _integer, _decimal, _constant
 from .ocds_identity import release_identity
 from .revenue_pathways import CHECKS
 from .sam_search import SearchError
-from .scout import _text, _timestamp
+from .scout import _text, _timestamp, plain_source_text, source_excerpt
 
 HOST = "www.find-tender.service.gov.uk"
 PATH = "/api/1.0/ocdsReleasePackages"
@@ -132,13 +132,18 @@ def _notice(raw, now):
     blockers=reasons+["COMPLETE_PROCESS_HISTORY_UNVERIFIED","CURRENT_TENDER_STATE_UNVERIFIED",
         "REQUIREMENTS_UNVERIFIED","ELIGIBILITY_UNVERIFIED","DELIVERY_CAPABILITY_UNVERIFIED",
         "COMPENSATION_UNVERIFIED","CASH_EXPOSURE_UNKNOWN","OWNER_APPROVAL_REQUIRED"]
-    return dict(key=key,notice_id=notice,ocid=ocid,title=title,source_url=url,
+    lead = dict(key=key,notice_id=notice,ocid=ocid,title=title,source_url=url,
         retrieved_at=now.isoformat(),release_date=released.isoformat(),tags=tags,
         deadline=deadline.isoformat() if deadline else None,
         research_candidate=not reasons,execution_eligible=False,external_authority=False,
         cash_exposure=None,blockers=blockers,
         todo=[dict(key=k,notice_id=notice,instruction=t,status="needs independent evidence")
               for k,t in CHECKS])
+    excerpt = source_excerpt(plain_source_text(tender.get("description")))
+    if excerpt:
+        lead["source_description_excerpt"] = excerpt
+    return lead
+
 
 def _mark_latest(rows):
     groups={}

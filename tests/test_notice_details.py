@@ -3,9 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
-from nexus_exchange.notice_details import plain_source_text, source_excerpt, render_notice
+from nexus_exchange.scout import plain_source_text, source_excerpt, render_notice
 from nexus_exchange import canada_search
-from nexus_exchange.lead_store import LeadStore
+from nexus_exchange.lead_store import LeadStore, ResultChangedError
+from nexus_exchange import fts_search, cf_search
+import test_fts_search as fts
+import test_cf_search as cf
 from nexus_exchange.scout import _opportunity_key
 from nexus_exchange.engagement import source_coverage_detail, source_failure_detail
 from nexus_exchange.activity_feed import finding_row
@@ -65,6 +68,42 @@ class NoticeDetailsTests(unittest.TestCase):
             self.assertEqual(finding_identity(row, {'canada': 'CanadaBuys'}), ('canada', 'cb-2'))
             forged = (row[0], row[1], row[2], row[3].replace('cb-2', 'cb-3'), row[4])
             self.assertIsNone(finding_identity(forged, {'canada': 'CanadaBuys'}))
+
+    def test_exact_handoff_and_description_search_across_uk_sources(self):
+        opts = dict(approved=True, halt_check=lambda: False, clock=lambda: NOW)
+        reports = []
+        for provider, fixture, source in ((fts_search, fts, "uk_tender"), (cf_search, cf, "uk_contracts")):
+            release = fixture.release()
+            release["tender"]["description"] = "<p>Supply 20 pounds of steel.</p>"
+            transport = Mock(return_value=(200, fixture.page([release])))
+            report = provider.search(fixture.QUERY, transport=transport, **opts)
+            transport.assert_called_once()
+            self.assertEqual(report["leads"][0]["source_description_excerpt"], "Supply 20 pounds of steel.")
+            reports.append((source, release["id"], report))
+            release["tender"]["description"] = "Contact buyer@example.org"
+            hidden = provider.search(fixture.QUERY, transport=Mock(return_value=(200, fixture.page([release]))), **opts)
+            self.assertNotIn("source_description_excerpt", hidden["leads"][0])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "notices.sqlite3"
+            with LeadStore(path) as store:
+                for _, _, report in reports:
+                    store.record(report, now=NOW, halted=False)
+            before = path.read_bytes()
+            with LeadStore.open_read_only(path) as store:
+                self.assertEqual(store.browse(now=NOW, query="20 pounds", halted=False)["matched"], 2)
+                for source, notice_id, _ in reports:
+                    current = store.resolve_notice(source, notice_id, now=NOW, halted=False)
+                    self.assertEqual(current["source_description_excerpt"], "Supply 20 pounds of steel.")
+                    self.assertFalse(current["external_authority"])
+                    pinned = store.resolve_notice(source, notice_id, now=NOW, halted=False,
+                        expected_observation_sha256=current["observation_sha256"])
+                    self.assertEqual(pinned, current)
+                    with self.assertRaises(ResultChangedError):
+                        store.resolve_notice(source, notice_id, now=NOW, halted=False,
+                            expected_observation_sha256="0" * 64)
+                    with self.assertRaises(PermissionError):
+                        store.resolve_notice(source, notice_id, now=NOW, halted=True)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_duplicate_reference_diagnostic_preserves_rejection(self):
         transport = Mock(return_value=(200, dataset([notice(), notice()]), MODIFIED))

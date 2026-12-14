@@ -11,8 +11,7 @@ from nexus_exchange.engagement_reports import EngagementReports
 from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
-from nexus_exchange.notice_details import render_notice
-from nexus_exchange.scout import _opportunity_key
+from nexus_exchange.scout import render_notice
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -1566,31 +1565,53 @@ def main(*, data_directory=None, gui_smoke=False):
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,
             initial_source=initial_source)
     def open_home_notice(source, notice):
-        # Exact archived provider identity, not row position or title similarity.
+        # One exact archived observation, reused by every local review handoff.
         if stop.is_set():
             return
         try:
-            identity = notice
-            if source == "ted":
-                seq, year = notice.split("-")
-                identity = str(int(seq)) + "-" + year
-            elif source in ("sam", "canada"):
-                identity = notice.casefold()
-            key = _opportunity_key(source, identity)
             with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
-                report = store.browse(now=datetime.now(timezone.utc), source=source,
-                                      lead_key=key, limit=1, halted=stop.is_set())
-            rows = report["leads"]
+                row = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
+                                           halted=stop.is_set())
             if stop.is_set():
                 return
-            if len(rows) != 1 or rows[0]["notice_id"] != notice:
-                messagebox.showinfo("Notice details", "The exact saved notice is unavailable. Refresh Scout history.", parent=root)
-                return
-            value = render_notice(rows[0])
+            value = render_notice(row)
+            pin = row["observation_sha256"]
         except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
             messagebox.showinfo("Notice details", "Saved notice could not be verified. Review Reports or refresh Scout.", parent=root)
             return
         window, content = open_workspace(root, "Nexus Exchange | Opportunity details", 850, 600)
+        controls = ttk.Frame(content)
+        controls.pack(fill="x", padx=8, pady=4)
+        status = ttk.Label(content, wraplength=770, justify="left",
+                           text="Review only. No offers, payments or other commercial actions.")
+        status.pack(fill="x", padx=8, pady=4)
+
+        def review(kind):
+            if council_blocked():
+                status.configure(text="Research halted or a task is running. Retry after it finishes.")
+                return
+            try:
+                with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
+                    profile = profiles.load(halted=stop.is_set())
+                with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
+                    current = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
+                        profile=profile, expected_observation_sha256=pin, halted=stop.is_set())
+                if council_blocked():
+                    raise PermissionError("Research halted or busy.")
+                if kind == "checklist":
+                    checklist_window(current, window)
+                else:
+                    if profile is None:
+                        status.configure(text="Save search preferences before opening a hypothetical Council plan.")
+                        return
+                    open_scenario_window(window, current, directory=directory, halt_check=stop.is_set,
+                        council_action=council_action, council_blocked=council_blocked,
+                        operator_action=operator_action, operator_blocked=council_blocked, csv_action=csv_action)
+            except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
+                status.configure(text="Observation, preferences or runtime state changed. Reopen the notice to review.")
+
+        ttk.Button(controls, text="Review checklist", command=lambda: review("checklist")).pack(side="left", padx=3)
+        ttk.Button(controls, text="Plan / Council", command=lambda: review("scenario")).pack(side="left", padx=3)
         details = ScrolledText(content, wrap="word", padx=12, pady=12)
         details.pack(fill="both", expand=True, padx=8, pady=8)
         details.insert("1.0", value)
@@ -1632,7 +1653,7 @@ def main(*, data_directory=None, gui_smoke=False):
         def display(event=None):
             row=selected()
             if row is not None:
-                write("\n".join([row["title"],row["source_url"],"Historical only; execution blocked.",
+                write("\n".join([render_notice(row),"Historical only; execution blocked.",
                     *(f"{k}: {v or 'Unknown'}" for k,v in row.get("award_metadata",{}).items()),
                     "Retrieved: "+row["retrieved_at"],
                     "Profile: "+row.get("profile_fit",{}).get("reason","No saved profile"),

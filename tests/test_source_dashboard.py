@@ -77,8 +77,10 @@ class NativeSourceDashboardTests(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.root.geometry("800x550")
         self.opened = []
+        self.notice_opened = []
         self.board = SourceDashboard(self.root, LABELS, activity_factory=ActivityPanel,
-                                     on_browse=self.opened.append)
+                                     on_browse=self.opened.append,
+                                     on_notice=lambda source, notice: self.notice_opened.append((source, notice)))
         self.task = ("a" * 32 + "/sam", "Engaged", "SAM.gov", "", STAMP)
 
     def test_live_count_drilldown_selection_and_back(self):
@@ -107,6 +109,28 @@ class NativeSourceDashboardTests(unittest.TestCase):
         self.assertEqual(set(self.board.activity.visible), {self.task[0]})
         self.assertFalse(any(isinstance(w, __import__("tkinter").Toplevel)
                              for w in self.root.winfo_children()))
+
+    def test_open_selected_notice_uses_visible_exact_identity(self):
+        from types import SimpleNamespace
+        a, b = finding("sam", "1"), finding("ted", "2")
+        self.board.display([self.task, a, b], [self.task, a, b])
+        self.board.select("sam")
+        self.root.update()
+        tree = self.board.activity.tree
+        self.assertTrue(tree.bind("<Double-1>"))
+        self.assertTrue(tree.bind("<Return>"))
+        tree.selection_set(a[0])
+        self.board.open_finding()
+        self.assertEqual(self.notice_opened, [("sam", "1")])
+        tree.see(a[0])
+        self.root.update()
+        x, y, width, height = tree.bbox(a[0])
+        self.board.open_clicked(SimpleNamespace(x=x + min(5, width - 1), y=y + height // 2))
+        self.assertEqual(self.notice_opened, [("sam", "1"), ("sam", "1")])
+        self.board.open_finding(b[0])
+        self.board.select(None)
+        self.board.open_finding(self.task[0])
+        self.assertEqual(len(self.notice_opened), 2)
 
     def test_hover_diagnostics_update_and_clear(self):
         tile = self.board.tiles["ted"]
