@@ -90,7 +90,7 @@ class PinnedConsentTests(TestCase):
         self.reserve_and_claim.assert_not_called()
 
     def test_prepare_rejects_clock_regression_in_nested_consent(self):
-        self.consent._clock = iter((100, 300, 200)).__next__
+        self.consent._clock = iter((100, 200, 300, 250)).__next__
         with self.assertRaises(PermissionError):
             self.prepare()
         self.reserve_and_claim.assert_not_called()
@@ -98,20 +98,30 @@ class PinnedConsentTests(TestCase):
     def test_prepare_rejects_revision_change_in_nested_consent(self):
         def stamp():
             value = next(ticks)
-            if value == 200:
+            if value == 400:
                 self.revision = 2
             return value
-        ticks = iter((100, 200, 300))
+        ticks = iter((100, 200, 300, 400, 500))
         self.consent._clock = stamp
         with self.assertRaises(PermissionError):
             self.prepare()
         self.reserve_and_claim.assert_not_called()
 
     def test_claim_rejects_regression_between_consent_and_admission(self):
-        self.consent._clock = iter((100, 200, 300, 500, 400)).__next__
+        # Two outer and three inner prepare samples, then three inner
+        # consume samples; inject rollback at the outer admission sample.
+        ticks = iter((100, 200, 300, 400, 500, 600, 700, 800, 750))
+        samples = []
+        def clock():
+            value = next(ticks)
+            samples.append(value)
+            return value
+        self.consent._clock = clock
         token = self.prepare()
+        self.assertEqual(samples, [100, 200, 300, 400, 500])
         with self.assertRaises(PermissionError):
             self.claim(token)
+        self.assertEqual(samples, [100, 200, 300, 400, 500, 600, 700, 800, 750])
         self.reserve_and_claim.assert_not_called()
 
     def test_transaction_checks_cannot_restore_time_budget(self):
