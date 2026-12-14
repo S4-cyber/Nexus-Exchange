@@ -48,7 +48,7 @@ def search_starter(source, now, stopped, *, prefixes=()):
     ensure_active(stopped)
     kwargs = dict(approved=True, halt_check=stopped)
     if source == "canada":
-        return canada_search.search(canada_search.CanadaStarterQuery(), **kwargs)
+        return canada_search.search(canada_search.CanadaStarterQuery(include_general=True), **kwargs)
     if source == "uk_tender":
         return fts_search.search(fts_search.FtsQuery(*fts_window(now)), **kwargs)
     if source == "ted":
@@ -88,9 +88,13 @@ def source_coverage_detail(source, report, saved=None):
             parts.append(f"{scanned} dataset rows scanned")
             title_count = report.get("title_match_count")
             desc_count = report.get("description_only_match_count")
-            if (type(title_count) is int and type(desc_count) is int and
-                    0 <= title_count <= total and 0 <= desc_count <= total and title_count + desc_count == total):
+            general_count = report.get("general_match_count",0)
+            if (type(title_count) is int and type(desc_count) is int and type(general_count) is int and
+                    all(0 <= value <= total for value in (title_count,desc_count,general_count)) and
+                    title_count + desc_count + general_count == total):
                 parts.extend((f"{title_count} title matches", f"{desc_count} description-only matches"))
+                if general_count:
+                    parts.append(f"{general_count} other reported-open tenders")
             else:
                 parts.append(f"{total} title matches")
     elif type(total) is int and returned <= total <= 2**63-1:
@@ -320,6 +324,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
         capability, term = SERVICES[period % len(SERVICES)]
         path = directory / "scout-leads.sqlite3"
         archive_hold = None
+        archive_preflight_issue = False
         for source in sources:
             ensure_active(stopped)
             label = SOURCE_LABELS[source]
@@ -377,6 +382,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 archive_hold = "Scout archive capacity could not be verified. Review local storage."
             ensure_active(stopped)
             if archive_hold or receipt_hold:
+                archive_preflight_issue = True
                 detail = "Search not attempted. " + (archive_hold or receipt_hold)
                 stage(source, "Needs attention", label, detail)
                 outcomes.append(dict(source=source, status="Skipped", detail=detail, found=0, saved=0))
@@ -460,7 +466,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
         if jobs["held"]:
             notes.append("Review held inputs in Reports → Work files.")
         succeeded = sum(s["status"] == "Searched" for s in outcomes)
-        research_issue = shortlist_issue or (not succeeded and any(s["status"] == "Not saved" for s in outcomes))
+        research_issue = shortlist_issue or (not succeeded and (archive_preflight_issue or any(s["status"] == "Not saved" for s in outcomes)))
         status = ("Research needs attention" if research_issue else
                   "No sources enabled" if not outcomes else "Sources unavailable" if not succeeded
                   else "Partial coverage" if succeeded < len(outcomes) else "Completed")

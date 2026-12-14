@@ -50,7 +50,8 @@ class CanadaQuery:
 
 @dataclass(frozen=True, slots=True)
 class CanadaStarterQuery:
-    """Fixed bilingual title/description vocabulary, one official dataset download."""
+    """Prioritized bilingual research, optionally including other open tenders."""
+    include_general: bool = False
 
 
 def notice_url(reference):
@@ -98,17 +99,29 @@ def _closing(value):
     stamp=_timestamp(value)
     return stamp,stamp
 
+def _metadata(value, limit):
+    """Optional source labels can be incomplete without invalidating other rows."""
+    try:
+        return _text(value, limit)
+    except ValueError:
+        return None
+
+
 def _lead(row,status_field,now,freshness):
     reference=row[REFERENCE]
     url=notice_url(reference)
-    english=row[TITLE].strip()
-    title=_text(english or row.get(FRENCH_TITLE,""),512)
-    kind=_text(row[NOTICE_TYPE],120)
-    status=_text(row[status_field],80)
+    english=_metadata(row[TITLE],512)
+    french=_metadata(row.get(FRENCH_TITLE,""),512)
+    title=english or french
+    kind=_metadata(row[NOTICE_TYPE],120)
+    status=_metadata(row[status_field],80)
     reasons=[]
-    if status.casefold()!="open":
+    if title is None:
+        title="Notice "+reference+" (title unavailable)"
+        reasons.append("TENDER_TITLE_UNVERIFIED")
+    if status is None or status.casefold()!="open":
         reasons.append("NOT_OPEN")
-    if kind.casefold() not in OPEN_TYPES:
+    if kind is None or kind.casefold() not in OPEN_TYPES:
         reasons.append("NOTICE_TYPE_REQUIRES_REVIEW")
     try:
         published=_publication(row[PUBLICATION])
@@ -139,13 +152,22 @@ def _lead(row,status_field,now,freshness):
         blockers.append("EXACT_DEADLINE_TIMEZONE_UNVERIFIED")
     if url.endswith("/tender-opportunities"):
         blockers.append("DIRECT_NOTICE_LINK_UNVERIFIED")
-    return dict(key=op.key,notice_id=reference,title=title,title_language="eng" if english else "fra",
+    return dict(key=op.key,notice_id=reference,title=title,title_language="eng" if english else "fra" if french else None,
         source_url=url,retrieved_at=now.isoformat(),publication_date=published.isoformat() if published else None,
         deadline=exact.isoformat() if exact else None,
         reported_closing=reported.isoformat() if reported else None,earliest_deadline_date=earliest,
         notice_type=kind,status=status,research_candidate=not reasons,execution_eligible=False,
         external_authority=False,cash_exposure=None,blockers=blockers,
         todo=[dict(key=k,notice_id=reference,instruction=t,status="needs independent evidence") for k,t in CHECKS])
+
+def _general_open(lead):
+    """Only other reported-open, recognized future tenders; retain freshness holds."""
+    return (lead["status"] is not None and lead["status"].casefold()=="open"
+            and lead["notice_type"] is not None and lead["notice_type"].casefold() in OPEN_TYPES
+            and not {"TENDER_TITLE_UNVERIFIED","FUTURE_PUBLICATION","PUBLICATION_DATE_UNVERIFIED",
+                     "REPORTED_DEADLINE_UNVERIFIED","REPORTED_DEADLINE_PASSED_OR_TODAY"}
+                .intersection(lead["blockers"]))
+
 
 def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     def require_consent():
@@ -156,6 +178,9 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     if type(query) not in (CanadaQuery, CanadaStarterQuery):
         raise ValueError("validated CanadaBuys query required")
     starter = type(query) is CanadaStarterQuery
+    if starter and type(query.include_general) is not bool:
+        raise ValueError("Explicit general discovery setting required.")
+    broad = starter and query.include_general
     keyword = None if starter else query.validated()
     clock=clock if clock is not None else lambda:datetime.now(timezone.utc)
     now=clock()
@@ -192,6 +217,8 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     count=0
     title_matches=0
     description_matches=0
+    general_matches=0
+    targeted_ids=set()
     try:
         text=raw.decode("utf-8-sig")
         # CSV's limit is process-wide. Serialize the temporary override and restore it.
@@ -231,10 +258,16 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                     en_desc = plain_source_text(row.get(DESCRIPTION, ""))
                     fr_desc = plain_source_text(row.get(FRENCH_DESCRIPTION, ""))
                     matches_description = starter and not matches_title and canada_title_match(en_desc, fr_desc)
-                    if matches_title or matches_description:
+                    if matches_title or matches_description or broad:
+                        lead = _lead(row,fields[0],observed,freshness)
+                        targeted = matches_title or matches_description
+                        if not targeted and not _general_open(lead):
+                            continue
                         title_matches += int(matches_title)
                         description_matches += int(matches_description)
-                        lead = _lead(row,fields[0],observed,freshness)
+                        general_matches += int(not targeted)
+                        if targeted:
+                            targeted_ids.add(reference)
                         excerpt = source_excerpt(en_desc) or source_excerpt(fr_desc)
                         if excerpt:
                             lead["source_description_excerpt"] = excerpt
@@ -244,16 +277,18 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     except (csv.Error,ValueError,TypeError,KeyError,UnicodeError,OverflowError,StopIteration):
         raise SearchError("CANADA_CSV_INVALID_OR_SCHEMA_CHANGED") from None
     require_consent()
-    leads.sort(key=lambda row:(not row["research_candidate"],
+    leads.sort(key=lambda row:(not row["research_candidate"],row["notice_id"] not in targeted_ids,
         row["earliest_deadline_date"] or "9999",row["notice_id"]))
     matches=len(leads)
     return dict(format=FORMAT,scope="Public daily snapshot research; no execution eligibility",
         source="CanadaBuys",source_file=DATA_URL,
         attribution="Contains information licensed under the Open Government Licence – Canada.",
-        query=({"title_keywords": list(CANADA_TITLE_TERMS)} if starter else {"title_keyword": keyword}),
+        query=({"title_keywords": list(CANADA_TITLE_TERMS), **({"include_general":True} if broad else {})}
+               if starter else {"title_keyword": keyword}),
         requests=1,reported_total=matches,returned=min(matches,MAX_RESULTS),
         source_row_count=count,title_match_count=title_matches,
-        description_only_match_count=description_matches,truncated=matches>MAX_RESULTS,
+        description_only_match_count=description_matches,general_match_count=general_matches,
+        truncated=matches>MAX_RESULTS,
         source_last_modified=stamp.isoformat() if stamp else None,
         dataset_freshness=freshness or "WITHIN_48_HOUR_HTTP_METADATA_WINDOW",
         page_sha256=[hashlib.sha256(raw).hexdigest()],leads=leads[:MAX_RESULTS])

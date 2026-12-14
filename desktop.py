@@ -709,7 +709,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if source_format == "nexus-canada-research-v1":
             scanned, matched = report.get("source_row_count"), report.get("reported_total")
             if type(scanned) is int and type(matched) is int and 0 <= matched <= scanned:
-                ttk.Label(content,text=f"{scanned} federal dataset rows scanned · {matched} title matches.").pack()
+                ttk.Label(content,text=engagement.source_coverage_detail("canada",report),wraplength=950).pack()
         if report.get("truncated"):
             ttk.Label(content,text="Search capped by request or result budget; coverage incomplete.").pack()
         if source_format=="nexus-usaspending-research-v1":
@@ -964,9 +964,9 @@ def main(*, data_directory=None, gui_smoke=False):
             if stop.is_set() or busy():
                 write_details("Halted or busy. Resume or finish the current task first.")
                 return
-            request=CanadaStarterQuery()
+            request=CanadaStarterQuery(include_general=True)
             if not messagebox.askyesno("Authorize one CanadaBuys download",
-                    "Download the official daily open tender dataset and search the built-in bilingual service terms? One read-only request, up to 32 MiB. No account, bid or spending.",
+                    "Download the official daily open tender dataset, prioritize bilingual service matches and include other reported-open tenders? One read-only request, up to 32 MiB. No account, bid or spending.",
                     parent=window):
                 return
             def work(*,halted):

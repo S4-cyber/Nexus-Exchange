@@ -65,6 +65,53 @@ class CanadaTests(unittest.TestCase):
         self.assertEqual(len(report["page_sha256"][0]),64)
         self.assertEqual(report["source_row_count"],1)
 
+    def test_incomplete_notice_metadata_does_not_abort_other_matching_rows(self):
+        result=self.evaluate([notice(1,**{NOTICE_TYPE:""}), notice(2),
+            notice(3,**{STATUS_FIELDS[0]:""}), notice(4,**{NOTICE_TYPE:"x"*121})])
+        by_id={lead["notice_id"]:lead for lead in result["leads"]}
+        self.assertEqual(result["returned"],4)
+        self.assertTrue(by_id["cb-2"]["research_candidate"])
+        for i in (1,4):
+            self.assertIsNone(by_id[f"cb-{i}"]["notice_type"])
+            self.assertIn("NOTICE_TYPE_REQUIRES_REVIEW",by_id[f"cb-{i}"]["blockers"])
+            self.assertFalse(by_id[f"cb-{i}"]["research_candidate"])
+        self.assertIn("NOT_OPEN",by_id["cb-3"]["blockers"])
+        self.assertTrue(all(lead["external_authority"] is False for lead in by_id.values()))
+
+    def test_general_starter_broadens_without_inflating_or_repeating(self):
+        from nexus_exchange.canada_search import CanadaStarterQuery
+        from nexus_exchange.engagement import source_coverage_detail
+        rows=[notice(1),notice(2,**{TITLE:"Steel supply",FRENCH_TITLE:"Acier"}),
+              notice(3,**{TITLE:"Road repair",FRENCH_TITLE:"Route"}),
+              notice(4,**{TITLE:"Steel plates",FRENCH_TITLE:"Acier",STATUS_FIELDS[0]:"Expired"}),
+              notice(5,**{TITLE:"Steel bolts",FRENCH_TITLE:"Acier",CLOSING:"2026-11-23T13:00:00"}),
+              notice(6,**{TITLE:"Steel inquiry",FRENCH_TITLE:"Acier",NOTICE_TYPE:"Request for Information"})]
+        transport=Mock(return_value=(200,dataset(rows),MODIFIED))
+        report=search(CanadaStarterQuery(include_general=True),approved=True,halt_check=lambda:False,
+                      clock=lambda:NOW,transport=transport)
+        transport.assert_called_once_with()
+        self.assertEqual([lead["notice_id"] for lead in report["leads"]],["cb-1","cb-2","cb-3"])
+        self.assertEqual(report["source_row_count"],6)
+        self.assertEqual(report["reported_total"],3)
+        self.assertEqual(report["title_match_count"],1)
+        self.assertEqual(report["general_match_count"],2)
+        self.assertIn("2 other reported-open tenders",source_coverage_detail("canada",report))
+        stale=search(CanadaStarterQuery(include_general=True),approved=True,halt_check=lambda:False,
+                     clock=lambda:NOW,transport=Mock(return_value=(200,dataset(rows),None)))
+        self.assertEqual(stale["returned"],3)
+        self.assertTrue(all(not row["research_candidate"] for row in stale["leads"]))
+        self.assertTrue(all("DATASET_FRESHNESS_UNVERIFIED" in row["blockers"] for row in stale["leads"]))
+
+    def test_general_starter_preserves_cap_and_targeted_priority(self):
+        from nexus_exchange.canada_search import CanadaStarterQuery
+        rows=[notice(1)]+[notice(i+2,**{TITLE:"Steel supply",FRENCH_TITLE:"Acier"}) for i in range(MAX_RESULTS+5)]
+        report=search(CanadaStarterQuery(include_general=True),approved=True,halt_check=lambda:False,
+                      clock=lambda:NOW,transport=Mock(return_value=(200,dataset(rows),MODIFIED)))
+        self.assertEqual(report["returned"],MAX_RESULTS)
+        self.assertEqual(report["reported_total"],MAX_RESULTS+6)
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["leads"][0]["notice_id"],"cb-1")
+
     def test_timezone_aware_deadline(self):
         lead=self.evaluate([notice(**{CLOSING:"2026-12-01T13:00:00-05:00"})])["leads"][0]
         self.assertEqual(lead["deadline"],"2026-12-01T18:00:00+00:00")

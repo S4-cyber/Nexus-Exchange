@@ -54,6 +54,8 @@ class NativeScoutStarterTests(unittest.TestCase):
                 query = fetch.call_args.args[0]
                 if source in ('ted', 'uk_contracts'):
                     self.assertEqual(query.cpv_prefix, '72310000')
+                if source == 'canada':
+                    self.assertTrue(query.include_general)
                 self.assertIs(fetch.call_args.kwargs['halt_check'], stop)
                 self.assertIs(fetch.call_args.kwargs['approved'], True)
                 fetch.reset_mock()
