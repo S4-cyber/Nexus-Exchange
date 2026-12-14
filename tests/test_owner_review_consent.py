@@ -124,3 +124,47 @@ class OwnerReviewConsentTests(TestCase):
         self.consent = OwnerReviewConsent(state, clock=lambda: self.stamp)
         token = self.consent.prepare(self.scope)
         self.assertTrue(self.confirm(token)['review_matched'])
+
+    def test_initial_session_read_cannot_extend_prepare_deadline(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                self.stamp += 30_000_000_000
+            return self.session
+        self.consent = OwnerReviewConsent(state, clock=lambda: self.stamp)
+        with self.assertRaises(PermissionError):
+            self.consent.prepare(self.scope)
+        self.assertEqual(calls, 1)
+
+    def test_initial_session_read_rollback_denied_before_inner_read(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                self.stamp -= 1
+            return self.session
+        self.consent = OwnerReviewConsent(state, clock=lambda: self.stamp)
+        with self.assertRaises(PermissionError):
+            self.consent.prepare(self.scope)
+        self.assertEqual(calls, 1)
+
+    def test_partial_initial_session_delay_charged_to_confirmation(self):
+        calls = 0
+        def state():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                self.stamp += 5
+            return self.session
+        self.consent = OwnerReviewConsent(state, clock=lambda: self.stamp)
+        token = self.consent.prepare(self.scope)
+        self.stamp = 100 + 30_000_000_000
+        with self.assertRaises(PermissionError):
+            self.confirm(token)
+        self.assertEqual(calls, 3)
+        self.stamp -= 1
+        with self.assertRaises(PermissionError):
+            self.confirm(token)

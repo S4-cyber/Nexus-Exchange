@@ -96,6 +96,10 @@ class OwnerReviewConsent:
         self._busy = True
         try:
             values = _scope_values(scope)
+            # Include initial session lookup in the same fixed consent lifetime.
+            started_at = self._clock()
+            if type(started_at) is not int or started_at < 0:
+                raise PermissionError(_DENIED)
             session = self._current()
 
             def pinned_state():
@@ -104,7 +108,8 @@ class OwnerReviewConsent:
                 return session[3]
 
             consent = RegistrationConsent(pinned_state, clock=self._clock)
-            token = consent.prepare(values[1], _binding(session, values))
+            token = consent.prepare(values[1], _binding(session, values),
+                                    _started_at=started_at)
             self._pending = consent, session
             return token
         except Exception:

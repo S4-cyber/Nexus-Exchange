@@ -39,7 +39,7 @@ class RegistrationConsent:
         if current_thread() is not self._owner or self._busy:
             raise PermissionError(_DENIED)
 
-    def _sample(self, preview=None):
+    def _sample(self, preview=None, *, started_at=None):
         self._busy = True
         try:
             # Charge the first state read to the fixed deadline too. Reject
@@ -48,7 +48,11 @@ class RegistrationConsent:
             if type(entered) is not int or entered < 0:
                 raise ValueError(_DENIED)
             created = entered if preview is None else preview[4]
-            last = entered if preview is None else preview[5]
+            if preview is None and started_at is not None:
+                if type(started_at) is not int or started_at < 0:
+                    raise ValueError(_DENIED)
+                created = started_at
+            last = created if preview is None else preview[5]
             if entered < last or not 0 <= entered - created < _LIFETIME_NS:
                 raise ValueError(_DENIED)
             revision, stamp = self._state(), self._clock()
@@ -70,16 +74,18 @@ class RegistrationConsent:
         finally:
             self._busy = False
 
-    def prepare(self, task, binding):
+    def prepare(self, task, binding, *, _started_at=None):
+        """Trusted enclosing coordinator may shorten, never extend, the deadline."""
         self._require_owner()
         self._preview = None
         if not _hex(task, 32) or not _hex(binding, 64):
             raise PermissionError(_DENIED)
-        revision, stamp, checked = self._sample()
-        if checked - stamp >= _LIFETIME_NS:
+        revision, stamp, checked = self._sample(started_at=_started_at)
+        created = stamp if _started_at is None else _started_at
+        if checked - created >= _LIFETIME_NS:
             raise PermissionError(_DENIED)
         token = secrets.token_hex(16)
-        self._preview = (token, task, binding, revision, stamp, checked)
+        self._preview = (token, task, binding, revision, created, checked)
         return token
 
     def cancel(self):
