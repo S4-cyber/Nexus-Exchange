@@ -1,0 +1,237 @@
+"""Strict local scenario manifest; never dispatch or treat historical evidence as live."""
+from dataclasses import asdict
+from datetime import datetime, timezone
+from decimal import Decimal
+import hashlib
+import json
+from pathlib import Path
+import re
+from .economics import assess_deal
+from .governor import Action, decide
+from .local_import import _pairs, _constant, _integer, _decimal
+from .opportunity_archive import OpportunityArchive
+from .scout import _timestamp
+
+FORMAT = "nexus-deal-scenario-v1"
+PINNED_FORMAT = "nexus-deal-scenario-v2"
+PARTY_PINNED_FORMAT = "nexus-deal-scenario-v3"
+FULL_PINNED_FORMAT = "nexus-deal-scenario-v4"
+_FIELDS = {"format", "opportunity_key", "retrieved_at", "buyer", "supplier",
+           "classifications", "region", "terms"}
+MAX_BYTES = 256 * 1024
+
+def _serialize(value):
+    if isinstance(value, Decimal):
+        return format(value, "f")
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError("unsupported report value")
+
+def counterparty_assertions_sha256(buyer, supplier, *, opportunity_key,
+                                   archive_observation_sha256):
+    """Pin exact declared parties to role slots and one compiled observation.
+
+    This is local content identity, not source authentication or consent.
+    Object member order is immaterial; array order and text are preserved.
+    """
+    from .atlas import normalize_party
+
+    for value in (opportunity_key, archive_observation_sha256):
+        if type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("invalid counterparty assertion scope")
+    normalize_party(buyer)
+    normalize_party(supplier)
+    payload = dict(format="nexus-counterparty-assertions-v1",
+        opportunity_key=opportunity_key,
+        archive_observation_sha256=archive_observation_sha256,
+        buyer=buyer, supplier=supplier)
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True,
+                         separators=(",", ":"), allow_nan=False).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def scenario_assertions_sha256(manifest):
+    """Hash all V4 declarations before adding scenario_assertions_sha256.
+
+    This identifies exact input content, not verified facts or approval. Domain
+    validation and archive revalidation still occur during evaluation.
+    """
+    return hashlib.sha256(_encode_scenario_assertions(manifest)).hexdigest()
+
+
+def _encode_scenario_assertions(manifest):
+    fields = _FIELDS | {"archive_observation_sha256", "counterparty_assertions_sha256"}
+    if type(manifest) is not dict or set(manifest) != fields or manifest["format"] != FULL_PINNED_FORMAT:
+        raise ValueError("invalid full scenario assertion schema")
+    for name in ("opportunity_key", "archive_observation_sha256", "counterparty_assertions_sha256"):
+        value = manifest[name]
+        if type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value):
+            raise ValueError("invalid full scenario assertion scope")
+
+    # Valid scenario declarations use only strings, objects and arrays.
+    # Bound direct helper inputs too, without coercing numeric or custom types.
+    budget = MAX_BYTES
+    def check(value, depth=0):
+        nonlocal budget
+        budget -= 1
+        if depth > 6 or budget < 0:
+            raise ValueError("scenario assertions exceed limits")
+        if type(value) is str:
+            budget -= len(value)
+            if budget < 0:
+                raise ValueError("scenario assertions exceed limits")
+        elif type(value) is dict:
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise ValueError("scenario assertion keys must be strings")
+                check(key, depth+1)
+                check(item, depth+1)
+        elif type(value) is list:
+            for item in value:
+                check(item, depth+1)
+        else:
+            raise ValueError("scenario assertions require JSON string leaves")
+    check(manifest)
+    encoded = json.dumps(manifest, sort_keys=True, ensure_ascii=True,
+                         separators=(",", ":"), allow_nan=False).encode("ascii")
+    if len(encoded) > MAX_BYTES:
+        raise ValueError("scenario assertions exceed limits")
+    return encoded
+
+
+def _evaluation_time(halted, now):
+    decision = decide(Action.SIMULATE, halted=halted)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    now = datetime.now(timezone.utc) if now is None else now
+    if type(now) is not datetime or now.utcoffset() is None:
+        raise ValueError("aware evaluation time required")
+    return now.astimezone(timezone.utc)
+
+
+def prepare_full_scenario(declarations, archive_path, *, halted=None, now=None):
+    """Prepare V4 bytes and a local review report from an explicit archive pin.
+
+    The caller supplies all declarations except the format and assertion digests.
+    Never select or replace the archive pin, write files, or grant authority.
+    Both returned values describe the same bounded serialized input.
+    """
+    now = _evaluation_time(halted, now)
+    fields = (_FIELDS - {"format"}) | {"archive_observation_sha256"}
+    if type(declarations) is not dict or set(declarations) != fields:
+        raise ValueError("invalid scenario preparation declarations")
+    manifest = dict(declarations, format=FULL_PINNED_FORMAT,
+                    counterparty_assertions_sha256="0" * 64)
+    # Validate bounds before party normalization, and detach caller-owned data.
+    manifest = json.loads(_encode_scenario_assertions(manifest))
+    manifest["counterparty_assertions_sha256"] = counterparty_assertions_sha256(
+        manifest["buyer"], manifest["supplier"], opportunity_key=manifest["opportunity_key"],
+        archive_observation_sha256=manifest["archive_observation_sha256"])
+    manifest["scenario_assertions_sha256"] = scenario_assertions_sha256(manifest)
+    raw = json.dumps(manifest, sort_keys=True, ensure_ascii=True,
+                     separators=(",", ":"), allow_nan=False).encode("ascii")
+    return raw, _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
+
+
+def evaluate_scenario(path, archive_path, *, halted=None, now=None):
+    """Resolve an explicit historical snapshot and screen supplied counterparty terms."""
+    now = _evaluation_time(halted, now)
+    with Path(path).open("rb") as file:
+        raw = file.read(MAX_BYTES+1)
+    return _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
+
+
+def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
+    if len(raw)>MAX_BYTES:
+        raise ValueError("scenario file exceeds limit")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+            parse_constant=_constant,parse_int=_integer,parse_float=_decimal)
+    except (UnicodeError,RecursionError) as exc:
+        raise ValueError("invalid scenario JSON") from exc
+    if type(data) is not dict or data.get("format") not in (FORMAT, PINNED_FORMAT, PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT):
+        raise ValueError("invalid scenario manifest")
+    full_pinned = data["format"] == FULL_PINNED_FORMAT
+    party_pinned = data["format"] in (PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
+    pinned = data["format"] in (PINNED_FORMAT, PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
+    fields = _FIELDS | {"archive_observation_sha256"} if pinned else _FIELDS
+    if party_pinned:
+        fields = fields | {"counterparty_assertions_sha256"}
+    if full_pinned:
+        fields = fields | {"scenario_assertions_sha256"}
+    if set(data) != fields:
+        raise ValueError("invalid scenario manifest")
+    if full_pinned:
+        full_pin = data["scenario_assertions_sha256"]
+        if type(full_pin) is not str or not re.fullmatch("[0-9a-f]{64}", full_pin):
+            raise ValueError("invalid scenario assertions fingerprint")
+        assertions = {k: v for k, v in data.items() if k != "scenario_assertions_sha256"}
+        if scenario_assertions_sha256(assertions) != full_pin:
+            raise ValueError("scenario assertions fingerprint changed")
+    expected = data.get("archive_observation_sha256")
+    if pinned and (type(expected) is not str or not re.fullmatch("[0-9a-f]{64}", expected)):
+        raise ValueError("invalid archive observation fingerprint")
+    key = data["opportunity_key"]
+    if type(key) is not str or not re.fullmatch("[0-9a-f]{64}",key):
+        raise ValueError("invalid opportunity key")
+    stamp = _timestamp(data["retrieved_at"])
+    if party_pinned:
+        party_pin = data["counterparty_assertions_sha256"]
+        if type(party_pin) is not str or not re.fullmatch("[0-9a-f]{64}", party_pin):
+            raise ValueError("invalid counterparty assertions fingerprint")
+        if counterparty_assertions_sha256(data["buyer"], data["supplier"],
+                opportunity_key=key, archive_observation_sha256=expected) != party_pin:
+            raise ValueError("counterparty assertions fingerprint changed")
+    # Scope before limiting: unrelated observations must not displace or
+    # invalidate the selected release. Never fall back to an older snapshot.
+    # Use the existing read-only snapshot; evaluation must never initialize
+    # or migrate an archive. The v2 pin is the canonical compiled archive
+    # payload digest, not a raw source or Scout lead digest.
+    with OpportunityArchive.open_read_only(Path(archive_path).absolute()) as archive:
+        history = archive.history_for(key,now=now,limit=1)
+        if not history:
+            raise ValueError("opportunity absent from archive")
+        observation = history[0].observation
+        if observation.opportunity.retrieved_at != stamp:
+            raise ValueError("selected observation is absent or superseded")
+        if pinned and archive.match_latest_observation(observation, now=now) != expected:
+            raise ValueError("archive observation fingerprint changed")
+    result = assess_deal(observation.opportunity,data["buyer"],data["supplier"],
+        classifications=data["classifications"],region=data["region"],terms=data["terms"],
+        now=now,halted=halted)
+    report = dict(format="nexus-deal-report-v1", scope="Historical scenario; unverified assumptions; no commercial authority",
+        evaluated_at=now.isoformat(),input_sha256=hashlib.sha256(raw).hexdigest(),
+        observation=asdict(observation),assessment=asdict(result))
+    if pinned:
+        report.update(format="nexus-deal-report-v2", archive_observation_sha256=expected)
+    if party_pinned:
+        report.update(format="nexus-deal-report-v3", counterparty_assertions_sha256=party_pin)
+    if full_pinned:
+        report.update(format="nexus-deal-report-v4", scenario_assertions_sha256=full_pin)
+    return json.loads(json.dumps(report,default=_serialize,allow_nan=False))
+
+
+def prepare_scenario_file(path, archive_path, *, halted=None, now=None):
+    """Read explicit declarations and return an exportable offline review bundle.
+
+    The embedded manifest string preserves the exact prepared ASCII bytes;
+    the bundle itself is a report, not an importable scenario or approval.
+    """
+    now = _evaluation_time(halted, now)
+    with Path(path).open("rb") as file:
+        raw = file.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("scenario declarations exceed limit")
+    try:
+        declarations = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+            parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("invalid scenario declarations JSON") from exc
+    if type(declarations) is not dict:
+        raise ValueError("scenario declarations object required")
+    manifest, report = prepare_full_scenario(declarations, archive_path,
+                                             halted=halted, now=now)
+    return dict(format="nexus-prepared-deal-v1",
+                scope="Offline declarations; unverified assumptions; no commercial authority",
+                external_authority=False, manifest_json=manifest.decode("ascii"),
+                report=report)

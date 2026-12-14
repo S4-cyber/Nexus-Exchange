@@ -1,0 +1,16 @@
+# Local owner-session lifecycle — 2026-12-11
+
+E36/E17/E25/E38, H06, GRI-8; review-only increment on PR #120, exact predecessor 5fdd7307fd1668600b4f67fac05794be8b897148. Frozen PR #121 remains separate. Formal main acceptance remains 0/42.
+
+The one-shot lifecycle supplies OwnerReviewConsent with a fresh local OwnerSession snapshot. No caller-supplied identity argument; the trusted coordinator supplies a freshly authenticated owner observation (opaque subject ID, authorization generation, RuntimeGuard revision) or None. Generate a fresh 128-bit random session identifier; five-minute fixed maximum lifetime (engineering default, not a legal or security certification). Recheck the provider around the monotonic clock and session generation. Logout, observed identity/role/revision drift, expiry, clock rollback and provider error permanently invalidate that instance; failed issuance cannot be retried on the same instance. Only the creating thread can read or mutate; reentrant access denied. Existing 30-second consent preview remains independently single-use. No authority, network calls, tokens from real providers, credentials, persistent login, database changes, or commercial side effects.
+
+## Verification
+
+- Local red: one loader error on missing module. Green: nine new synthetic-provider methods (including actual OwnerReviewConsent integration) passed in 0.003s, Python 3.13.5. Python 3.10 grammar checked, not runtime tested locally.
+- Exact reconstructed dependencies matched Git blob IDs: governor.py 540e621f9994c6554036febc7ae5f25c9fb2b08b, sam_registration_consent.py 61e019769b8d6dd4a7f80367a7068824040e2830, owner_review_consent.py 02ea3bdcab599c71798d8fefc5b10ce21e1f82f1. Full Git checkout failed DNS; full successor CI and independent review pending.
+- Predecessor Windows run 48884912168: 3173 total, 3171 passed, 2 skipped; native GUI, Genesis, fixture, source-security and packaged self-test successful. Python PR run 48884912067: 3173 total on each version, 3087 passed, 86 skipped. Push run 48884904592 successful.
+- Read-only Operative PR #116 at ada0ffaf72cb971b3469ca34ef097a213acb7730, Exchange #2, pinned agency-agents license and Mem0 8096993d69396bf97311249206915cadb2eb998f dependency manifest inspected. No code/dependency imported; Mem0 requires additional model, vector storage and telemetry audit. Existing Exchange helpers reused only.
+
+## Remaining trust boundary
+
+OwnerAdmission is NOT authentication. The trusted coordinator must enforce fresh authentication for every new lifecycle instance; a stale provider callback could create a new local session. No durable revocation or cross-process single-login guarantee; state changes between samples, or after the last sample, require serialized admission at the actual work boundary. No runtime/UI wiring. Do not treat returned session IDs as bearer credentials or persist them. Next: choose an independently reviewed OS or identity-provider authentication adapter, bind the owner role and durable generation to exclusive RuntimeGuard ownership, then verify restart, concurrent revocation, and exact displayed recipient/payload scope before local actions. E36/E37 remain pending. External actions remain disabled. No cost-bearing integration or Operative modifications.

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "credentials": [
+    {
+      "id": "sample-registration",
+      "entity": "fixture-company",
+      "category": "government",
+      "jurisdiction": "us",
+      "qualification": "sample-registration",
+      "reference": "SYNTHETIC-ONLY",
+      "source": "https://example.invalid/issuer",
+      "starts": "2026-01-01",
+      "expires": "2027-01-01"
+    }
+  ],
+  "opportunities": [
+    {
+      "id": "sample-lead",
+      "entity": "fixture-company",
+      "title": "Synthetic lead — not a real opportunity",
+      "source": "https://example.invalid/lead",
+      "requirements": [
+        {
+          "category": "government",
+          "jurisdiction": "us",
+          "qualification": "sample-registration"
+        },
+        {
+          "category": "transport",
+          "jurisdiction": "us",
+          "qualification": "example-qualification"
+        }
+      ]
+    },
+    {
+      "id": "unknown-lead",
+      "entity": "fixture-company",
+      "title": "Synthetic unknown-requirement lead",
+      "source": "https://example.invalid/unknown",
+      "requirements": null
+    }
+  ]
+}
