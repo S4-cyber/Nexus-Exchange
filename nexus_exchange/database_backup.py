@@ -201,6 +201,18 @@ def _state(raw):
     return raw
 
 
+def _read_runtime_rows(db):
+    """Bound the runtime row projection before values cross into Python."""
+    return db.execute("""
+        SELECT CASE WHEN typeof(slot)='integer' THEN slot END,
+               CASE WHEN typeof(state)='text' AND length(CAST(state AS BLOB))<=32 THEN state END,
+               CASE WHEN typeof(reason)='text' AND length(CAST(reason AS BLOB))<=32 THEN reason END,
+               CASE WHEN typeof(revision)='integer' THEN revision END,
+               CASE WHEN typeof(changed_at)='text' AND length(CAST(changed_at AS BLOB))<=128 THEN changed_at END
+        FROM main.runtime_guard_v1 LIMIT 2
+    """).fetchall()
+
+
 def _database(path,name,*,validate_journal=False):
     """Read only, with no SQLite sidecars. Requires a closed trusted snapshot."""
     uri=path.resolve(strict=True).as_uri()+"?mode=ro&immutable=1"
@@ -214,7 +226,7 @@ def _database(path,name,*,validate_journal=False):
             if not set(DATABASES[name])<=tables:
                 raise ValueError("SQLite snapshot schema mismatch")
             if name==REQUIRED:
-                rows=db.execute("SELECT slot,state,reason,revision,changed_at FROM runtime_guard_v1").fetchall()
+                rows=_read_runtime_rows(db)
                 if len(rows)!=1 or rows[0][0]!=1:
                     raise ValueError("invalid runtime state")
                 state=_state(dict(zip(("state","reason","revision","changed_at"),rows[0][1:])))
