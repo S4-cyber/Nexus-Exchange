@@ -101,6 +101,22 @@ def _bounded_owner_schema(db, *, limit):
         FROM main.sqlite_master ORDER BY name LIMIT ?""", (limit,)).fetchall()
 
 
+def _configure_owner_connection(db, *, write, denied):
+    """Verify required SQLite connection settings before any transaction."""
+    if type(write) is not bool:
+        raise PermissionError(denied)
+    db.execute('PRAGMA trusted_schema=OFF')
+    if db.execute('PRAGMA trusted_schema').fetchone() != (0,):
+        raise PermissionError(denied)
+    db.execute('PRAGMA synchronous=FULL')
+    if db.execute('PRAGMA synchronous').fetchone() != (2,):
+        raise PermissionError(denied)
+    if not write:
+        db.execute('PRAGMA query_only=ON')
+    if db.execute('PRAGMA query_only').fetchone() != (int(not write),):
+        raise PermissionError(denied)
+
+
 class OwnerAuthorizationEpoch:
     """Single pinned opaque subject; CAS changes are durable and default deny.
 
@@ -119,12 +135,7 @@ class OwnerAuthorizationEpoch:
             mode = 'rw' if write else 'ro'
             db = sqlite3.connect(self._path.as_uri() + '?mode=' + mode, uri=True,
                                  timeout=2, isolation_level=None)
-            db.execute('PRAGMA trusted_schema=OFF')
-            db.execute('PRAGMA synchronous=FULL')
-            if not write:
-                db.execute('PRAGMA query_only=ON')
-                if db.execute('PRAGMA query_only').fetchone() != (1,):
-                    raise PermissionError(_DENIED)
+            _configure_owner_connection(db, write=write, denied=_DENIED)
             db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
             if db.execute('PRAGMA journal_mode').fetchone()[0] not in ('delete', 'truncate', 'persist', 'wal'):
                 raise PermissionError(_DENIED)
