@@ -126,3 +126,10 @@ clearing. This is a targeted check, not exhaustive database schema attestation,
 authentication or worker-exit evidence. Legacy absence remains valid. V1 is
 unchanged. Four focused SQLite tests passed locally; full backup integration
 and native verification remain pending.
+
+
+## Final-entry reparse admission and owner recovery boundary (2026-12-13)
+
+Backup/verify/restore now require the final input directory to be a directory in its own lstat observation, not merely a followed directory, and reject the Windows reparse-point attribute on that directory and on input file observations. Existing missing-directory denial is retained. This catches observed junction-like final entries and regular-looking reparse files; it is not an ancestor, handle-bound, ACL or race-proof containment guarantee. Trusted local storage remains required; native Windows behavior awaits successor CI. Four focused methods passed against reconstructed path helpers on Python 3.13.5 (two failing assertions before correction); real local ordinary and symlink fixtures plus synthetic reparse attributes. No full checkout locally (GitHub DNS failure).
+
+Owner enrollment remains a distinct trust boundary. The offline first-enrollment primitive creates owner-authorization.sqlite3 and owner-passphrase.sqlite3 in an independently OS-protected directory; neither is included in the ordinary backup allowlist. If placed in the ordinary source directory, the existing unknown-database check rejects the backup rather than copying them. Do not copy either into a normal backup, delete them to make backup succeed, or restore an old authority generation to bypass authentication. Separate protected recovery and independent owner provisioning remain required before E36/E40 acceptance. No new authority or recovery override.

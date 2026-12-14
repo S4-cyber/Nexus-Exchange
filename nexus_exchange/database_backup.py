@@ -96,7 +96,12 @@ def _path(value):
 
 def _directory(value):
     path=_path(value)
-    if not path.is_dir() or path.is_symlink():
+    try:
+        info=path.lstat()
+    except OSError:
+        raise ValueError("existing local directory required") from None
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("existing local directory required")
     return path
 
@@ -111,7 +116,8 @@ def _destination(value,source):
 
 def _regular(path):
     info=path.lstat()
-    if not stat.S_ISREG(info.st_mode):
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("regular local backup file required")
     return info
 
