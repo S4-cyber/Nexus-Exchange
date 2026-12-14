@@ -161,6 +161,14 @@ class OpportunityArchive:
         inserted = 0
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            # Reject mutation hooks before a write can report nonexistent or
+            # altered evidence. Inspect both namespaces, without reading SQL bodies.
+            if self.db.execute("""SELECT 1 FROM main.sqlite_master
+                WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('observations_v1','process_lineage_v1')
+                UNION ALL SELECT 1 FROM temp.sqlite_master
+                WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('observations_v1','process_lineage_v1')
+                LIMIT 1""").fetchone() is not None:
+                raise ValueError("archive mutation hooks not permitted")
             count = self.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone()[0]
             for key,stamp,payload in rows:
                 # Compare exact stored bytes in SQLite, never transfer a corrupt
@@ -176,7 +184,9 @@ class OpportunityArchive:
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ValueError("archive capacity review required")
-                self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
+                cursor = self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
+                if cursor.rowcount != 1:
+                    raise ValueError("archive observation write not confirmed")
                 inserted += 1
             for key,publisher,ocid,release_id in lineage:
                 prior = self.db.execute("""SELECT publisher=? AND ocid=? AND release_id=?
@@ -194,8 +204,10 @@ class OpportunityArchive:
                     (publisher,ocid,MAX_BATCH)).fetchone()[0]
                 if scope_count>=MAX_BATCH:
                     raise ValueError("process lineage capacity review required")
-                self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
+                cursor = self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
                     (key,publisher,ocid,release_id))
+                if cursor.rowcount != 1:
+                    raise ValueError("archive lineage write not confirmed")
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:

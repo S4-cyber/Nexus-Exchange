@@ -187,3 +187,36 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(archive.record([item]), 1)
             self.assertEqual(archive.recent(now=NOW)[0].observation, item)
             self.assertEqual(archive.record([item]), 0)
+
+    def test_archive_mutation_hooks_fail_closed(self):
+        item = observation()
+        hooks = (
+            "CREATE TRIGGER ignore_observation BEFORE INSERT ON observations_v1 "
+            "BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TEMP TRIGGER ignore_lineage BEFORE INSERT ON main.process_lineage_v1 "
+            "BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE TRIGGER mutate AFTER INSERT ON observations_v1 "
+            "BEGIN UPDATE observations_v1 SET payload='changed'; END",
+        )
+        for hook in hooks:
+            with self.subTest(hook=hook), OpportunityArchive(":memory:") as archive:
+                archive.db.execute(hook)
+                with self.assertRaisesRegex(ValueError, "archive mutation hooks"):
+                    archive.record_for_process("test", "ocds-test-1", {"r1": item})
+                self.assertEqual(archive.recent(now=NOW), ())
+                self.assertEqual(archive.db.execute(
+                    "SELECT COUNT(*) FROM main.process_lineage_v1").fetchone(), (0,))
+                self.assertFalse(archive.db.in_transaction)
+
+    def test_unrelated_trigger_preserves_idempotent_process_record(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.db.execute("CREATE TABLE unrelated (n INTEGER)")
+            archive.db.execute("CREATE TRIGGER other BEFORE INSERT ON unrelated "
+                               "BEGIN SELECT RAISE(IGNORE); END")
+            self.assertEqual(archive.record_for_process(
+                "test", "ocds-test-1", {"r1": item}), 1)
+            self.assertEqual(archive.record_for_process(
+                "test", "ocds-test-1", {"r1": item}), 0)
+            self.assertEqual(archive.known_process_history(
+                "test", "ocds-test-1", now=NOW)[0].observation, item)
