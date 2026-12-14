@@ -213,18 +213,34 @@ def _read_runtime_rows(db):
     """).fetchall()
 
 
+def _configure_snapshot_connection(db):
+    """Fail closed if SQLite does not enforce the required read policy."""
+    for pragma in ("trusted_schema", "ignore_check_constraints", "writable_schema", "read_uncommitted"):
+        db.execute(f"PRAGMA {pragma}=OFF")
+        if db.execute(f"PRAGMA {pragma}").fetchone() != (0,):
+            raise ValueError("SQLite snapshot connection policy mismatch")
+    db.execute("PRAGMA query_only=ON")
+    if db.execute("PRAGMA query_only").fetchone() != (1,):
+        raise ValueError("SQLite snapshot connection policy mismatch")
+
+
+def _require_snapshot_schema(db, required):
+    """Check only the known required names; never project arbitrary schema text."""
+    for name in required:
+        if db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' "
+                      "AND name COLLATE BINARY=? LIMIT 1", (name,)).fetchone() != (1,):
+            raise ValueError("SQLite snapshot schema mismatch")
+
+
 def _database(path,name,*,validate_journal=False):
     """Read only, with no SQLite sidecars. Requires a closed trusted snapshot."""
     uri=path.resolve(strict=True).as_uri()+"?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri,uri=True,timeout=5)) as db:
         try:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA query_only=ON")
+            _configure_snapshot_connection(db)
             if db.execute("PRAGMA quick_check(1)").fetchall()!=[("ok",)]:
                 raise ValueError("SQLite snapshot integrity failure")
-            tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not set(DATABASES[name])<=tables:
-                raise ValueError("SQLite snapshot schema mismatch")
+            _require_snapshot_schema(db, DATABASES[name])
             if name==REQUIRED:
                 rows=_read_runtime_rows(db)
                 if len(rows)!=1 or rows[0][0]!=1:
