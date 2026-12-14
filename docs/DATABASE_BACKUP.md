@@ -219,3 +219,49 @@ not adopted. Vercel Hobby and healthy Supabase Nexus read-only checks; skills
 catalogue empty. No new cloud writes, spending or commercial authority.
 Next: durable pin/reference inventory, exact-state backup/restore evidence,
 protected owner enrollment, independent offline and owner-machine acceptance.
+
+## Explicit historical archive pin inspection (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+A bounded read-only primitive resolves up to 100 supplied exact opportunity
+key, retrieval time and canonical payload SHA-256 pins against durable rows.
+UTC normalization matches existing archive identity encoding. Missing and
+digest-mismatched references are counted separately, duplicates and corrupt
+rows fail closed, and TEMP shadow objects are ignored. A superseded
+observation can still match its historical pin; the current-scenario
+latest-only gate is unchanged. No raw payload is returned. This is not
+enumeration of durable references, current eligibility, proof of source truth,
+backup authenticity, or removal authority. No caller wiring, retention,
+schema, permission, or dependency change. Exported/user-selected files may
+contain references outside the application's controlled databases.
+
+Private isolated SQLite harness (stubbed canonical decoder, reconstructed
+timestamp boundary): six missing-function errors before implementation, six
+passes after (0.003s); Python 3.10 grammar passed for the helper. Five new
+integrated test methods require successor CI. Full checkout still fails
+GitHub DNS; independent review not available.
+
+Verified exact predecessor e65736a4ac57115a428a6b9c446831bd5c396ee3:
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49404982315),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49404982557),
+[push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49404968641) green.
+Windows log: 3534 collected, 3531 passed, 3 skipped; all packaging, source
+security and executable smoke steps passed. Checkout tree
+5688709401284d6489ff552054198ab72614d65e matches head.
+[Unsigned artifact 16815332577](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49404982315/artifacts/16815332577),
+14934308 bytes, GitHub-reported SHA256
+a720cdd8c180e4d6cc7ddd2a2f416c5c8e826506516ec182b4d8cdf804dc870e;
+not independently downloaded. Frozen #121/#122 unchanged and ancestors
+(91/17 commits ahead, zero behind respectively). No owner-machine acceptance.
+
+OCDS 1.1.5 release/history guidance (https://standard.open-contracting.org/latest/en/primer/releases_and_records/)
+reviewed; pinned OCDSkit 00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause,
+Python >=3.11 and dependencies reviewed, not adopted. Operative #116 and
+Exchange #2/adaptation/H01-H08 inspected read-only; no port. Vercel Hobby
+and Supabase Nexus healthy project read-only inspection, no deployment or
+database writes. Skills catalogue empty; Coder, TinyFish, Firecrawl and
+Context7 not needed for standard-library local archive logic. No new spend,
+commercial authority or accepted formal gates (0/42).
+
+Next: successor CI, enumerate and validate controlled reference carriers
+and explicitly report unknown/external scope, exact-state backup/restore,
+protected enrollment/recovery and independent offline acceptance. No deletion.

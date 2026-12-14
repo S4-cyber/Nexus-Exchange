@@ -8,7 +8,7 @@ from decimal import Decimal
 from unittest.mock import patch
 
 from nexus_exchange.opportunity_archive import (OpportunityArchive, MAX_PAYLOAD_BYTES,
-                                               validate_observation_snapshot)
+                                               validate_observation_snapshot, inspect_archive_pins)
 from nexus_exchange.pipeline import evaluate_snapshots
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -332,3 +332,86 @@ class LineageSnapshotTests(unittest.TestCase):
                 archive.db.execute("BEGIN")
                 with self.assertRaisesRegex(ValueError, "archive lineage"):
                     validate_observation_snapshot(archive.db)
+
+
+class HistoricalPinInspectionTests(unittest.TestCase):
+    def pin(self, archive, item):
+        return dict(opportunity_key=item.opportunity.key,
+                    retrieved_at=item.opportunity.retrieved_at.isoformat(),
+                    archive_observation_sha256=archive.match_latest_observation(item, now=item.opportunity.retrieved_at))
+
+    def read(self, archive):
+        archive.db.execute("PRAGMA query_only=ON")
+        archive.db.execute("BEGIN")
+
+    def test_superseded_pin_matches_without_authority_or_temp_shadow(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            old = self.pin(archive, item)
+            newer = replace(item, opportunity=replace(item.opportunity,
+                retrieved_at=NOW + timedelta(seconds=1)))
+            archive.record([newer])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 (n INTEGER)")
+            self.read(archive)
+            self.assertEqual(inspect_archive_pins(archive.db, [old]),
+                dict(supplied=1, matched=1, missing=0, mismatched=0,
+                     supplied_pins_matched=True, reference_coverage_verified=False,
+                     removal_authorized=False))
+            self.assertEqual(archive.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone(), (2,))
+
+    def test_missing_and_mismatched_are_distinct(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            pin = self.pin(archive, item)
+            self.read(archive)
+            report = inspect_archive_pins(archive.db, [
+                dict(pin, archive_observation_sha256="0"*64),
+                dict(pin, opportunity_key="0"*64)])
+            self.assertEqual((report["matched"], report["missing"], report["mismatched"]), (0, 1, 1))
+            self.assertIs(report["supplied_pins_matched"], False)
+            self.assertIs(report["removal_authorized"], False)
+
+    def test_requires_read_only_transaction_and_valid_unique_bounded_pins(self):
+        with OpportunityArchive(":memory:") as archive:
+            item = observation()
+            archive.record([item])
+            pin = self.pin(archive, item)
+            with self.assertRaises(ValueError):
+                inspect_archive_pins(archive.db, [pin])
+            self.read(archive)
+            alias = dict(pin, retrieved_at="2026-01-01T19:00:00-05:00")
+            for pins in ([], [pin]*101, [pin, alias],
+                         [dict(pin, archive_observation_sha256="G"*64)],
+                         [dict(pin, extra=True)], [dict(pin, retrieved_at=None)]):
+                with self.subTest(size=len(pins)), self.assertRaises(ValueError):
+                    inspect_archive_pins(archive.db, pins)
+
+    def test_corrupt_and_duplicate_rows_rejected(self):
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate), OpportunityArchive(":memory:") as archive:
+                item = observation()
+                archive.record([item])
+                pin = self.pin(archive, item)
+                if duplicate:
+                    archive.db.execute("ALTER TABLE main.observations_v1 RENAME TO original_observations")
+                    archive.db.execute("CREATE TABLE main.observations_v1 AS SELECT * FROM main.original_observations")
+                    archive.db.execute("INSERT INTO main.observations_v1 SELECT * FROM main.original_observations")
+                else:
+                    archive.db.execute("UPDATE main.observations_v1 SET payload=?", ("x"*(MAX_PAYLOAD_BYTES+1),))
+                self.read(archive)
+                with self.assertRaises(ValueError):
+                    inspect_archive_pins(archive.db, [pin])
+
+    def test_over_capacity_rejected(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item])
+            pin = self.pin(archive, item)
+            archive.record([replace(item, opportunity=replace(item.opportunity,
+                retrieved_at=NOW + timedelta(seconds=1)))])
+            self.read(archive)
+            with patch("nexus_exchange.opportunity_archive.MAX_ROWS", 1):
+                with self.assertRaisesRegex(ValueError, "capacity"):
+                    inspect_archive_pins(archive.db, [pin])

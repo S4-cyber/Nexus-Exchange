@@ -157,6 +157,58 @@ def _decode_stored_observation(key,stamp,payload):
     return item
 
 
+def inspect_archive_pins(connection, pins):
+    """Check supplied historical pins only, not discovery of all references.
+
+    Match exact key, normalized retrieval time and canonical payload digest.
+    A superseded observation can match; no current eligibility or removal
+    authority follows. Caller must provide a trusted query-only snapshot.
+    """
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if type(pins) not in (list, tuple) or not 1 <= len(pins) <= MAX_BATCH:
+        raise ValueError('bounded nonempty archive pin list required')
+    expected = {}
+    for pin in pins:
+        if type(pin) is not dict or set(pin) != {
+                'opportunity_key', 'retrieved_at', 'archive_observation_sha256'}:
+            raise ValueError('invalid archive pin schema')
+        key, digest = pin['opportunity_key'], pin['archive_observation_sha256']
+        if any(type(value) is not str or len(value) != 64 or
+               not re.fullmatch('[0-9a-f]{64}', value) for value in (key, digest)):
+            raise ValueError('invalid archive pin identity')
+        stamp = _timestamp(pin['retrieved_at']).isoformat(timespec='microseconds')
+        identity = (key, stamp)
+        if identity in expected:
+            raise ValueError('duplicate archive pin identity')
+        expected[identity] = digest
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT 1 FROM main.observations_v1 LIMIT ?)''', (MAX_ROWS + 1,)).fetchone()[0]
+    if count > MAX_ROWS:
+        raise ValueError('archive capacity review required')
+    matched = missing = mismatched = 0
+    for (key, stamp), digest in expected.items():
+        rows = connection.execute(_OBSERVATION_PROJECTION + '''
+            WHERE opportunity_key COLLATE BINARY=? AND retrieved_at COLLATE BINARY=? LIMIT 2''',
+            (MAX_PAYLOAD_BYTES, key, stamp)).fetchall()
+        if not rows:
+            missing += 1
+            continue
+        if len(rows) != 1:
+            raise ValueError('duplicate archive observation')
+        stored_key, stored_stamp, payload = rows[0]
+        _decode_stored_observation(stored_key, stored_stamp, payload)
+        if (stored_key, stored_stamp) != (key, stamp):
+            raise ValueError('archive pin scope mismatch')
+        if sha256(payload.encode('utf-8')).hexdigest() == digest:
+            matched += 1
+        else:
+            mismatched += 1
+    return dict(supplied=len(expected), matched=matched, missing=missing,
+                mismatched=mismatched, supplied_pins_matched=matched == len(expected),
+                reference_coverage_verified=False, removal_authorized=False)
+
+
 def validate_process_lineage_snapshot(connection, observed_keys):
     """Validate stored lineage against already validated observation keys.
 
