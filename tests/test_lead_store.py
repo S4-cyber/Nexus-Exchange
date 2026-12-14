@@ -317,6 +317,35 @@ class LeadStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.browse(now=NOW,halted=False)
 
+    def test_capacity_preflight_boundaries_and_receipt_scope(self):
+        from nexus_exchange.engagement import capacity_messages
+        from nexus_exchange.lead_store import MAX_BATCH
+        with LeadStore(self.path) as store:
+            store.record(reports()[0], now=NOW, halted=False)
+            with patch("nexus_exchange.lead_store.MAX_ROWS", MAX_BATCH+1):
+                capacity = store.capacity_status(halted=False)
+                self.assertEqual(capacity["observation_remaining"], MAX_BATCH)
+                self.assertTrue(capacity["full_batch_fits"])
+                self.assertEqual(capacity_messages(capacity),
+                                 (None, None, f"Archive had {MAX_BATCH} observation slots before search."))
+            with patch("nexus_exchange.lead_store.MAX_ROWS", MAX_BATCH):
+                capacity = store.capacity_status(halted=False)
+                self.assertFalse(capacity["full_batch_fits"])
+                self.assertIn(f"Only {MAX_BATCH-1}", capacity_messages(capacity)[0])
+            with patch("nexus_exchange.discovery_history.MAX_RECEIPTS", 0):
+                self.assertIsNone(capacity_messages(store.capacity_status(halted=False))[1])
+                self.assertIn("archive is full", capacity_messages(
+                    store.capacity_status(requires_receipt=True, halted=False))[1])
+            with patch("nexus_exchange.lead_store.MAX_ROWS", 0):
+                with self.assertRaisesRegex(ValueError, "exceeds capacity"):
+                    store.capacity_status(halted=False)
+            for state in (True, None, 0):
+                with self.assertRaises(PermissionError):
+                    store.capacity_status(halted=state)
+            with self.assertRaises(ValueError):
+                store.capacity_status(requires_receipt=1, halted=False)
+            self.assertEqual(store.browse(now=NOW, halted=False)["returned"], 1)
+
     def test_cap_and_halt(self):
         report=reports()[0]
         with LeadStore(self.path) as store:

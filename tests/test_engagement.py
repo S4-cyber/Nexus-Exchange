@@ -58,6 +58,27 @@ class EngageTests(unittest.TestCase):
         self.assertTrue(all(row["next_step"] and row["url"].startswith("https://") for row in one["shortlist"]))
         self.assertEqual(sum(row["saved"] for row in two["sources"]), 0)
 
+    def test_capacity_hold_precedes_provider_and_preserves_local_work(self):
+        from nexus_exchange.lead_store import LeadStore, MAX_BATCH
+        from unittest.mock import Mock
+        path = self.dir / "scout-leads.sqlite3"
+        with LeadStore(path) as store:
+            store.record(reports()[0], now=NOW, halted=False)
+            before = store.browse(now=NOW, halted=False)["leads"]
+        (folder(self.dir, INBOX) / "job.csv").write_bytes(b"id,value\n1,abc\n2,\n")
+        fetch = Mock(side_effect=AssertionError("Provider must not be called"))
+        with patch("nexus_exchange.lead_store.MAX_ROWS", MAX_BATCH):
+            brief = cycle(self.dir, active, lambda _: None, default_search=fetch, clock=lambda: NOW)
+        fetch.assert_not_called()
+        self.assertEqual(len(brief["sources"]), 2)
+        self.assertTrue(all(row["status"] == "Skipped" and row["found"] == 0
+                            and row["saved"] == 0 for row in brief["sources"]))
+        self.assertIn("Only 74 observation slots remain", brief["sources"][0]["detail"])
+        self.assertEqual(brief["jobs"]["produced"], 1)
+        self.assertEqual(brief["external_actions"], 0)
+        with LeadStore.open_read_only(path) as store:
+            self.assertEqual(store.browse(now=NOW, halted=False)["leads"], before)
+
     def test_cancel_keeps_prior_brief_and_blocks_next_source(self):
         (self.dir / BRIEF).write_text("prior")
         seen = []

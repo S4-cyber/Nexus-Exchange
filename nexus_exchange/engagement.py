@@ -13,7 +13,7 @@ from .cycle_recovery import CycleRecovery, CycleMaintenanceRequired
 from .event_store import EventStore
 from .activity_feed import ActivityFeed, finding_row
 from .engagement_files import run_files
-from .lead_store import ArchiveCapacityError, LeadStore, SOURCES
+from .lead_store import ArchiveCapacityError, LeadStore, SOURCES, MAX_BATCH
 from .operator_capabilities import assess_lead, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
 from .review_ranking import RankingStore
 from .scout_discovery import (build_plan, execute_discovery, load_profile, NoSavedProfile,
@@ -221,6 +221,21 @@ def compile_brief(path, profile, bank, now, stopped):
     return rows[:15]
 
 
+def capacity_messages(capacity):
+    remaining = capacity["observation_remaining"]
+    receipts = capacity["receipt_remaining"]
+    if not capacity["full_batch_fits"]:
+        return (f"Only {remaining} observation slots remain; a full bounded search needs {MAX_BATCH}. Review archive capacity before searching.", None, "")
+    if receipts == 0:
+        return (None, "Search receipt archive is full. Review search history capacity before searching.", "")
+    parts = []
+    if remaining <= 4*MAX_BATCH:
+        parts.append(f"Archive had {remaining} observation slots before search.")
+    if receipts is not None and receipts <= 10:
+        parts.append(f"Search history had {receipts} receipt slots before search.")
+    return (None, None, " ".join(parts))
+
+
 def cycle(directory, stopped, progress, *, default_search=search_default, clock=utcnow,
           starter=False, starter_fetch=search_starter):
     if type(starter) is not bool:
@@ -347,6 +362,25 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 stage(source, "Skipped", label, detail)
                 outcomes.append(dict(source=source, status="Skipped", detail=detail, found=0, saved=0))
                 continue
+            # Check before using provider quota. Do not remove pinned observations
+            # or receipts to make room, and keep the transactional write check.
+            receipt_required = profile is not None and not (starter_public or starter_sam)
+            receipt_hold = None
+            capacity_warning = ""
+            try:
+                with LeadStore(path) as store:
+                    capacity = store.capacity_status(requires_receipt=receipt_required, halted=stopped())
+                archive_hold, receipt_hold, capacity_warning = capacity_messages(capacity)
+            except PermissionError:
+                raise
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+                archive_hold = "Scout archive capacity could not be verified. Review local storage."
+            ensure_active(stopped)
+            if archive_hold or receipt_hold:
+                detail = "Search not attempted. " + (archive_hold or receipt_hold)
+                stage(source, "Needs attention", label, detail)
+                outcomes.append(dict(source=source, status="Skipped", detail=detail, found=0, saved=0))
+                continue
             stage(source, "Engaged", label, "Searching the public source.")
             progress("Searching " + label)
             try:
@@ -390,6 +424,8 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 continue
             write_activity([finding_row(source, label, lead) for lead in report["leads"]])
             detail = source_coverage_detail(source, report, saved)
+            if capacity_warning:
+                detail += " " + capacity_warning
             stage(source, "Completed", label, detail)
             outcomes.append(dict(source=source, status="Searched", found=report["returned"],
                                  saved=saved, detail=detail))

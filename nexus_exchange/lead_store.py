@@ -226,6 +226,29 @@ class LeadStore:
     def __exit__(self,*exc):
         self.db.close()
 
+    def capacity_status(self, *, requires_receipt=False, halted=None):
+        """Bounded count-only preflight; not a reservation or integrity audit."""
+        _permit(halted)
+        if type(requires_receipt) is not bool:
+            raise ValueError("Explicit receipt requirement required.")
+        row = self.db.execute("""SELECT
+            (SELECT COUNT(*) FROM (SELECT 1 FROM main.scout_observations_v1 LIMIT ?))""",
+            (MAX_ROWS+1,)).fetchone()
+        used = row[0]
+        if not 0 <= used <= MAX_ROWS:
+            raise ValueError("Observation archive exceeds capacity.")
+        receipt_remaining = None
+        if requires_receipt:
+            from .discovery_history import MAX_RECEIPTS
+            count = self.db.execute("""SELECT COUNT(*) FROM
+                (SELECT 1 FROM main.scout_search_receipts_v1 LIMIT ?)""",
+                (MAX_RECEIPTS+1,)).fetchone()[0]
+            if not 0 <= count <= MAX_RECEIPTS:
+                raise ValueError("Search receipt archive exceeds capacity.")
+            receipt_remaining = MAX_RECEIPTS-count
+        return dict(observation_remaining=MAX_ROWS-used, receipt_remaining=receipt_remaining,
+                    full_batch_fits=MAX_ROWS-used>=MAX_BATCH)
+
     def record(self,report,*,now,halted=None,discovery=None,halt_check=None):
         _permit(halted)
         now=_now(now)
