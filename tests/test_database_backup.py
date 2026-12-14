@@ -650,5 +650,56 @@ class DatabaseBackupTests(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.assertEqual(target.read_bytes(), raw)
 
+    def test_v2_archive_semantic_validation_and_recovery(self):
+        import sqlite3
+        from contextlib import closing
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+        from test_opportunity_archive import observation
+        path=self.source/"archive.sqlite3"
+        with OpportunityArchive(path) as archive:
+            archive.record([observation()])
+        valid=path.read_bytes()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("UPDATE observations_v1 SET payload='{}'")
+            db.commit()
+        damaged=path.read_bytes()
+        with self.assertRaisesRegex(ValueError,"invalid stored observation"):
+            self.create(build_id="a"*40)
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(path.read_bytes(),damaged)
+        path.write_bytes(valid)
+        manifest=self.create(build_id="a"*40)
+        self.assertEqual(verify_backup(self.backup),manifest)
+        restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertEqual((self.dest/"archive.sqlite3").read_bytes(),valid)
+
+    def test_v2_rehashed_archive_corruption_still_rejects_restore(self):
+        import sqlite3
+        from contextlib import closing
+        from hashlib import sha256
+        from nexus_exchange.database_backup import _manifest, _json
+        from nexus_exchange.opportunity_archive import OpportunityArchive
+        from test_opportunity_archive import observation
+        path=self.source/"archive.sqlite3"
+        with OpportunityArchive(path) as archive:
+            archive.record([observation()])
+        manifest=self.create(build_id="a"*40)
+        target=self.backup/"archive.sqlite3"
+        with closing(sqlite3.connect(target)) as db:
+            db.execute("UPDATE observations_v1 SET payload='{}'")
+            db.commit()
+        damaged=target.read_bytes()
+        entries=[dict(row,bytes=len(damaged),sha256=sha256(damaged).hexdigest())
+                 if row["name"]=="archive.sqlite3" else row for row in manifest["files"]]
+        rehashed=_manifest(entries,manifest["runtime_state"],"a"*40)
+        (self.backup/MANIFEST).write_bytes((_json(rehashed)+"\n").encode("ascii"))
+        with self.assertRaisesRegex(ValueError,"invalid stored observation"):
+            verify_backup(self.backup)
+        with self.assertRaisesRegex(ValueError,"invalid stored observation"):
+            restore_backup(self.backup,self.dest,confirmed=True)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(target.read_bytes(),damaged)
+
+
 if __name__=="__main__":
     unittest.main()

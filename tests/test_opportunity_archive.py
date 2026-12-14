@@ -2,12 +2,13 @@ import tempfile
 import sqlite3
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from decimal import Decimal
 from unittest.mock import patch
 
-from nexus_exchange.opportunity_archive import OpportunityArchive, MAX_PAYLOAD_BYTES
+from nexus_exchange.opportunity_archive import (OpportunityArchive, MAX_PAYLOAD_BYTES,
+                                               validate_observation_snapshot)
 from nexus_exchange.pipeline import evaluate_snapshots
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -220,3 +221,53 @@ class ArchiveTests(unittest.TestCase):
                 "test", "ocds-test-1", {"r1": item}), 0)
             self.assertEqual(archive.known_process_history(
                 "test", "ocds-test-1", now=NOW)[0].observation, item)
+
+
+class ObservationSnapshotTests(unittest.TestCase):
+    def test_canonical_rows_and_temp_shadow(self):
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation()])
+            archive.db.execute("CREATE TEMP TABLE observations_v1 AS SELECT * FROM main.observations_v1 WHERE 0")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            self.assertEqual(validate_observation_snapshot(archive.db), 1)
+            self.assertEqual(archive.recent(now=NOW)[0].observation, observation())
+
+    def test_corruption_outside_recent_window_rejected(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([replace(item, opportunity=replace(item.opportunity,
+                retrieved_at=NOW + timedelta(seconds=i))) for i in range(100)])
+            archive.record([replace(item, opportunity=replace(item.opportunity,
+                retrieved_at=NOW + timedelta(seconds=100)))])
+            archive.db.execute("UPDATE main.observations_v1 SET payload='{}' WHERE retrieved_at=?",
+                               (NOW.isoformat(timespec="microseconds"),))
+            self.assertEqual(len(archive.recent(now=NOW,limit=100)), 100)
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            with self.assertRaisesRegex(ValueError, "invalid stored observation"):
+                validate_observation_snapshot(archive.db)
+
+    def test_snapshot_requires_read_policy_and_capacity(self):
+        item = observation()
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([item, replace(item, opportunity=replace(item.opportunity,
+                retrieved_at=NOW + timedelta(seconds=1)))])
+            with self.assertRaisesRegex(ValueError, "read-only archive"):
+                validate_observation_snapshot(archive.db)
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            with patch("nexus_exchange.opportunity_archive.MAX_ROWS",1):
+                with self.assertRaisesRegex(ValueError, "capacity"):
+                    validate_observation_snapshot(archive.db)
+
+    def test_duplicate_canonical_rows_rejected_even_without_primary_key(self):
+        with OpportunityArchive(":memory:") as archive:
+            archive.record([observation()])
+            archive.db.execute("ALTER TABLE main.observations_v1 RENAME TO original_observations")
+            archive.db.execute("CREATE TABLE main.observations_v1 AS SELECT * FROM main.original_observations")
+            archive.db.execute("INSERT INTO main.observations_v1 SELECT * FROM main.original_observations")
+            archive.db.execute("PRAGMA query_only=ON")
+            archive.db.execute("BEGIN")
+            with self.assertRaisesRegex(ValueError, "duplicate archive"):
+                validate_observation_snapshot(archive.db)

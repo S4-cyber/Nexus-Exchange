@@ -16,6 +16,7 @@ import stat
 
 from .runtime_guard import _lock, MAX_REVISION
 from .event_store import read_projection
+from .opportunity_archive import validate_observation_snapshot
 from .advisory_attempts import validate_ledger_snapshot
 from .quote_history_store import (DB_NAME as QUOTE_HISTORY_DB, MAX_DB_BYTES as MAX_QUOTE_HISTORY_DB_BYTES,
                                   validate_history_snapshot)
@@ -253,6 +254,9 @@ def _database(path,name,*,validate_journal=False):
                     validate_archive(db)
                     advisory_launch_marker.validate_snapshot(db)
                 return state
+            if name == "archive.sqlite3" and validate_journal:
+                db.execute("BEGIN")
+                validate_observation_snapshot(db)
             if name == "local-advisory.sqlite3" and validate_journal:
                 validate_ledger_snapshot(db)
             # Receipts need semantic validation in both backup formats.

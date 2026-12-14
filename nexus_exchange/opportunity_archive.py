@@ -130,6 +130,54 @@ def _encode(item):
         sort_keys=True,separators=(",",":"),allow_nan=False)
     return canonical.key, raw["retrieved_at"], payload
 
+_OBSERVATION_PROJECTION = """SELECT
+    CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+        THEN opportunity_key ELSE NULL END,
+    CASE WHEN typeof(retrieved_at)='text' AND length(CAST(retrieved_at AS BLOB))<=64
+        THEN retrieved_at ELSE NULL END,
+    CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
+        THEN payload ELSE NULL END
+    FROM main.observations_v1"""
+
+
+def _decode_stored_observation(key,stamp,payload):
+    if key is None or stamp is None or payload is None:
+        raise ValueError("invalid stored observation")
+    try:
+        data=json.loads(payload)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid stored observation") from exc
+    if (type(data) is not dict or set(data)!={"raw","published_at"}
+            or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
+        raise ValueError("invalid stored observation")
+    o=normalize(data["raw"])
+    item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
+    if _encode(item)!=(key,stamp,payload):
+        raise ValueError("invalid stored observation")
+    return item
+
+
+def validate_observation_snapshot(connection):
+    """Validate every bounded observation, not source truth or reference coverage."""
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT 1 FROM main.observations_v1 LIMIT ?)''', (MAX_ROWS + 1,)).fetchone()[0]
+    if count > MAX_ROWS:
+        raise ValueError('archive capacity review required')
+    seen = set()
+    for key, stamp, payload in connection.execute(_OBSERVATION_PROJECTION + ' LIMIT ?',
+                                                  (MAX_PAYLOAD_BYTES, MAX_ROWS + 1)):
+        _decode_stored_observation(key, stamp, payload)
+        identity = (key, stamp)
+        if identity in seen:
+            raise ValueError('duplicate archive observation')
+        seen.add(identity)
+    if len(seen) != count:
+        raise ValueError('archive observation count mismatch')
+    return count
+
+
 class OpportunityArchive:
     # Use the durable namespace explicitly: connection-local TEMP objects
     # must never hide history, defeat capacity checks or receive observations.
@@ -381,14 +429,7 @@ class OpportunityArchive:
         # Bound all projected fields before materializing corrupt rows.
         # Keep filtering/order on the stored identities and reject, not skip,
         # an invalid selected row. Canonical re-encoding still decides validity.
-        query="""SELECT
-            CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
-                THEN opportunity_key ELSE NULL END,
-            CASE WHEN typeof(retrieved_at)='text' AND length(CAST(retrieved_at AS BLOB))<=64
-                THEN retrieved_at ELSE NULL END,
-            CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
-                THEN payload ELSE NULL END
-            FROM main.observations_v1"""
+        query=_OBSERVATION_PROJECTION
         params=(MAX_PAYLOAD_BYTES,)
         if opportunity_keys is not None:
             query += " WHERE opportunity_key IN (" + ",".join("?" for _ in opportunity_keys) + ")"
@@ -396,18 +437,6 @@ class OpportunityArchive:
         query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
         rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
-            if key is None or stamp is None or payload is None:
-                raise ValueError("invalid stored observation")
-            try:
-                data=json.loads(payload)
-            except (ValueError, RecursionError) as exc:
-                raise ValueError("invalid stored observation") from exc
-            if (type(data) is not dict or set(data)!={"raw","published_at"}
-                    or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
-                raise ValueError("invalid stored observation")
-            o=normalize(data["raw"])
-            item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
-            if _encode(item)!=(key,stamp,payload):
-                raise ValueError("invalid stored observation")
-            result.append(Review(item,screen(o,now=now)))
+            item=_decode_stored_observation(key,stamp,payload)
+            result.append(Review(item,screen(item.opportunity,now=now)))
         return tuple(result)

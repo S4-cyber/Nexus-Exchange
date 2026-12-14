@@ -142,3 +142,43 @@ Both snapshot formats project at most two rows from main.runtime_guard_v1, bound
 ## Snapshot connection and required schema checks (review candidate)
 
 Before semantic inspection, enforce and read back trusted_schema, ignore_check_constraints, writable_schema and read_uncommitted OFF and query_only ON. Missing or incompatible PRAGMA results deny inspection rather than silently degrade. Required table membership now uses bounded scalar probes against main.sqlite_master with exact case-sensitive names; unrelated schema names are never transferred to Python. The existing subset policy, quick_check, runtime row validation and journal checks remain intact. This is not exhaustive schema validation, a bound on SQLite internal resource consumption, virtual table admission policy, rollback protection or a replacement for protected owner provisioning. Five local fixture test methods passed using extracted helper code and SQLite 3.46.1 (seven failing assertions/subtests against predecessor behavior). Full checkout DNS blocked; hosted integration and independent review pending.
+
+
+## Combined opportunity observation validation (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+V2 combined backup, verification and new-directory restore validate every canonical
+opportunity observation in the closed archive, rather than only SQLite pages or
+the most recent 100 observations visible in the UI. A bounded query-only
+transaction checks the capacity before streaming rows, bounds text and payload
+bytes before projection, uses the same canonical decoder as historical review,
+and rejects duplicate identities. V1 behavior is unchanged. No repair,
+deletion, rotation, authority change or reference-coverage assertion. This is
+not source authenticity, process-lineage verification, independently verified
+backup provenance or a hostile-filesystem guarantee.
+
+Local isolated SQLite control-flow tests: five missing-helper errors before
+implementation, five passed after with mocked canonical decoder boundary.
+Python 3.10 grammar checked for the isolated helper. Full checkout DNS remains
+unavailable; the six new production-path tests (including corruption outside
+the recent window and a rehashed backup) require hosted CI. No independent QA.
+
+Predecessor 3512b951a6d677ea374c8e924d5bf6786f57d845 passed Windows
+[49380334897](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49380334897),
+Python PR [49380334927](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49380334927),
+and push [49380322854](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49380322854).
+Windows: 3522 collected, 3519 passed, 3 skipped, source security and packaged
+smoke steps green. Non-expired unsigned [artifact 16805136922](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49380334897/artifacts/16805136922),
+14932419 bytes, GitHub-reported SHA256
+28bae2f14f86deda6f16abe2737c4b0e0d4d63789f397f9699fc4458d9981c31;
+not independently downloaded in this cycle. CI checkout tree
+1100bbe26a7dfafa14ab958c65d97976683c1895 matches exact head tree. No owner-machine
+acceptance. Formal gate count 0/42. Frozen candidates unchanged. Next:
+verify successor, inventory process-lineage and durable references before
+any retention plan, protected enrollment/recovery, independent offline pilot.
+
+Operative #116 and Exchange #2/adaptation/H01-H08 reviewed read-only; no
+port. OCDSkit 00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause,
+Python >=3.11, JSON dependencies not adopted. Vercel Hobby linkage and
+healthy Supabase project inspected read-only; no cloud writes. Skills listing
+empty; no Coder/TinyFish/Context7/Firecrawl needed for standard-library local
+validation. No added spend or authority.
