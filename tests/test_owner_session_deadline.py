@@ -92,3 +92,40 @@ class OwnerSessionDeadlineTests(TestCase):
                 with self.assertRaises(PermissionError):
                     lifecycle.start()
                 self.assertEqual(self.reads, 1)
+
+    def test_first_read_rollback_above_last_sample(self):
+        lifecycle = self.lifecycle()
+        lifecycle.start()
+        self.stamp += 100
+        self.change_on_read, self.delta = 3, -1
+        self.assertIsNone(lifecycle.current())
+        self.stamp += 100
+        self.assertIsNone(lifecycle.current())
+
+    def test_expired_at_entry_cannot_revive_during_first_read(self):
+        lifecycle = self.lifecycle()
+        lifecycle.start()
+        self.stamp += LIFETIME_NS
+        self.change_on_read, self.delta = 3, -1
+        self.assertIsNone(lifecycle.current())
+        self.assertEqual(self.reads, 2)
+        self.stamp = 100
+        self.assertIsNone(lifecycle.current())
+
+    def test_first_read_reaches_deadline(self):
+        lifecycle = self.lifecycle()
+        lifecycle.start()
+        self.stamp += LIFETIME_NS - 1
+        self.change_on_read, self.delta = 3, 1
+        self.assertIsNone(lifecycle.current())
+
+    def test_first_read_forward_progress_does_not_renew(self):
+        lifecycle = self.lifecycle()
+        session = lifecycle.start()
+        self.stamp += 10
+        self.change_on_read, self.delta = 3, 1
+        self.assertEqual(lifecycle.current(), session)
+        self.stamp = 100 + LIFETIME_NS - 1
+        self.assertEqual(lifecycle.current(), session)
+        self.stamp += 1
+        self.assertIsNone(lifecycle.current())

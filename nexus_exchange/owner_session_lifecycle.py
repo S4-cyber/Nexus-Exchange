@@ -106,12 +106,18 @@ class OwnerSessionLifecycle:
         self._busy = True
         try:
             values, sid, created, last = active
+            # Check entry before invoking any potentially slow admission callback.
+            entered = self._stamp()
+            if entered < last or not 0 <= entered - created < LIFETIME_NS:
+                return None
             before = self._read()
             stamp = self._stamp()
+            if stamp < entered or not 0 <= stamp - created < LIFETIME_NS:
+                return None
             if before != values or self._read() != values:
                 return None
             checked = self._stamp()
-            if stamp < last or checked < stamp or not 0 <= checked - created < LIFETIME_NS:
+            if checked < stamp or not 0 <= checked - created < LIFETIME_NS:
                 return None
             session = self._session(values, sid)
             self._active = values, sid, created, checked
