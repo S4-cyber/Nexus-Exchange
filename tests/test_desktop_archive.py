@@ -25,9 +25,14 @@ class DesktopArchiveTests(unittest.TestCase):
                 self.assertEqual(report["capacity"], dict(observations_at_least=1,
                     count_exact=True, row_limit=10_000, remaining=9_999, max_batch=100,
                     state="AVAILABLE"))
+                self.assertEqual(report["rollover_inventory"], dict(observations_at_least=1,
+                    count_exact=True, distinct_release_count=1, additional_observation_count=0,
+                    reference_coverage_verified=False, backup_verified=False,
+                    removal_authorized=False))
                 filtered = archive_report(path, now=now, query="absent")
                 self.assertEqual(filtered["rows"], [])
                 self.assertEqual(filtered["capacity"], report["capacity"])
+                self.assertEqual(filtered["rollover_inventory"], report["rollover_inventory"])
                 later = archive_report(path, now=now+timedelta(days=9))
                 self.assertFalse(later["rows"][0]["eligible_for_review"])
                 self.assertIn("STALE_OBSERVATION", later["rows"][0]["reasons"])

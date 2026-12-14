@@ -36,7 +36,7 @@ from nexus_exchange.atlas_workspace import open_atlas_window
 from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
-from nexus_exchange.opportunity_archive import OpportunityArchive, capacity_message
+from nexus_exchange.opportunity_archive import OpportunityArchive, capacity_message, rollover_message
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
@@ -116,6 +116,7 @@ def archive_report(path, *, now, query=""):
     seen = set()
     with OpportunityArchive.open_read_only(Path(path).absolute()) as archive:
         capacity = archive.capacity()
+        rollover = archive.rollover_inventory()
         for item in archive.recent(now=now, limit=100):
             o = item.observation.opportunity
             latest = o.key not in seen
@@ -131,7 +132,7 @@ def archive_report(path, *, now, query=""):
                 archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
         evaluated_at=now.isoformat(), search_scope="Newest 100 observations",
-        capacity=capacity, rows=rows)
+        capacity=capacity, rollover_inventory=rollover, rows=rows)
 
 def export_report(path, report):
     Path(path).write_text(json.dumps(report,ensure_ascii=True,indent=2),encoding="utf-8")
@@ -1782,6 +1783,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations.",
                          "As of " + snapshot["evaluated_at"],
                          capacity_message(snapshot["capacity"]),
+                         rollover_message(snapshot["rollover_inventory"]),
                          "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
                     lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],

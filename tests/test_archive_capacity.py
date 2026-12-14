@@ -101,6 +101,23 @@ class RolloverInventoryTests(unittest.TestCase):
             reference_coverage_verified=False, backup_verified=False, removal_authorized=False))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM main.observations_v1').fetchone(), (5,))
 
+    def test_rollover_message_is_advisory(self):
+        self.insert(['a'*64, 'a'*64, 'b'*64])
+        self.begin_read()
+        message = archive.rollover_message(self.report())
+        self.assertIn('Distinct release identities: 2', message)
+        self.assertIn('additional historical observations: 1', message)
+        self.assertIn('Backup and reference coverage not verified', message)
+        self.assertIn('No removal authorized', message)
+
+    def test_over_limit_message_withholds_counts(self):
+        self.insert(['a'*64]*8)
+        self.begin_read()
+        message = archive.rollover_message(self.report())
+        self.assertIn('incomplete', message)
+        self.assertIn('No removal authorized', message)
+        self.assertNotIn('None', message)
+
     def test_empty_archive(self):
         self.begin_read()
         result = self.report()

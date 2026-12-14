@@ -87,6 +87,16 @@ def archive_rollover_inventory(connection, *, row_limit=MAX_ROWS):
                 reference_coverage_verified=False, backup_verified=False, removal_authorized=False)
 
 
+def rollover_message(report):
+    """Display internally generated counts without implying retention eligibility."""
+    if report['count_exact']:
+        message = (f"Distinct release identities: {report['distinct_release_count']}; "
+                   f"additional historical observations: {report['additional_observation_count']}.")
+    else:
+        message = 'Rollover inventory incomplete; archive exceeds its review limit.'
+    return message + ' Backup and reference coverage not verified. No removal authorized.'
+
+
 def _encode(item):
     if type(item) is not TenderObservation or type(item.opportunity) is not Opportunity:
         raise ValueError("normalized tender observation required")
@@ -283,6 +293,10 @@ class OpportunityArchive:
     def capacity(self):
         """Report observation capacity without reading payloads or granting writes."""
         return archive_capacity(self.db, row_limit=MAX_ROWS, batch_limit=MAX_BATCH)
+
+    def rollover_inventory(self):
+        """Report historical identity counts within an existing read-only snapshot."""
+        return archive_rollover_inventory(self.db)
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""
