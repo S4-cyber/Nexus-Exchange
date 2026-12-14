@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nexus_exchange.archive_capacity import archive_capacity, capacity_message
+from nexus_exchange.opportunity_archive import archive_capacity, capacity_message
 
 
 class ArchiveCapacityTests(unittest.TestCase):

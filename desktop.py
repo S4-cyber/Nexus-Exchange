@@ -36,8 +36,7 @@ from nexus_exchange.atlas_workspace import open_atlas_window
 from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
-from nexus_exchange.opportunity_archive import OpportunityArchive
-from nexus_exchange.archive_capacity import capacity_message
+from nexus_exchange.opportunity_archive import OpportunityArchive, capacity_message
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
