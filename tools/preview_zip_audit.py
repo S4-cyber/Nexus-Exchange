@@ -136,13 +136,41 @@ def _build_identity(build):
     return build
 
 
+def _expected_checkout(expected, expected_checkout_commit, expected_event):
+    """Require all five independent CI pins for exact checkout verification."""
+    if expected_checkout_commit is None and expected_event is None:
+        return None
+    _hex(expected[0], 40)
+    _ci_number(expected[1])
+    _ci_number(expected[2])
+    _hex(expected_checkout_commit, 40)
+    if type(expected_event) is not str or expected_event not in (
+            'push', 'pull_request', 'workflow_dispatch'):
+        raise ValueError('unsupported expected CI event')
+    return expected_checkout_commit, expected_event
+
+
+def _check_checkout(build, manifest, expected_checkout):
+    if expected_checkout is None:
+        return False
+    if (build['checkout_commit'], build['event']) != expected_checkout:
+        raise ValueError('preview checkout scope mismatch')
+    if manifest.get('packaged_smoke_steps') != [
+            'self-test', 'gui-self-test', 'fixture-process-self-test', 'genesis-self-test']:
+        raise ValueError('preview packaged smoke declarations mismatch')
+    return True
+
+
 def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
-              expected_run_id=None, expected_run_attempt=None):
+              expected_run_id=None, expected_run_attempt=None,
+              expected_checkout_commit=None, expected_event=None):
     """Check trusted digest pins and, optionally, an entire expected CI scope.
 
     Obtain scope pins independently of the downloaded archive. A tree pin
     permits a PR merge checkout only when its reviewed source tree matches.
-    This receipt does not establish publisher identity or release acceptance.
+    Supply both checkout commit and event in addition to the three existing pins
+    to check exact CI scope and the declared packaged smoke sequence. This
+    does not establish actual smoke execution, publisher identity or release acceptance.
     """
     _hex(zip_sha256, 64)
     _hex(manifest_sha256, 64)
@@ -152,6 +180,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
         _hex(expected_tree, 40)
         _ci_number(expected_run_id)
         _ci_number(expected_run_attempt)
+    expected_checkout = _expected_checkout(expected, expected_checkout_commit, expected_event)
     path = Path(path)
     observed = path.lstat()
     if not _ordinary(observed):
@@ -221,6 +250,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
         build = _build_identity(manifest.get('build'))
         if check_build and (build['checkout_tree'], build['run_id'], build['run_attempt']) != expected:
             raise ValueError('preview build scope mismatch')
+        exact_checkout_checked = _check_checkout(build, manifest, expected_checkout)
         exe = refs['NexusExchange.exe']
         if (manifest.get('executable') != dict(name='NexusExchange.exe', **exe)
                 or metadata['SHA256.txt'] != (exe['sha256'] + '\n').encode('ascii')):
@@ -242,6 +272,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
             raise ValueError('archive changed during audit')
     return dict(zip_sha256=zip_sha256, manifest_sha256=manifest_sha256,
                 executable_sha256=exe['sha256'], build=build, build_pins_checked=check_build,
+                exact_checkout_pins_checked=exact_checkout_checked,
                 verified_members=len(NAMES), release_accepted=False, external_authority=False)
 
 
@@ -253,12 +284,16 @@ def main():
     parser.add_argument('--expected-tree')
     parser.add_argument('--expected-run-id', type=int)
     parser.add_argument('--expected-run-attempt', type=int)
+    parser.add_argument('--expected-checkout-commit')
+    parser.add_argument('--expected-event')
     args = parser.parse_args()
     try:
         receipt = audit_zip(args.archive, zip_sha256=args.zip_sha256,
                             manifest_sha256=args.manifest_sha256, expected_tree=args.expected_tree,
                             expected_run_id=args.expected_run_id,
-                            expected_run_attempt=args.expected_run_attempt)
+                            expected_run_attempt=args.expected_run_attempt,
+                            expected_checkout_commit=args.expected_checkout_commit,
+                            expected_event=args.expected_event)
     except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError, MemoryError):
         parser.exit(1, 'Preview archive audit failed.\n')
     print(json.dumps(receipt, sort_keys=True))

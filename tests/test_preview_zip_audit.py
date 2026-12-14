@@ -42,6 +42,7 @@ class PreviewZipAuditTests(unittest.TestCase):
         manifest = dict(format='nexus-windows-preview-bundle-v2', kind='UNSIGNED_PORTABLE_PREVIEW',
             platform='windows-x64', build=dict(checkout_commit='a'*40, checkout_tree='b'*40,
                 run_id=1, run_attempt=1, event='pull_request'),
+            packaged_smoke_steps=['self-test', 'gui-self-test', 'fixture-process-self-test', 'genesis-self-test'],
             executable=dict(name='NexusExchange.exe', **ref(exe)),
             source_diagnostic=dict(name='GENESIS.json', **diagnostic_ref('GENESIS.json')),
             security_reports={name: diagnostic_ref(name) for name in ('BUILD-INVENTORY.json', 'SOURCE-REVIEW.json')},
@@ -217,3 +218,42 @@ class PreviewZipAuditTests(unittest.TestCase):
             with self.subTest(pins=pins):
                 with self.assertRaises(ValueError):
                     audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin, **pins)
+
+    def test_all_five_checkout_pins_and_smoke_declarations(self):
+        pin = self.write_zip()
+        self.assertIs(self.audit(pin)['exact_checkout_pins_checked'], False)
+        receipt = audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                            expected_tree='b'*40, expected_run_id=1, expected_run_attempt=1,
+                            expected_checkout_commit='a'*40, expected_event='pull_request')
+        self.assertIs(receipt['exact_checkout_pins_checked'], True)
+        self.assertIs(receipt['build_pins_checked'], True)
+        self.assertIs(receipt['release_accepted'], False)
+        self.assertIs(receipt['external_authority'], False)
+
+    def test_exact_checkout_pin_mismatch_or_incomplete_scope_denies(self):
+        pin = self.write_zip()
+        base = dict(expected_tree='b'*40, expected_run_id=1, expected_run_attempt=1)
+        for pins in (dict(base, expected_checkout_commit='c'*40, expected_event='pull_request'),
+                     dict(base, expected_checkout_commit='a'*40, expected_event='push'),
+                     dict(base, expected_checkout_commit='a'*40),
+                     dict(base, expected_event='pull_request'),
+                     dict(expected_checkout_commit='a'*40, expected_event='pull_request'),
+                     dict(base, expected_checkout_commit='A'*40, expected_event='pull_request'),
+                     dict(base, expected_checkout_commit='a'*40, expected_event='schedule')):
+            with self.subTest(pins=pins), self.assertRaises(ValueError):
+                audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin, **pins)
+
+    def test_exact_checkout_rejects_missing_or_altered_smoke_declarations(self):
+        original = json.loads(self.members['PREVIEW.json'])
+        del original['manifest_sha256']
+        steps = original['packaged_smoke_steps']
+        for changed in (None, [], steps[::-1], steps+['extra']):
+            with self.subTest(steps=changed):
+                manifest = dict(original, packaged_smoke_steps=changed)
+                self.members['PREVIEW.json'] = report(manifest, 'manifest_sha256')
+                self.manifest_pin = json.loads(self.members['PREVIEW.json'])['manifest_sha256']
+                pin = self.write_zip()
+                with self.assertRaisesRegex(ValueError, 'packaged smoke declarations'):
+                    audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                              expected_tree='b'*40, expected_run_id=1, expected_run_attempt=1,
+                              expected_checkout_commit='a'*40, expected_event='pull_request')
