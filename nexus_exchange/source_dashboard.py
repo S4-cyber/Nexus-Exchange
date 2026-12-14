@@ -46,8 +46,28 @@ def source_status_hint(source, stages, labels, available):
     if row is None:
         return name + ": No search recorded. Choose Engage to start enabled research."
     _, state, _, detail, stamp = row
-    return (name + " · " + STAGE_NAMES[state] + " · " + stamp[:16].replace("T", " ") +
-            " UTC\n" + (detail or "No further detail recorded. Review the latest cycle in Reports."))
+    message = (name + " · " + STAGE_NAMES[state] + " · " + stamp[:16].replace("T", " ") +
+               " UTC\n" + (detail or "No further detail recorded. Review the latest cycle in Reports."))
+    if state == "Needs attention":
+        message += " The tile count is retained findings, not new results from this failed search."
+    return message
+
+
+def finding_identity(row, labels):
+    """Resolve the exact source and notice ID from a validated activity finding."""
+    if not row or len(row) != 5 or row[1] != "Finding":
+        return None
+    key, _, _, detail, _ = row
+    first = detail.split("\n", 1)[0]
+    for candidate, label in labels.items():
+        prefix = label + " · "
+        if first.startswith(prefix):
+            notice = first[len(prefix):]
+            expected = "finding-" + sha256((candidate + "\0" + notice).encode()).hexdigest()
+            if notice and key == expected:
+                return candidate, notice
+            break
+    return None
 
 
 def project_sources(rows, labels):
@@ -64,31 +84,23 @@ def project_sources(rows, labels):
     for row in rows:
         key, state, title, detail, _ = row
         if state == "Finding":
-            first = detail.split("\n", 1)[0]
-            source = None
-            for candidate, label in labels.items():
-                prefix = label + " · "
-                if first.startswith(prefix):
-                    notice = first[len(prefix):]
-                    expected = "finding-" + sha256((candidate + "\0" + notice).encode()).hexdigest()
-                    if notice and key == expected:
-                        source = candidate
-                    break
-            if source is None:
+            identity = finding_identity(row, labels)
+            if identity is None:
                 omitted += 1
             elif key not in seen:
-                groups[source].append(row)
+                groups[identity[0]].append(row)
                 seen.add(key)
     return groups, states, True, omitted
 
 
 class SourceDashboard:
     """One in-place source selector above the existing searchable activity view."""
-    def __init__(self, parent, labels, *, activity_factory, on_browse):
+    def __init__(self, parent, labels, *, activity_factory, on_browse, on_notice=None):
         import tkinter as tk
         from tkinter import ttk
         self.labels = dict(labels)
         self.on_browse = on_browse
+        self.on_notice = on_notice
         self.selected_source = None
         self.groups, self.stages, self.available, self.omitted = project_sources([], self.labels)
         self.full = []
@@ -123,6 +135,9 @@ class SourceDashboard:
         self.back = ttk.Button(self.bar, text="Back to tasks", command=lambda: self.select(None))
         self.browse = ttk.Button(self.bar, text="Browse saved notices", command=self.open_saved)
         self.activity = activity_factory(parent)
+        if self.on_notice is not None:
+            self.activity.tree.bind("<Double-1>", self.open_clicked, add="+")
+            self.activity.tree.bind("<Return>", lambda event: self.open_finding(), add="+")
         self.render()
 
     def display(self, source_rows, full_rows):
@@ -147,6 +162,22 @@ class SourceDashboard:
         if self.selected_source is not None:
             self.on_browse(self.selected_source)
 
+    def open_clicked(self, event):
+        tree = self.activity.tree
+        if tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.open_finding(tree.identify_row(event.y))
+
+    def open_finding(self, iid=None):
+        if self.on_notice is None or not self.available:
+            return
+        if iid is None:
+            selection = self.activity.tree.selection()
+            iid = selection[0] if selection else ""
+        row = self.activity.visible.get(iid)
+        identity = finding_identity(row, self.labels)
+        if identity is not None and identity[0] == self.selected_source:
+            self.on_notice(*identity)
+
     def set_hint_source(self, attribute, source):
         setattr(self, attribute, source)
         self.render_hint()
@@ -159,7 +190,7 @@ class SourceDashboard:
             message = "Source activity unavailable — no counts inferred. Review Reports or local storage."
         else:
             message = ("Counts are retained findings, not verified open jobs. "
-                       "Hover or focus a source for its latest status; select to inspect notices.")
+                       "Hover or focus a source for its latest status; select to inspect notices. Double-click a finding for details.")
             if self.omitted:
                 message += f" {self.omitted} unclassified findings remain in Reports."
         self.hint.configure(text=message)

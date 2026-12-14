@@ -13,6 +13,7 @@ from .revenue_pathways import CHECKS
 from .sam_search import SearchError
 from .scout import _text, _timestamp, normalize
 from .discovery_phrases import CANADA_TITLE_TERMS, canada_title_match
+from .notice_details import plain_source_text, source_excerpt
 
 HOST = "canadabuys.canada.ca"
 PATH = "/opendata/pub/openTenderNotice-ouvertAvisAppelOffres.csv"
@@ -27,6 +28,8 @@ CSV_LOCK = Lock()
 REFERENCE = "referenceNumber-numeroReference"
 TITLE = "title-titre-eng"
 FRENCH_TITLE = "title-titre-fra"
+DESCRIPTION = "tenderDescription-descriptionAppelOffres-eng"
+FRENCH_DESCRIPTION = "tenderDescription-descriptionAppelOffres-fra"
 PUBLICATION = "publicationDate-datePublication"
 CLOSING = "tenderClosingDate-appelOffresDateCloture"
 NOTICE_TYPE = "noticeType-avisType-eng"
@@ -48,7 +51,7 @@ class CanadaQuery:
 
 @dataclass(frozen=True, slots=True)
 class CanadaStarterQuery:
-    """Fixed bilingual public title vocabulary, one official dataset download."""
+    """Fixed bilingual title/description vocabulary, one official dataset download."""
 
 
 def notice_url(reference):
@@ -188,6 +191,8 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     seen=set()
     leads=[]
     count=0
+    title_matches=0
+    description_matches=0
     try:
         text=raw.decode("utf-8-sig")
         # CSV's limit is process-wide. Serialize the temporary override and restore it.
@@ -197,28 +202,44 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                 reader=csv.reader(io.StringIO(text,newline=""),strict=True)
                 header=next(reader)
                 if not 1<=len(header)<=128 or len(set(header))!=len(header) or not REQUIRED<=set(header):
-                    raise ValueError("unexpected CSV schema")
+                    raise SearchError("CANADA_CSV_HEADER_INVALID")
                 fields=[field for field in STATUS_FIELDS if field in header]
                 if len(fields)!=1:
-                    raise ValueError("missing or ambiguous status column")
+                    raise SearchError("CANADA_CSV_STATUS_COLUMN_INVALID")
                 for values in reader:
                     count+=1
-                    if count>MAX_ROWS or len(values)!=len(header):
-                        raise ValueError("row cap or malformed row")
+                    if count>MAX_ROWS:
+                        raise SearchError("CANADA_CSV_ROW_LIMIT")
+                    if len(values)!=len(header):
+                        raise SearchError("CANADA_CSV_ROW_WIDTH_INVALID")
                     if count%100==0:
                         require_consent()
                     row=dict(zip(header,values))
                     reference=row[REFERENCE]
-                    notice_url(reference)
+                    try:
+                        notice_url(reference)
+                    except ValueError:
+                        raise SearchError("CANADA_CSV_REFERENCE_INVALID") from None
                     identity=reference.casefold()
                     if identity in seen:
-                        raise ValueError("duplicate notice reference")
+                        raise SearchError("CANADA_CSV_DUPLICATE_REFERENCE")
                     seen.add(identity)
                     english, french = row[TITLE], row.get(FRENCH_TITLE, "")
                     matches_title = (canada_title_match(english, french) if starter else
                                      keyword in (english + " " + french).casefold())
-                    if matches_title:
-                        leads.append(_lead(row,fields[0],observed,freshness))
+                    # Same bounded vocabulary, optional official descriptions,
+                    # no extra request. Explicit searches retain title-only semantics.
+                    en_desc = plain_source_text(row.get(DESCRIPTION, ""))
+                    fr_desc = plain_source_text(row.get(FRENCH_DESCRIPTION, ""))
+                    matches_description = starter and not matches_title and canada_title_match(en_desc, fr_desc)
+                    if matches_title or matches_description:
+                        title_matches += int(matches_title)
+                        description_matches += int(matches_description)
+                        lead = _lead(row,fields[0],observed,freshness)
+                        excerpt = source_excerpt(en_desc) or source_excerpt(fr_desc)
+                        if excerpt:
+                            lead["source_description_excerpt"] = excerpt
+                        leads.append(lead)
             finally:
                 csv.field_size_limit(previous)
     except (csv.Error,ValueError,TypeError,KeyError,UnicodeError,OverflowError,StopIteration):
@@ -232,7 +253,8 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
         attribution="Contains information licensed under the Open Government Licence – Canada.",
         query=({"title_keywords": list(CANADA_TITLE_TERMS)} if starter else {"title_keyword": keyword}),
         requests=1,reported_total=matches,returned=min(matches,MAX_RESULTS),
-        source_row_count=count,truncated=matches>MAX_RESULTS,
+        source_row_count=count,title_match_count=title_matches,
+        description_only_match_count=description_matches,truncated=matches>MAX_RESULTS,
         source_last_modified=stamp.isoformat() if stamp else None,
         dataset_freshness=freshness or "WITHIN_48_HOUR_HTTP_METADATA_WINDOW",
         page_sha256=[hashlib.sha256(raw).hexdigest()],leads=leads[:MAX_RESULTS])

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import MappingProxyType
 from .governor import Action, decide
 from .scout import _text, _timestamp, normalize
+from .notice_details import MAX_EXCERPT, source_excerpt
 from .revenue_pathways import CHECKS
 from .sam_search import notice_url as sam_url
 from .ted_search import notice_url as ted_url
@@ -132,6 +133,13 @@ def _project(fmt,lead,hashes,truncated):
         payload["award_metadata"]=award_metadata(lead.get("award_metadata"))
         if payload["award_metadata"]["recipient"]!=op.title:
             raise ValueError("award recipient mismatch")
+    if "source_description_excerpt" in lead:
+        if source != "canada":
+            raise ValueError("description excerpt not supported for this source")
+        excerpt=_text(lead["source_description_excerpt"],MAX_EXCERPT)
+        if source_excerpt(excerpt)!=excerpt:
+            raise ValueError("invalid source description excerpt")
+        payload["source_description_excerpt"]=excerpt
     codes=reported_codes(source,lead)
     if codes:
         payload["reported_codes"]=codes

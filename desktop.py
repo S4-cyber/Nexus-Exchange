@@ -11,6 +11,8 @@ from nexus_exchange.engagement_reports import EngagementReports
 from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
+from nexus_exchange.notice_details import render_notice
+from nexus_exchange.scout import _opportunity_key
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -254,7 +256,8 @@ def main(*, data_directory=None, gui_smoke=False):
     cycle_status = ttk.Label(home, wraplength=490, justify="left")
     cycle_status.pack(anchor="w", pady=(0, 6))
     home_sources = SourceDashboard(home, SOURCE_LABELS, activity_factory=ActivityPanel,
-                                   on_browse=lambda source: browse_leads(initial_source=source))
+                                   on_browse=lambda source: browse_leads(initial_source=source),
+                                    on_notice=lambda source, notice: open_home_notice(source, notice))
     home_live = home_sources.activity
     def open_work_folder(name):
         try:
@@ -1562,6 +1565,37 @@ def main(*, data_directory=None, gui_smoke=False):
             council_action=council_action,council_blocked=council_blocked,
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,
             initial_source=initial_source)
+    def open_home_notice(source, notice):
+        # Exact archived provider identity, not row position or title similarity.
+        if stop.is_set():
+            return
+        try:
+            identity = notice
+            if source == "ted":
+                seq, year = notice.split("-")
+                identity = str(int(seq)) + "-" + year
+            elif source in ("sam", "canada"):
+                identity = notice.casefold()
+            key = _opportunity_key(source, identity)
+            with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
+                report = store.browse(now=datetime.now(timezone.utc), source=source,
+                                      lead_key=key, limit=1, halted=stop.is_set())
+            rows = report["leads"]
+            if stop.is_set():
+                return
+            if len(rows) != 1 or rows[0]["notice_id"] != notice:
+                messagebox.showinfo("Notice details", "The exact saved notice is unavailable. Refresh Scout history.", parent=root)
+                return
+            value = render_notice(rows[0])
+        except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
+            messagebox.showinfo("Notice details", "Saved notice could not be verified. Review Reports or refresh Scout.", parent=root)
+            return
+        window, content = open_workspace(root, "Nexus Exchange | Opportunity details", 850, 600)
+        details = ScrolledText(content, wrap="word", padx=12, pady=12)
+        details.pack(fill="both", expand=True, padx=8, pady=8)
+        details.insert("1.0", value)
+        details.configure(state="disabled")
+
     def browse_leads(initial_source=None):
         if initial_source is not None and initial_source not in PROFILE_SOURCES:
             raise ValueError("Unsupported Scout source")

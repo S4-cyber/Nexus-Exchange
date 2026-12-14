@@ -85,7 +85,14 @@ def source_coverage_detail(source, report, saved=None):
         scanned = report.get("source_row_count")
         if (type(scanned) is int and type(total) is int
                 and returned <= total <= scanned <= canada_search.MAX_ROWS):
-            parts.extend((f"{scanned} dataset rows scanned", f"{total} title matches"))
+            parts.append(f"{scanned} dataset rows scanned")
+            title_count = report.get("title_match_count")
+            desc_count = report.get("description_only_match_count")
+            if (type(title_count) is int and type(desc_count) is int and
+                    0 <= title_count <= total and 0 <= desc_count <= total and title_count + desc_count == total):
+                parts.extend((f"{title_count} title matches", f"{desc_count} description-only matches"))
+            else:
+                parts.append(f"{total} title matches")
     elif type(total) is int and returned <= total <= 2**63-1:
         parts.append(f"{total} provider-reported matches")
     parts.append(f"{returned} notices returned")
@@ -124,6 +131,16 @@ def source_failure_detail(error):
         return "TED denied public search access; check network/provider availability. No new coverage."
     if code == "TED_PROVIDER_TIMEOUT":
         return "TED search timed out; the next bounded cycle can retry. No new coverage."
+    canada_errors = {
+        "CANADA_CSV_HEADER_INVALID": "Required CSV header missing, duplicated or incompatible.",
+        "CANADA_CSV_STATUS_COLUMN_INVALID": "Required notice status column missing or ambiguous.",
+        "CANADA_CSV_ROW_LIMIT": "Snapshot exceeded the reviewed row limit.",
+        "CANADA_CSV_ROW_WIDTH_INVALID": "Snapshot contains a row with an unexpected column count.",
+        "CANADA_CSV_REFERENCE_INVALID": "Snapshot contains an unsupported notice reference format.",
+        "CANADA_CSV_DUPLICATE_REFERENCE": "Snapshot contains duplicate notice references; identity unresolved.",
+    }
+    if code in canada_errors:
+        return "CanadaBuys CSV validation failed: " + canada_errors[code] + " No new coverage; existing findings are retained."
     if code == "CANADA_CSV_INVALID_OR_SCHEMA_CHANGED":
         return "CanadaBuys CSV validation failed (response validation: schema, reference or row integrity). Review the adapter; no new coverage."
     if code == "CANADA_RESPONSE_TOO_LARGE_OR_INVALID":
