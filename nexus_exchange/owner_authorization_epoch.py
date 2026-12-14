@@ -108,6 +108,10 @@ def _configure_owner_connection(db, *, write, denied):
     db.execute('PRAGMA trusted_schema=OFF')
     if db.execute('PRAGMA trusted_schema').fetchone() != (0,):
         raise PermissionError(denied)
+    for pragma in ('ignore_check_constraints', 'writable_schema', 'read_uncommitted'):
+        db.execute(f'PRAGMA {pragma}=OFF')
+        if db.execute(f'PRAGMA {pragma}').fetchone() != (0,):
+            raise PermissionError(denied)
     db.execute('PRAGMA synchronous=FULL')
     if db.execute('PRAGMA synchronous').fetchone() != (2,):
         raise PermissionError(denied)

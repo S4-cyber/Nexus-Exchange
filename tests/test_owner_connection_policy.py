@@ -69,3 +69,38 @@ class OwnerConnectionPolicyTests(TestCase):
         db.execute('PRAGMA query_only=ON')
         with self.assertRaisesRegex(PermissionError, DENIED):
             self.configure(db)
+
+    def test_unsafe_defaults_are_corrected(self):
+        for write in (True, False):
+            with self.subTest(write=write):
+                db = self.fixture()
+                for pragma in ('ignore_check_constraints', 'writable_schema', 'read_uncommitted'):
+                    db.execute(f'PRAGMA {pragma}=ON')
+                self.configure(db, write=write)
+                for pragma in ('ignore_check_constraints', 'writable_schema', 'read_uncommitted'):
+                    self.assertEqual(db.execute(f'PRAGMA {pragma}').fetchone(), (0,))
+                self.assertFalse(db.in_transaction)
+
+    def test_ignored_safety_settings_deny(self):
+        for pragma in ('ignore_check_constraints', 'writable_schema', 'read_uncommitted'):
+            for write in (True, False):
+                with self.subTest(pragma=pragma, write=write):
+                    db = self.fixture()
+                    db.execute(f'PRAGMA {pragma}=ON')
+                    with self.assertRaisesRegex(PermissionError, DENIED):
+                        self.configure(FilteredConnection(db, ignore=f'PRAGMA {pragma}=OFF'), write=write)
+
+    def test_unsupported_safety_settings_deny(self):
+        for pragma in ('ignore_check_constraints', 'writable_schema', 'read_uncommitted'):
+            with self.subTest(pragma=pragma):
+                db = self.fixture()
+                with self.assertRaisesRegex(PermissionError, DENIED):
+                    self.configure(FilteredConnection(db, unsupported=f'PRAGMA {pragma}'))
+
+    def test_check_constraints_remain_enforced_after_configuration(self):
+        db = self.fixture()
+        db.execute('CREATE TABLE example (value INTEGER CHECK(value BETWEEN 0 AND 3))')
+        db.execute('PRAGMA ignore_check_constraints=ON')
+        self.configure(db)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute('INSERT INTO example VALUES (4)')
