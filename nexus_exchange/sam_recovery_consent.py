@@ -115,9 +115,13 @@ class RecoveryConsent:
             attempt = self._claimed_attempt
             preview = dict(preview_interruption(self._budget, now, halted_check=valid,
                                                 claimed_attempt=attempt))
-            if not valid():
-                raise PermissionError(_DENIED)
+            # Generate the token before the final admission sample so that
+            # entropy latency or observed state drift cannot issue a preview.
             token = secrets.token_hex(16)
+            if (type(token) is not str or len(token) != 32
+                    or any(c not in '0123456789abcdef' for c in token)
+                    or not valid()):
+                raise PermissionError(_DENIED)
             self._pending = token, preview, valid, attempt
             return dict(token=token, open_state=preview['open_state'],
                         external_authority=False, dispatch_enabled=False)

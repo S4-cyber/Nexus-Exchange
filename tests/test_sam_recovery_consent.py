@@ -190,3 +190,39 @@ class RecoveryConsentTests(TestCase):
         self.assertEqual(observed, [False])
         with self.assertRaises(PermissionError):
             self.consume(token)
+
+
+class TokenAdmissionTests(TestCase):
+    def test_token_generation_drift_denied(self):
+        for attr, value in [('tick', 30_000_000_100), ('tick', 99), ('revision', 2), ('halted', False)]:
+            with self.subTest(attr=attr, value=value):
+                self.tick, self.revision, self.halted = 100, 1, True
+                bridge = RecoveryConsent(object(), lambda: self.revision, lambda: self.halted,
+                                         lambda: True, clock=lambda: self.tick)
+                def entropy(_):
+                    setattr(self, attr, value)
+                    return 'f' * 32
+                with patch('nexus_exchange.sam_recovery_consent.preview_interruption', return_value={'open_state':'CLAIMED'}), \
+                     patch('nexus_exchange.sam_recovery_consent.recover_interruption') as recover, \
+                     patch('nexus_exchange.sam_recovery_consent.secrets.token_hex', side_effect=entropy):
+                    with self.assertRaises(PermissionError):
+                        bridge.prepare(None)
+                    self.tick, self.revision, self.halted = 100, 1, True
+                    with self.assertRaises(PermissionError):
+                        bridge.consume('f' * 32, None, confirmed=True)
+                    recover.assert_not_called()
+
+    def test_invalid_entropy_denied(self):
+        for token in (None, 'x' * 32, 'F' * 32, 'a' * 31):
+            with self.subTest(token=token):
+                bridge = RecoveryConsent(object(), lambda: 1, lambda: True, lambda: True, clock=lambda: 100)
+                with patch('nexus_exchange.sam_recovery_consent.preview_interruption', return_value={'open_state':'CLAIMED'}), \
+                     patch('nexus_exchange.sam_recovery_consent.secrets.token_hex', return_value=token):
+                    with self.assertRaises(PermissionError):
+                        bridge.prepare(None)
+
+    def test_valid_entropy_still_local(self):
+        bridge = RecoveryConsent(object(), lambda: 1, lambda: True, lambda: True, clock=lambda: 100)
+        with patch('nexus_exchange.sam_recovery_consent.preview_interruption', return_value={'open_state':'CLAIMED'}), \
+             patch('nexus_exchange.sam_recovery_consent.secrets.token_hex', return_value='f' * 32):
+            self.assertEqual(bridge.prepare(None), dict(token='f'*32, open_state='CLAIMED', external_authority=False, dispatch_enabled=False))
