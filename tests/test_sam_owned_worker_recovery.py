@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -36,12 +37,17 @@ class _Ledger:
                 self.commits += 1
 
     def _history(self, db):
-        return self.rows
+        return list(self.rows)
 
     def execute(self, sql, args):
+        if sql != 'UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?':
+            raise AssertionError('unexpected fixture write')
         self.writes += 1
         row = self.rows[0]
+        if args[2] != row[0]:
+            return SimpleNamespace(rowcount=0)
         self.rows[0] = (*row[:3], args[0], args[1], *row[5:])
+        return SimpleNamespace(rowcount=1)
 
 
 class OwnedWorkerRecoveryTests(TestCase):
@@ -77,6 +83,7 @@ class OwnedWorkerRecoveryTests(TestCase):
         report = bridge.prepare(NOW)
         result = bridge.consume(report['token'], NOW, confirmed=True)
         self.assertEqual(self.budget.commits, 1)
+        self.assertEqual(self.budget.rows[0][3:5], (STAMP, 'INTERRUPTED'))
         self.assertEqual(result['outcome'], 'INTERRUPTED')
         self.assertIs(result['dispatch_enabled'], False)
         self.assertIs(result['containment_independently_verified'], False)
@@ -141,7 +148,8 @@ class OwnedWorkerRecoveryTests(TestCase):
             bridge.consume(token, NOW, confirmed=True)
         self.assertEqual(self.budget.writes, 1)
         self.assertEqual(self.budget.commits, 0)
-        self.assertIsNone(self.budget.rows[0][3])
+        self.assertEqual(self.exited.call_count, 7)
+        self.assertEqual(self.budget.rows[0][3:5], (None, None))
 
     def test_halt_revision_and_foreign_thread_denied(self):
         bridge = self.bind()

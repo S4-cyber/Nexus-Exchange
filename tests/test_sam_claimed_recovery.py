@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -18,14 +19,29 @@ class _Ledger:
     def __init__(self, path):
         self.path = path
         self.db = Mock()
+        self.db.execute.side_effect = self._execute
         self.rows = [(1, ATTEMPT[0], STAMP, None, None, *ATTEMPT[1:], STAMP)]
 
     @contextmanager
     def _authenticated_transaction(self):
-        yield self.db, b'k' * 32
+        before = list(self.rows)
+        try:
+            yield self.db, b'k' * 32
+        except Exception:
+            self.rows = before
+            raise
 
     def _history(self, db):
-        return self.rows
+        return list(self.rows)
+
+    def _execute(self, sql, args):
+        if sql != 'UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?':
+            raise AssertionError('unexpected fixture write')
+        row = self.rows[0]
+        if args[2] != row[0]:
+            return SimpleNamespace(rowcount=0)
+        self.rows[0] = (*row[:3], args[0], args[1], *row[5:])
+        return SimpleNamespace(rowcount=1)
 
 
 class ClaimedRecoveryTests(TestCase):
@@ -53,7 +69,10 @@ class ClaimedRecoveryTests(TestCase):
             self.assertNotIn(value, repr(preview) + repr(result))
         self.assertEqual(result['outcome'], 'INTERRUPTED')
         self.assertFalse(result['dispatch_enabled'])
-        self.budget.db.execute.assert_called_once()
+        self.budget.db.execute.assert_called_once_with(
+            'UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?',
+            (STAMP, 'INTERRUPTED', 1))
+        self.assertEqual(self.budget.rows[0][3:5], (STAMP, 'INTERRUPTED'))
 
     def test_wrong_or_malformed_claim_denied(self):
         for i in range(3):
@@ -97,6 +116,7 @@ class ClaimedRecoveryTests(TestCase):
                                  clock=lambda: 100, claimed_attempt=ATTEMPT)
         report = bridge.prepare(NOW)
         self.assertEqual(bridge.consume(report['token'], NOW, confirmed=True)['outcome'], 'INTERRUPTED')
+        self.assertEqual(self.budget.rows[0][3:5], (STAMP, 'INTERRUPTED'))
         self.assertGreaterEqual(contained.call_count, 3)
         self.assertTrue(all(call.args == (ATTEMPT,) for call in contained.call_args_list))
         with self.assertRaises(PermissionError):
