@@ -56,6 +56,37 @@ def capacity_message(report):
     return message
 
 
+def archive_rollover_inventory(connection, *, row_limit=MAX_ROWS):
+    """Count release identities in a read-only snapshot; never authorize removal.
+
+    Additional observations are not deletion candidates. This does not inspect
+    evidence references, lineage, timestamps, payloads, or backup integrity.
+    """
+    if type(row_limit) is not int or not 1 <= row_limit <= MAX_ROWS:
+        raise ValueError('invalid rollover inventory limit')
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    capacity = archive_capacity(connection, row_limit=row_limit, batch_limit=1)
+    count = capacity['observations_at_least']
+    distinct = additional = None
+    if capacity['count_exact']:
+        total, valid, distinct = connection.execute('''WITH identities AS (
+            SELECT CASE WHEN typeof(opportunity_key)='text'
+                AND length(CAST(opportunity_key AS BLOB))=64
+                AND length(opportunity_key)=64
+                AND opportunity_key NOT GLOB '*[^0-9a-f]*'
+                THEN opportunity_key END AS valid_key
+            FROM main.observations_v1)
+            SELECT COUNT(*), COUNT(valid_key), COUNT(DISTINCT valid_key COLLATE BINARY)
+            FROM identities''').fetchone()
+        if total != count or valid != count:
+            raise ValueError('invalid archive observation identity')
+        additional = count - distinct
+    return dict(observations_at_least=count, count_exact=capacity['count_exact'],
+                distinct_release_count=distinct, additional_observation_count=additional,
+                reference_coverage_verified=False, backup_verified=False, removal_authorized=False)
+
+
 def _encode(item):
     if type(item) is not TenderObservation or type(item.opportunity) is not Opportunity:
         raise ValueError("normalized tender observation required")
