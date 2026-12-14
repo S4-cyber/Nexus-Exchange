@@ -22,7 +22,12 @@ class DesktopArchiveTests(unittest.TestCase):
                 self.assertEqual(len(report["rows"]), 1)
                 self.assertEqual(report["rows"][0]["key"], result[0].observation.opportunity.key)
                 self.assertTrue(report["rows"][0]["eligible_for_review"])
-                self.assertEqual(archive_report(path, now=now, query="absent")["rows"], [])
+                self.assertEqual(report["capacity"], dict(observations_at_least=1,
+                    count_exact=True, row_limit=10_000, remaining=9_999, max_batch=100,
+                    state="AVAILABLE"))
+                filtered = archive_report(path, now=now, query="absent")
+                self.assertEqual(filtered["rows"], [])
+                self.assertEqual(filtered["capacity"], report["capacity"])
                 later = archive_report(path, now=now+timedelta(days=9))
                 self.assertFalse(later["rows"][0]["eligible_for_review"])
                 self.assertIn("STALE_OBSERVATION", later["rows"][0]["reasons"])

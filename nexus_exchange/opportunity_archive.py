@@ -15,6 +15,7 @@ from .ocds_adapter import TenderObservation
 from .pipeline import Review
 from .council_screen import screen
 from .decimal_amount import amount_text
+from .archive_capacity import archive_capacity
 
 MAX_ROWS = 10_000
 MAX_BATCH = 100
@@ -214,6 +215,10 @@ class OpportunityArchive:
                 self.db.execute("ROLLBACK")
             raise
         return inserted
+
+    def capacity(self):
+        """Report observation capacity without reading payloads or granting writes."""
+        return archive_capacity(self.db, row_limit=MAX_ROWS, batch_limit=MAX_BATCH)
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""

@@ -37,6 +37,7 @@ from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
 from nexus_exchange.opportunity_archive import OpportunityArchive
+from nexus_exchange.archive_capacity import capacity_message
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
@@ -115,6 +116,7 @@ def archive_report(path, *, now, query=""):
     rows = []
     seen = set()
     with OpportunityArchive.open_read_only(Path(path).absolute()) as archive:
+        capacity = archive.capacity()
         for item in archive.recent(now=now, limit=100):
             o = item.observation.opportunity
             latest = o.key not in seen
@@ -129,7 +131,8 @@ def archive_report(path, *, now, query=""):
                 eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
                 archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
-        evaluated_at=now.isoformat(), search_scope="Newest 100 observations", rows=rows)
+        evaluated_at=now.isoformat(), search_scope="Newest 100 observations",
+        capacity=capacity, rows=rows)
 
 def export_report(path, report):
     Path(path).write_text(json.dumps(report,ensure_ascii=True,indent=2),encoding="utf-8")
@@ -1779,6 +1782,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 displayed = dict(snapshot, rows=rows)
                 lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations.",
                          "As of " + snapshot["evaluated_at"],
+                         capacity_message(snapshot["capacity"]),
                          "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
                     lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],
