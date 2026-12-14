@@ -1,4 +1,5 @@
 from unittest import TestCase
+from unittest.mock import patch
 from nexus_exchange.owner_session_lifecycle import LIFETIME_NS, OwnerAdmission, OwnerSessionLifecycle
 
 
@@ -125,6 +126,71 @@ class OwnerSessionDeadlineTests(TestCase):
         self.stamp += 10
         self.change_on_read, self.delta = 3, 1
         self.assertEqual(lifecycle.current(), session)
+        self.stamp = 100 + LIFETIME_NS - 1
+        self.assertEqual(lifecycle.current(), session)
+        self.stamp += 1
+        self.assertIsNone(lifecycle.current())
+
+    def test_start_expired_first_read_stops_before_entropy(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, LIFETIME_NS
+        def entropy(_):
+            self.stamp = 100
+            return 'b' * 32
+        with patch('nexus_exchange.owner_session_lifecycle.token_hex', side_effect=entropy) as generate:
+            with self.assertRaises(PermissionError):
+                lifecycle.start()
+            generate.assert_not_called()
+        self.assertEqual(self.reads, 1)
+        self.assertIsNone(lifecycle.current())
+        with self.assertRaises(PermissionError):
+            lifecycle.start()
+
+    def test_start_rollback_after_first_read_stops_before_entropy(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, -1
+        def entropy(_):
+            self.stamp = 100
+            return 'b' * 32
+        with patch('nexus_exchange.owner_session_lifecycle.token_hex', side_effect=entropy) as generate:
+            with self.assertRaises(PermissionError):
+                lifecycle.start()
+            generate.assert_not_called()
+        self.assertEqual(self.reads, 1)
+        self.assertIsNone(lifecycle.current())
+
+    def test_start_entropy_expiry_stops_before_second_read(self):
+        lifecycle = self.lifecycle()
+        def entropy(_):
+            self.stamp += LIFETIME_NS
+            return 'b' * 32
+        with patch('nexus_exchange.owner_session_lifecycle.token_hex', side_effect=entropy):
+            with self.assertRaises(PermissionError):
+                lifecycle.start()
+        self.assertEqual(self.reads, 1)
+        self.assertIsNone(lifecycle.current())
+
+    def test_start_entropy_rollback_above_creation_stops_before_second_read(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, 10
+        def entropy(_):
+            self.stamp -= 1
+            return 'b' * 32
+        with patch('nexus_exchange.owner_session_lifecycle.token_hex', side_effect=entropy):
+            with self.assertRaises(PermissionError):
+                lifecycle.start()
+        self.assertEqual(self.reads, 1)
+        self.assertIsNone(lifecycle.current())
+
+    def test_start_valid_progress_preserves_fixed_deadline(self):
+        lifecycle = self.lifecycle()
+        self.change_on_read, self.delta = 1, 10
+        def entropy(_):
+            self.stamp += 10
+            return 'b' * 32
+        with patch('nexus_exchange.owner_session_lifecycle.token_hex', side_effect=entropy):
+            session = lifecycle.start()
+        self.assertEqual(self.reads, 2)
         self.stamp = 100 + LIFETIME_NS - 1
         self.assertEqual(lifecycle.current(), session)
         self.stamp += 1

@@ -82,8 +82,13 @@ class OwnerSessionLifecycle:
             values = self._read()
             if created is None:
                 raise PermissionError(_DENIED)
+            admitted = self._stamp()
+            if not 0 <= admitted - created < LIFETIME_NS:
+                raise PermissionError(_DENIED)
             sid = token_hex(16)
             stamp = self._stamp()
+            if stamp < admitted or not 0 <= stamp - created < LIFETIME_NS:
+                raise PermissionError(_DENIED)
             if not _hex(sid, 32) or self._read() != values:
                 raise PermissionError(_DENIED)
             checked = self._stamp()
