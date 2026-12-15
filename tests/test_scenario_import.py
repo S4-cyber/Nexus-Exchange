@@ -2,7 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +10,8 @@ from test_atlas import NOW, CODE, REGION, party
 from test_economics import terms
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.opportunity_archive import OpportunityArchive
-from nexus_exchange.scenario_import import evaluate_scenario, FORMAT, MAX_BYTES
+from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
+    PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario)
 
 def observation(stamp=NOW):
     release=dict(ocid="ocds-example-1",id="compiled-1",date=(NOW-timedelta(days=1)).isoformat(),
@@ -105,3 +106,63 @@ class ScenarioTests(unittest.TestCase):
             self.assertEqual(events.read()[-1]["state"],"cancelled")
         finally:
             events.close()
+
+
+    def reference_manifest(self):
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            pin = archive.match_latest_observation(self.item, now=NOW)
+        return dict(manifest(self.item), format=PINNED_FORMAT, archive_observation_sha256=pin)
+
+    def test_selected_reference_inspection_deduplicates_and_preserves_historical_pins(self):
+        data = self.reference_manifest()
+        raw = json.dumps(data).encode()
+        equivalent = json.dumps(dict(data, retrieved_at=NOW.astimezone(timezone(-timedelta(hours=8))).isoformat())).encode()
+        with OpportunityArchive(self.archive) as archive:
+            archive.record([observation(NOW+timedelta(minutes=1))])
+        before = self.archive.read_bytes()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_scenario_references(archive.db, [raw, equivalent], halted=False)
+            self.assertEqual(result, dict(manifests=2, unpinned_manifests=0, distinct_pins=1,
+                matched=1, missing=0, mismatched=0, supplied_references_matched=True,
+                reference_coverage_verified=False, removal_authorized=False))
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_selected_reference_inspection_reports_legacy_missing_and_mismatch(self):
+        data = self.reference_manifest()
+        bad = dict(data, archive_observation_sha256='0'*64)
+        absent = dict(data, opportunity_key='f'*64)
+        raw = [json.dumps(item).encode() for item in (manifest(self.item), bad, absent)]
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_scenario_references(archive.db, raw, halted=False)
+            self.assertEqual(result, dict(manifests=3, unpinned_manifests=1, distinct_pins=2,
+                matched=0, missing=1, mismatched=1, supplied_references_matched=False,
+                reference_coverage_verified=False, removal_authorized=False))
+
+    def test_selected_reference_inspection_rejects_conflicts_halt_and_bounds(self):
+        data = self.reference_manifest()
+        raw = json.dumps(data).encode()
+        conflict = json.dumps(dict(data, archive_observation_sha256='0'*64)).encode()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            with self.assertRaises(PermissionError):
+                inspect_scenario_references(archive.db, None)
+            with self.assertRaisesRegex(ValueError, 'conflicting'):
+                inspect_scenario_references(archive.db, [raw, conflict], halted=False)
+            for batch in ([], [raw]*33, [b' '*(MAX_BYTES+1)], [raw.decode()],
+                          [b' '*MAX_BYTES]*9, [b'{"format":"x","format":"y"}']):
+                with self.subTest(batch_type=type(batch)), self.assertRaises(ValueError):
+                    inspect_scenario_references(archive.db, batch, halted=False)
+        with OpportunityArchive(self.archive) as archive:
+            with self.assertRaisesRegex(ValueError, 'snapshot'):
+                inspect_scenario_references(archive.db, [raw], halted=False)
+
+    def test_selected_full_reference_requires_unchanged_content_pins(self):
+        declarations = self.reference_manifest()
+        declarations.pop('format')
+        raw, _ = prepare_full_scenario(declarations, self.archive, halted=False, now=NOW)
+        altered = json.loads(raw)
+        altered['region'] = 'US-NY'
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            self.assertTrue(inspect_scenario_references(archive.db, [raw], halted=False)
+                ['supplied_references_matched'])
+            with self.assertRaisesRegex(ValueError, 'scenario assertions fingerprint changed'):
+                inspect_scenario_references(archive.db, [json.dumps(altered).encode()], halted=False)

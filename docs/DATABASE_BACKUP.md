@@ -265,3 +265,45 @@ commercial authority or accepted formal gates (0/42).
 Next: successor CI, enumerate and validate controlled reference carriers
 and explicitly report unknown/external scope, exact-state backup/restore,
 protected enrollment/recovery and independent offline acceptance. No deletion.
+
+
+## Selected scenario reference inspection (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+Scenario v1–v4 files are explicit external reference carriers, not a complete
+durable reference registry. Share the existing strict manifest/identity parser
+with a read-only batch inspector accepting at most 32 supplied byte strings,
+256 KiB each and 2 MiB total. Normalize timestamps and deduplicate identical
+pins; conflicting pins, malformed JSON and changed V3/V4 content fingerprints
+fail closed. Count legacy v1 unpinned manifests, exact historical matches,
+missing and mismatched pins; never return payloads or authorize removal.
+No path discovery or file reads, no current deal evaluation, no UI wiring,
+schema migration, new dependency, or write permission. The caller must supply
+a query-only transaction and explicit non-halted state. Supplied-reference
+matching does not prove domain validity, backup authenticity, global coverage,
+or current eligibility. External exports and unknown carriers still block any
+retention decision.
+
+Exact predecessor 017acfa8bfb80f086fd103b66faf1740f6eff271 passed
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49415289014),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49415288975)
+and [push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49415278514).
+Windows log 3539 collected, 3536 passed, 3 skipped; all source and packaging
+steps successful. [Unsigned artifact 16819837820](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49415289014/artifacts/16819837820),
+14936725 bytes, GitHub-reported SHA256
+51cc70a555f30b7be0bc4b353ef23caeb31713fe41739176b4559b9c07f94023,
+expires 2027-03-14. Not independently downloaded or owner-machine tested.
+Five isolated helper tests (real SQLite, stubbed parser and archive pin lookup)
+failed for absent method then passed (0.005s); Python 3.10 grammar check on
+helper passed. Full local checkout still fails DNS; four added integrated
+methods and shared parser refactor require hosted successor verification.
+Independent QA outstanding; formal gates remain 0/42.
+Frozen #121/#122 heads unchanged at inspection. Operative #116 and Exchange
+#2/adaptation/H01-H08 read-only review, no port. OCDSkit pinned
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause manifest requires
+Python >=3.11 and JSON processing dependencies; not adopted. Vercel Hobby
+and healthy Supabase Nexus confirmed read-only, skills catalogue empty.
+No new spending, cloud writes or commercial permissions.
+
+Next: verify successor; classify remaining report/bundle/controlled storage
+reference carriers, exact-state backup/restore and independent owner
+enrollment/lifecycle acceptance. No archival deletion.

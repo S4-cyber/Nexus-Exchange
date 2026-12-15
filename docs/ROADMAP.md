@@ -3402,3 +3402,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-14: E18/E19/E31/E38/E40 combined process lineage validation candidate and verified predecessor CI: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#combined-process-lineage-validation-e18e19e31e38e40-review-candidate-2026-12-14). No archive removal; successor CI and independent acceptance pending (0/42).
 
 - 2026-12-14: E18/E19/E31/E38/E40 explicit historical pin inspection candidate and verified predecessor CI: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#explicit-historical-archive-pin-inspection-e18e19e31e38e40-review-candidate-2026-12-14). Supplied pins only; no reference-coverage or removal authority. Successor CI pending; accepted gates 0/42.
+
+- 2026-12-14: E18/E19/E31/E38/E40 selected scenario reference inspection candidate, predecessor CI and scope limitations: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#selected-scenario-reference-inspection-e18e19e31e38e40-review-candidate-2026-12-14). No global coverage or removal authority; successor CI and independent acceptance pending (0/42).

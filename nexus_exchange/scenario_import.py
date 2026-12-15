@@ -9,7 +9,7 @@ import re
 from .economics import assess_deal
 from .governor import Action, decide
 from .local_import import _pairs, _constant, _integer, _decimal
-from .opportunity_archive import OpportunityArchive
+from .opportunity_archive import OpportunityArchive, inspect_archive_pins
 from .scout import _timestamp
 
 FORMAT = "nexus-deal-scenario-v1"
@@ -141,7 +141,7 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     return _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
 
 
-def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
+def _parse_scenario_bytes(raw):
     if len(raw)>MAX_BYTES:
         raise ValueError("scenario file exceeds limit")
     try:
@@ -182,6 +182,55 @@ def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
         if counterparty_assertions_sha256(data["buyer"], data["supplier"],
                 opportunity_key=key, archive_observation_sha256=expected) != party_pin:
             raise ValueError("counterparty assertions fingerprint changed")
+    return data, key, stamp, expected
+
+
+def inspect_scenario_references(connection, manifests, *, halted=None):
+    """Inspect explicitly supplied scenario bytes, not all durable references.
+
+    Structural and content-pin validation is shared with scenario evaluation;
+    no deal evaluation, file discovery, current eligibility or removal follows.
+    Legacy unpinned manifests prevent even supplied-reference completeness.
+    """
+    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if (type(manifests) not in (list, tuple) or not 1 <= len(manifests) <= 32
+            or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in manifests)
+            or sum(map(len, manifests)) > 8 * MAX_BYTES):
+        raise ValueError('bounded scenario reference batch required')
+    pins = {}
+    unpinned = 0
+    for raw in manifests:
+        _, key, stamp, digest = _parse_scenario_bytes(raw)
+        if digest is None:
+            unpinned += 1
+            continue
+        identity = (key, stamp.isoformat(timespec='microseconds'))
+        if identity in pins and pins[identity] != digest:
+            raise ValueError('conflicting scenario archive pins')
+        pins[identity] = digest
+    counts = dict(matched=0, missing=0, mismatched=0)
+    if pins:
+        report = inspect_archive_pins(connection, [
+            dict(opportunity_key=key, retrieved_at=stamp, archive_observation_sha256=digest)
+            for (key, stamp), digest in pins.items()])
+        counts = {name: report[name] for name in counts}
+    return dict(manifests=len(manifests), unpinned_manifests=unpinned,
+                distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
+    data, key, stamp, expected = _parse_scenario_bytes(raw)
+    pinned = expected is not None
+    party_pinned = data["format"] in (PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
+    full_pinned = data["format"] == FULL_PINNED_FORMAT
+    party_pin = data.get("counterparty_assertions_sha256")
+    full_pin = data.get("scenario_assertions_sha256")
     # Scope before limiting: unrelated observations must not displace or
     # invalidate the selected release. Never fall back to an older snapshot.
     # Use the existing read-only snapshot; evaluation must never initialize
