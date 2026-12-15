@@ -2,8 +2,9 @@
 from contextlib import contextmanager
 from secrets import token_hex
 
-from .owner_authorization_epoch import OwnerAuthorizationEpoch
-from .owner_passphrase import OwnerPassphraseStore
+from .owner_authorization_epoch import (OwnerAuthorizationEpoch, _check_epoch_path,
+                                        _observe_owner_store)
+from .owner_passphrase import OwnerPassphraseStore, _check_credential_path
 from .owner_review_coordinator import AuthenticatedOwner, OwnerReviewCoordinator
 
 OWNER_AUTHORIZATION_DB = 'owner-authorization.sqlite3'
@@ -64,12 +65,20 @@ class OwnerRuntimeReview:
                 self._owner_review = None
                 raise
 
+    def _owner_review_store_snapshot(self):
+        """Observe both fixed store identities; not an atomic or ACL proof."""
+        return (
+            _observe_owner_store(self._directory / OWNER_AUTHORIZATION_DB, _check_epoch_path),
+            _observe_owner_store(self._directory / OWNER_PASSPHRASE_DB, _check_credential_path),
+        )
+
     def _start_owner_review_with_passphrase(self, subject, passphrase):
         """Private candidate: verify and immediately consume a fresh login.
 
         Fixed, explicitly provisioned stores only. No UI exposure until
         trusted enrollment, recovery and OS storage protection are reviewed.
-        The retained callback contains only the opaque login observation.
+        The retained callback contains the opaque login and storage identities,
+        never the passphrase.
         A successful review session is not authority to perform any action.
         """
         with self._owner_review_operation():
@@ -80,14 +89,26 @@ class OwnerRuntimeReview:
                 self._check_owner_review(marker)
                 epoch = OwnerAuthorizationEpoch(self._directory / OWNER_AUTHORIZATION_DB)
                 store = OwnerPassphraseStore(self._directory / OWNER_PASSPHRASE_DB)
+                storage_pin = self._owner_review_store_snapshot()
                 generation = store.verify_for_epoch(epoch, subject, passphrase)
                 self._check_owner_review(marker)
+                if self._owner_review_store_snapshot() != storage_pin:
+                    raise PermissionError(_DENIED)
                 identity = AuthenticatedOwner(subject, token_hex(16), generation)
                 if self._sam_consent_revision(preserve_owner_review=True) != revision:
                     raise PermissionError(_DENIED)
                 self._check_owner_review(marker)
-                return self._issue_owner_review(epoch, lambda: identity,
-                                                expected_revision=revision)
+                def observed_identity():
+                    if self._owner_review_store_snapshot() != storage_pin:
+                        raise PermissionError(_DENIED)
+                    return identity
+
+                result = self._issue_owner_review(epoch, observed_identity,
+                                                  expected_revision=revision)
+                coordinator = self._owner_review
+                observed_identity()
+                self._check_owner_review(coordinator)
+                return result
             except BaseException:
                 self._owner_review = None
                 raise

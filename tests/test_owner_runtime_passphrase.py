@@ -1,4 +1,5 @@
 """Passphrase-to-review integration with synthetic runtime, real auth stores."""
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -145,6 +146,47 @@ class OwnerRuntimePassphraseTests(TestCase):
             with self.assertRaises(PermissionError):
                 pool.submit(self.start).result()
         self.assertTrue(self.runtime.confirm_owner_review(token, scope=self.scope, confirmed=True)['review_matched'])
+
+    def replace_store(self, name):
+        target = self.root / name
+        replacement = self.root / 'synthetic-replacement.sqlite3'
+        replacement.write_bytes(target.read_bytes())
+        before = target.stat()
+        os.replace(replacement, target)
+        after = target.stat()
+        self.assertNotEqual((before.st_dev, before.st_ino),
+                            (after.st_dev, after.st_ino))
+
+    def test_store_identity_drift_after_verification_denies(self):
+        self.provision()
+        verify = OwnerPassphraseStore.verify_for_epoch
+        for name in (OWNER_AUTHORIZATION_DB, 'owner-passphrase.sqlite3'):
+            with self.subTest(name=name):
+                def replace_after_verify(store, *args):
+                    result = verify(store, *args)
+                    self.replace_store(name)
+                    return result
+                with patch.object(OwnerPassphraseStore, 'verify_for_epoch',
+                                  replace_after_verify):
+                    with self.assertRaises(PermissionError):
+                        self.start()
+                self.assertIsNone(self.runtime._owner_review)
+                self.assertFalse(self.runtime._owner_review_busy)
+        self.assertFalse(self.start()['external_authority'])
+
+    def test_store_identity_drift_after_preview_denies(self):
+        self.provision()
+        for name in (OWNER_AUTHORIZATION_DB, 'owner-passphrase.sqlite3'):
+            with self.subTest(name=name):
+                self.start()
+                token = self.runtime.prepare_owner_review(self.scope)
+                self.replace_store(name)
+                with self.assertRaises(PermissionError):
+                    self.runtime.confirm_owner_review(token, scope=self.scope,
+                                                      confirmed=True)
+                self.assertIsNone(self.runtime._owner_review)
+                self.assertFalse(self.runtime._owner_review_busy)
+        self.assertFalse(self.start()['dispatch_enabled'])
 
     def test_return_boundary_rejects_fault_or_halt_in_fixture(self):
         self.provision()
