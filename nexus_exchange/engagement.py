@@ -81,14 +81,16 @@ def source_coverage_detail(source, report, saved=None):
         return "Notice counts unavailable."
     parts = []
     total = report.get("reported_total")
+    total_valid = False
     if source == "canada":
         scanned = report.get("source_row_count")
         if (type(scanned) is int and type(total) is int
                 and returned <= total <= scanned <= canada_search.MAX_ROWS):
+            total_valid = True
             parts.append(f"{scanned} dataset rows scanned")
             title_count = report.get("title_match_count")
             desc_count = report.get("description_only_match_count")
-            general_count = report.get("general_match_count",0)
+            general_count = report.get("general_match_count")
             if (type(title_count) is int and type(desc_count) is int and type(general_count) is int and
                     all(0 <= value <= total for value in (title_count,desc_count,general_count)) and
                     title_count + desc_count + general_count == total):
@@ -96,8 +98,9 @@ def source_coverage_detail(source, report, saved=None):
                 if general_count:
                     parts.append(f"{general_count} other reported-open tenders")
             else:
-                parts.append(f"{total} title matches")
+                parts.append(f"{total} matching dataset rows; match breakdown unavailable")
     elif type(total) is int and returned <= total <= 2**63-1:
+        total_valid = True
         parts.append(f"{total} provider-reported matches")
     parts.append(f"{returned} notices returned")
     if all(type(row.get("research_candidate")) is bool for row in rows):
@@ -110,6 +113,8 @@ def source_coverage_detail(source, report, saved=None):
     detail = " · ".join(parts) + "."
     if report.get("truncated") is True:
         detail += " Search capped; coverage incomplete."
+    elif total_valid and total > returned:
+        detail += " Match count exceeds returned notices; coverage incomplete."
     if source == "canada":
         freshness = report.get("dataset_freshness")
         messages = {

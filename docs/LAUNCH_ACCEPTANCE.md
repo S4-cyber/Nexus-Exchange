@@ -508,3 +508,40 @@ Operative remain unchanged. No independently reviewed release gates accepted
 (0/42). Next: hosted checks, real evidence-request feedback and bounded task
 selection across multiple supported capabilities with stale/ambiguous inputs;
 separately witnessed owner-machine recovery and authentication remain required.
+
+## Source coverage truthfulness (E11/E12/E33/E38, 2026-12-15)
+
+CanadaBuys coverage summaries previously substituted the aggregate match count for
+title matches when the category breakdown was absent or invalid. That is not safe
+with broad/general discovery. Require three explicitly supplied integer counts
+whose sum equals the validated scoped total; otherwise label only matching dataset
+rows and state the breakdown is unavailable. A validated total greater than the
+number of returned notices signals incomplete coverage even when the truncation
+flag is false or unavailable. Only an explicit true flag attributes that gap
+to a cap. Invalid totals cannot create a gap claim; equal counts do not certify
+market-wide coverage. This is a presentation-only correction; no new source
+queries, data access, eligibility, authority, commercial dispatch or permissions.
+
+Private focused red/green harness: five methods against the manually reconstructed
+coverage function with the actual 20,000-row constant and synthetic report fixtures.
+Predecessor had ten failing subcases across two methods; corrected function passed
+5/5. Both variants and harness parsed with Python 3.10 grammar. Full checkout
+still DNS-blocked; hosted integration/regression and independent review pending.
+The existing legacy fixture expectation was corrected to match the narrower claim,
+and five new methods added; no check disabled.
+
+Predecessor [4a81522](https://github.com/S4-cyber/Nexus-Exchange/commit/4a81522a9441255fa4cfedcd91ba96c33f24801f):
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49575711854),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49575711707)
+and [Python push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49575696965)
+succeeded. Logs: 3603 collected, 3600 passed/3 skipped on Windows; 3506
+passed/97 skipped on each Python 3.10 and 3.13. All five packaged smoke checks
+passed. GitHub Git tree 559303d4772069d616db61a8b5e780e54ec27cf6 matches
+logged checkout tree; merge checkout 0d0b1af2c8d0ada8f0ee5fcde0b3e05f96fdada4
+has zero changed files relative to head. [Unsigned preview artifact](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49575711854/artifacts/16897228013)
+metadata ZIP SHA-256 aa0ff389e64d1c3cac85a75d0d299df2b006d56c6ca377ecfe71d32b47fc2f09,
+CI manifest SHA-256 1e456b53ae3081b489ba8f68f57129fcbeeba45802519b4cf0cbbfa3b991bcae.
+No independent ZIP bytes or owner-machine execution verified in this cycle.
+Formal acceptance remains 0/42. Frozen PRs #121/#122/#123 and Operative untouched;
+no dependency or spending. Next: exact successor CI, independent install and
+recovery drill, owner authentication and semantic stack reconciliation.

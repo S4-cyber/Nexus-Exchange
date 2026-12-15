@@ -30,7 +30,9 @@ class EngagementCoverageTests(unittest.TestCase):
         detail = source_coverage_detail('canada', self.report(source_row_count=2000,
             reported_total=100, truncated=True), 2)
         self.assertIn('2000 dataset rows scanned', detail)
-        self.assertIn('100 title matches', detail)
+        self.assertIn('100 matching dataset rows', detail)
+        self.assertIn('match breakdown unavailable', detail)
+        self.assertNotIn('title matches', detail)
         self.assertIn('Search capped; coverage incomplete', detail)
         self.assertNotIn('provider-reported matches', detail)
 
@@ -76,3 +78,44 @@ class EngagementCoverageTests(unittest.TestCase):
                       SearchError('TED_HTTP_FAILURE', 'secret')):
             with self.subTest(error=error):
                 self.assertEqual(source_failure_detail(error), 'Provider response could not be used.')
+
+    def test_canada_legacy_or_invalid_breakdown_does_not_invent_title_matches(self):
+        for breakdown in ({}, dict(title_match_count=1, description_only_match_count=4),
+                          dict(title_match_count=True, description_only_match_count=2, general_match_count=2),
+                          dict(title_match_count=1, description_only_match_count=2, general_match_count=1)):
+            with self.subTest(breakdown=breakdown):
+                detail = source_coverage_detail('canada', self.report(source_row_count=10,
+                    reported_total=5, **breakdown))
+                self.assertIn('5 matching dataset rows', detail)
+                self.assertIn('match breakdown unavailable', detail)
+                self.assertNotIn('title matches', detail)
+                self.assertNotIn('reported-open tenders', detail)
+
+    def test_valid_canada_breakdown_preserves_categories(self):
+        detail = source_coverage_detail('canada', self.report(source_row_count=10,
+            reported_total=5, title_match_count=1, description_only_match_count=2,
+            general_match_count=2, truncated=True))
+        for label in ('1 title matches', '2 description-only matches', '2 other reported-open tenders',
+                      'Search capped; coverage incomplete'):
+            self.assertIn(label, detail)
+        self.assertNotIn('match breakdown unavailable', detail)
+
+    def test_known_match_gap_is_incomplete_even_without_truncation_flag(self):
+        for source, metadata in (('ted', {}), ('canada', {'source_row_count': 10})):
+            for flag in (False, None, 'yes'):
+                with self.subTest(source=source, flag=flag):
+                    detail = source_coverage_detail(source, self.report(reported_total=5,
+                        truncated=flag, **metadata))
+                    self.assertIn('Match count exceeds returned notices; coverage incomplete', detail)
+                    self.assertNotIn('Search capped', detail)
+
+    def test_invalid_match_totals_do_not_create_gap(self):
+        for source, metadata in (('ted', {'reported_total': True}),
+                                 ('canada', {'source_row_count': 4, 'reported_total': 5})):
+            detail = source_coverage_detail(source, self.report(**metadata))
+            self.assertNotIn('Match count exceeds returned notices', detail)
+
+    def test_equal_counts_do_not_imply_incomplete_or_market_wide_coverage(self):
+        detail = source_coverage_detail('ted', self.report(reported_total=3))
+        self.assertNotIn('coverage incomplete', detail)
+        self.assertNotIn('coverage complete', detail)
