@@ -411,3 +411,45 @@ read-only, no infrastructure writes. No additional spending, dependencies,
 or live authority. Formal acceptance 0/42. Next: successor CI, independent
 owner-machine smoke and GUI review, exact branch consolidation and protected
 owner enrollment.
+
+
+## Review-only owner receipt admission (E17/E31/E38/E40, 2026-12-15)
+
+The separate development tool now provides `inspect_pass_receipt(line, **pins)`
+for an independent reviewer. Supply the same six independently obtained CI
+pins as the runner; never derive the trusted pins from the submitted receipt.
+Only an ASCII single line of at most 4096 characters, exact v1 schema, all five
+ordered successful stages and literal non-authority flags are admitted. Duplicate
+JSON members, extra fields, failed or partial runs, numeric/boolean substitutions
+and mismatched pins reject with a generic error. This is a structural comparison
+of a **claim**, not proof of execution, freshness, owner identity, publisher
+identity or release approval. Replayed/fabricated well-formed claims can match;
+independent owner-machine observation and authentication remain required. The
+reviewer must not auto-promote a gate or invoke any commercial action.
+
+Exact predecessor a9ab34a28bc3ddb8ff5b8a1e583a7ef611ba0a9b: Python push
+49536579159, PR 49536586985 and Windows 49536586896 all succeeded. Windows
+3592 tests run, 3 skipped, 3589 passed; five packaged smoke stages and upload
+succeeded. CI checkout 684a90395c7daf20ff82324acbaebea6480ec827 and reviewed
+head have the identical tree 814f746ed7ff76f85e11c10eee869b55cd66e545.
+[Unsigned v3 preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49536586896/artifacts/16878286422),
+14949725 bytes, non-expired, GitHub artifact metadata SHA256
+d66f75a64095607bf7720b62c6ae3085f8b1b8c23701f6911c2cbd4c32d8b1ad
+(not independently downloaded this cycle). Hosted manifest payload SHA256
+3d7c88c9648769fd7c1b30970526e786bd0f7764e841afd2cf535f1d1e3eb587,
+run attempt 1, pull_request. Use these pins in the existing owner runner
+instructions only after review and independent ZIP verification.
+
+Private isolated TDD: expected missing-module import failure, then 4/4 focused
+methods passed with the new helper and synthetic receipts; Python 3.10 grammar
+parsed. Full checkout still fails GitHub DNS; the existing runner integration
+assertion and complete suite await hosted verification. No runtime dependencies,
+new commercial authority or deployment; no owner receipt has been received or
+accepted. #120 is 33 commits ahead of #122, zero behind, 38 changed paths at
+inspection. Frozen #121/#122 preserved. Operative #116 read-only review; no
+port. OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf license and util
+source inspected: BSD-3-Clause, Python >=3.11, external dependencies, no adoption.
+Skills catalogue empty; linked Vercel Hobby projects and healthy Nexus Supabase
+read-only checked, no provisioning. Formal acceptance 0/42. Next: independently
+observe owner smoke, reconcile the candidate stack, and finish protected owner
+enrollment and offline lifecycle gate review. No additional spending.

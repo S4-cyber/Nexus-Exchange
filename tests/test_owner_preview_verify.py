@@ -1,11 +1,12 @@
 """Owner preview runner: synthetic process and bundle-verifier boundaries."""
+import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
 
-from tools.owner_preview_verify import run_preview_checks
+from tools.owner_preview_verify import run_preview_checks, inspect_pass_receipt
 
 PINS = dict(commit='a' * 40, tree='b' * 40, run_id=123, attempt=1,
             event='pull_request', manifest_sha256='c' * 64)
@@ -54,6 +55,8 @@ class OwnerPreviewTests(unittest.TestCase):
             self.assertGreater(call.kwargs['timeout'], 0)
             self.assertNotIn('NEXUS_TEST_SECRET', call.kwargs['env'])
         self.assertTrue(result['frozen_smoke_checks_passed'])
+        self.assertTrue(inspect_pass_receipt('NEXUS_OWNER_PREVIEW ' + json.dumps(result),
+                                            **PINS)['receipt_matches'])
         for flag in ('publisher_authenticated', 'release_accepted', 'external_authority'):
             self.assertIs(result[flag], False)
         self.assertNotIn(str(self.path), repr(result))
@@ -146,3 +149,56 @@ class RealBundleFixtureTests(unittest.TestCase):
             self.assertEqual(run_preview_checks(path, **pins, confirmed=True,
                 platform='win32', run=run)['status'], 'blocked')
             run.assert_not_called()
+
+
+
+def receipt_fixture():
+    return dict(format='nexus-owner-preview-smoke-v1',
+                build=dict(checkout_commit=PINS['commit'], checkout_tree=PINS['tree'],
+                           run_id=123, run_attempt=1, event='pull_request'),
+                manifest_sha256=PINS['manifest_sha256'], status='passed',
+                checks=[dict(name=n, status='passed') for n in STEPS],
+                frozen_smoke_checks_passed=True, publisher_authenticated=False,
+                release_accepted=False, external_authority=False)
+
+
+class ReceiptTests(unittest.TestCase):
+    def check(self, data, **pins):
+        return inspect_pass_receipt('NEXUS_OWNER_PREVIEW '+json.dumps(data),
+                                    **(PINS | pins))
+
+    def test_exact_claim_is_not_authority(self):
+        self.assertEqual(self.check(receipt_fixture()), dict(receipt_matches=True,
+            owner_authenticated=False, execution_verified=False,
+            release_accepted=False, external_authority=False))
+
+    def test_schema_flags_and_stage_order(self):
+        for changed in [dict(status='failed'), dict(release_accepted=True),
+                        dict(external_authority=0), dict(frozen_smoke_checks_passed=1),
+                        dict(extra='fixture'), dict(checks=[])]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.check(receipt_fixture() | changed)
+        value = receipt_fixture()
+        value['checks'].reverse()
+        with self.assertRaises(ValueError):
+            self.check(value)
+
+    def test_independent_pins_and_types(self):
+        for changed in [dict(commit='d'*40), dict(run_id=True), dict(attempt=2),
+                        dict(manifest_sha256='f'*64)]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.check(receipt_fixture(), **changed)
+        value = receipt_fixture()
+        value['build']['run_attempt'] = True
+        with self.assertRaises(ValueError):
+            self.check(value)
+
+    def test_untrusted_json_is_bounded_and_unique(self):
+        valid = 'NEXUS_OWNER_PREVIEW '+json.dumps(receipt_fixture())
+        for raw in [valid+'\n'+valid, valid+' '*4096, valid.replace('"status": "passed"',
+                    '"status": "failed", "status": "passed"', 1),
+                    'NEXUS_OWNER_PREVIEW '+ '['*1500+']'*1500,
+                    valid.replace('"run_attempt": 1', '"run_attempt": NaN'),
+                    valid+'\x00', valid.replace('NEXUS_OWNER_PREVIEW ', '')]:
+            with self.subTest(raw=raw[:60]), self.assertRaises(ValueError):
+                inspect_pass_receipt(raw, **PINS)

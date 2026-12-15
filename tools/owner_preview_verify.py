@@ -117,6 +117,44 @@ def run_preview_checks(directory, *, commit, tree, run_id, attempt, event,
     return receipt
 
 
+def inspect_pass_receipt(line, *, commit, tree, run_id, attempt, event, manifest_sha256):
+    """Compare an untrusted claimed pass to independent CI pins; never authenticate it."""
+    denied = 'owner preview receipt not matched'
+    if (not _hex(commit, 40) or not _hex(tree, 40) or not _hex(manifest_sha256, 64)
+            or any(type(n) is not int or not 1 <= n <= 10**16 for n in (run_id, attempt))
+            or type(event) is not str or event not in ('push', 'pull_request', 'workflow_dispatch')):
+        raise ValueError(denied)
+    prefix = 'NEXUS_OWNER_PREVIEW '
+    if (type(line) is not str or len(line) > 4096 or not line.isascii()
+            or not line.startswith(prefix) or any(ord(c) < 32 or ord(c) == 127 for c in line)):
+        raise ValueError(denied)
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(denied)
+            result[key] = value
+        return result
+
+    expected = dict(format='nexus-owner-preview-smoke-v1',
+                    build=dict(checkout_commit=commit, checkout_tree=tree, run_id=run_id,
+                               run_attempt=attempt, event=event),
+                    manifest_sha256=manifest_sha256, status='passed',
+                    checks=[dict(name=name, status='passed') for name, _ in _STAGES],
+                    frozen_smoke_checks_passed=True, publisher_authenticated=False,
+                    release_accepted=False, external_authority=False)
+    try:
+        supplied = json.loads(line[len(prefix):], object_pairs_hook=unique)
+        # Canonical JSON comparison distinguishes booleans, integers and floats.
+        if json.dumps(supplied, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True):
+            raise ValueError(denied)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise ValueError(denied) from None
+    return dict(receipt_matches=True, owner_authenticated=False, execution_verified=False,
+                release_accepted=False, external_authority=False)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory')
