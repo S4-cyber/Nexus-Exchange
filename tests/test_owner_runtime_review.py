@@ -158,3 +158,38 @@ class OwnerRuntimeReviewTests(TestCase):
         with self.assertRaises(PermissionError):
             self.guard.consume_sam_registration_consent(sam, task='1'*32,
                                                         binding='2'*64, confirmed=True)
+
+    def test_revocation_at_prepare_return_boundary_denies(self):
+        self.start()
+        coordinator = self.guard._owner_review
+        prepare = coordinator.prepare
+
+        def revoke(scope):
+            result = prepare(scope)
+            self.epoch.change(self.subject, expected=2, enabled=False)
+            return result
+
+        with patch.object(coordinator, 'prepare', side_effect=revoke):
+            with self.assertRaises(PermissionError):
+                self.guard.prepare_owner_review(self.scope)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+
+    def test_identity_drift_at_confirm_return_boundary_denies(self):
+        self.start()
+        token = self.guard.prepare_owner_review(self.scope)
+        coordinator = self.guard._owner_review
+        confirm = coordinator.confirm
+
+        def replace_login(*args, **kwargs):
+            result = confirm(*args, **kwargs)
+            self.login = 'f' * 32
+            return result
+
+        with patch.object(coordinator, 'confirm', side_effect=replace_login):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        with self.assertRaises(PermissionError):
+            self.confirm(token)

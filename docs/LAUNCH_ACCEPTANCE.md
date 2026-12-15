@@ -578,3 +578,43 @@ manifest SHA-256 67a2cb6749ae5fc23d9c8d0bafbc12f6535ba3a92de34fc7bdf5f8e962471da
 No independently downloaded bytes or owner-machine acceptance. Formal 0/42.
 Frozen #121/#122/#123 and Operative unchanged; no dependency or spending.
 Next: integrated CI, independent owner-machine recovery and authority review.
+
+## Owner review return-boundary revalidation (E16/E17/E36/E38, 2026-12-15)
+
+After local prepare or confirmation, the enclosing runtime previously only
+checked coordinator identity, fault and halt before returning. Now the
+coordinator re-samples the existing one-shot session (trusted identity, role
+generation, durable login claim, runtime revision and session lifetime), then
+the runtime checks its own coordinator/fault/halt again. Denial discards the
+runtime session; no retry with the same login. This is a conservative local
+review boundary, not atomic cross-store admission, authentication enrollment,
+or execution authority. It does not renew consent or grant external authority.
+Three integrated test methods cover revocation, login replacement and both
+passphrase store identities changing after the inner operation. Private
+reconstructed method harness with synthetic session/runtime callbacks: two
+failures on predecessor, four methods passed on successor; Python 3.10 grammar
+parsed for that method. Full repository checkout remains DNS-blocked;
+complete source and native integrated regression pending hosted CI.
+
+Predecessor [9f8f891](https://github.com/S4-cyber/Nexus-Exchange/commit/9f8f8915d49cf6c1a2b54669d9918f59e773f3b9)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49611172376),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49611172305)
+and [Python push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49611162419).
+Observed job logs: 3612 collected, Windows 3609 passed/3 skipped, Python
+3.10 and 3.13 each 3515 passed/97 skipped. All packaged verification and
+upload steps succeeded. PR checkout 3e26f27b98baa10e325eeea8c5608eda82d5329e
+has zero changed files compared to head; manifest checkout tree
+e9195800cdbb506eaa00be02d4572cc64617bd9a.
+[Unsigned ZIP](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49611172376/artifacts/16915460116)
+14,950,876 bytes; GitHub metadata and upload log SHA-256
+4816694443cb477c554536f9041d7ff545b757f0f78cac7a4a7b74cb187e04c7.
+No independent artifact-byte or owner-machine verification this cycle.
+#120 four commits ahead of frozen #123, zero behind, 14 changed paths.
+Frozen candidates preserved. Operative main read-only (workflow-only latest
+change); agency adaptation references inspected, no port. OCDSkit pinned
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause license, manifest and
+utility source inspected; Python >=3.11 and external dependencies, not adopted.
+Skills catalogue empty; Vercel and Supabase read-only, no provisioning.
+No added dependencies, commercial privileges or spend. Formal acceptance 0/42.
+Next: hosted verification, independent owner install/recovery and protected
+enrollment/recovery design; no main merge or live commercial actions.

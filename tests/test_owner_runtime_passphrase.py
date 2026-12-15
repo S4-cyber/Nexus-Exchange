@@ -209,3 +209,25 @@ class OwnerRuntimePassphraseTests(TestCase):
                     self.assertFalse(self.runtime._owner_review_busy)
                 finally:
                     setattr(self.runtime, field, False)
+
+    def test_storage_drift_at_confirm_return_boundary_denies(self):
+        self.provision()
+        for name in (OWNER_AUTHORIZATION_DB, 'owner-passphrase.sqlite3'):
+            with self.subTest(name=name):
+                self.start()
+                token = self.runtime.prepare_owner_review(self.scope)
+                coordinator = self.runtime._owner_review
+                confirm = coordinator.confirm
+
+                def replace_after_match(*args, **kwargs):
+                    result = confirm(*args, **kwargs)
+                    self.replace_store(name)
+                    return result
+
+                with patch.object(coordinator, 'confirm', side_effect=replace_after_match):
+                    with self.assertRaises(PermissionError):
+                        self.runtime.confirm_owner_review(token, scope=self.scope,
+                                                          confirmed=True)
+                self.assertIsNone(self.runtime._owner_review)
+                self.assertFalse(self.runtime._owner_review_busy)
+        self.assertFalse(self.start()['dispatch_enabled'])

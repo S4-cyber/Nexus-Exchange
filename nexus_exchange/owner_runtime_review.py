@@ -121,6 +121,8 @@ class OwnerRuntimeReview:
             try:
                 result = operation(coordinator)
                 self._check_owner_review(coordinator)
+                coordinator.require_current()
+                self._check_owner_review(coordinator)
                 return result
             except BaseException:
                 # No retry with the same consumed login after a failed review.

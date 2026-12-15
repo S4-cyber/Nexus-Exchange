@@ -88,6 +88,11 @@ class OwnerReviewCoordinator:
     def confirm(self, token, *, scope, confirmed=None):
         return self._consent.confirm(token, scope=scope, confirmed=confirmed)
 
+    def require_current(self):
+        """Recheck live local session at the enclosing runtime return boundary."""
+        if self._session.current() is None:
+            raise PermissionError(_DENIED)
+
     def logout(self):
         self._session.logout()
         self._consent.cancel()
