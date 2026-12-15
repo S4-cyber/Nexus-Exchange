@@ -315,11 +315,24 @@ def _validate_snapshot(path,name,*,validate_journal=False):
     return _database(path,name,validate_journal=validate_journal)
 
 
-def verify_backup(directory):
-    """Verify exact known file inventory, hashes, SQLite and halted state."""
+def _expected_manifest_pin(value):
+    if value is not None and (type(value) is not str or not re.fullmatch("[0-9a-f]{64}",value)):
+        raise ValueError("invalid expected backup manifest SHA-256")
+    return value
+
+
+def verify_backup(directory,*,expected_manifest_sha256=None):
+    """Verify exact known file inventory, hashes, SQLite and halted state.
+
+    An optional separately recorded digest selects one exact manifest; it
+    is a content identity, not authentication or authorization to restore.
+    """
+    pin=_expected_manifest_pin(expected_manifest_sha256)
     path=_directory(directory)
     _,raw=_stream(path/MANIFEST,MAX_MANIFEST_BYTES,retain=True)
     manifest=_metadata(raw)
+    if pin is not None and manifest["manifest_sha256"]!=pin:
+        raise ValueError("expected backup manifest SHA-256 mismatch")
     if _scan(path,backup=True,include_report=manifest["format"]==REPORT_FORMAT)!=[row["name"] for row in manifest["files"]]:
         raise ValueError("backup inventory mismatch")
     for row in manifest["files"]:
@@ -431,11 +444,13 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         lock.close()
 
 
-def restore_backup(source,destination,*,confirmed=None):
+def restore_backup(source,destination,*,confirmed=None,expected_manifest_sha256=None):
     _confirm(confirmed)
+    pin=_expected_manifest_pin(expected_manifest_sha256)
     source=_directory(source)
     destination=_destination(destination,source)
-    manifest=verify_backup(source)
+    manifest=(verify_backup(source) if pin is None else
+              verify_backup(source,expected_manifest_sha256=pin))
     destination.mkdir(mode=0o700)
     created=[]
     try:
@@ -481,15 +496,19 @@ def main():
         cmd.add_argument("--confirm-offline",action="store_true")
         if name=="backup":
             cmd.add_argument("--build-id",help="Assert exact 40-character application commit; include latest Scout report")
+        else:
+            cmd.add_argument("--expected-manifest-sha256",help="Require a separately recorded backup manifest digest")
     cmd=sub.add_parser("verify")
     cmd.add_argument("source")
+    cmd.add_argument("--expected-manifest-sha256",help="Require a separately recorded backup manifest digest")
     args=parser.parse_args()
     if args.operation=="backup":
         result=create_backup(args.source,args.destination,confirmed=args.confirm_offline,build_id=args.build_id)
     elif args.operation=="restore":
-        result=restore_backup(args.source,args.destination,confirmed=args.confirm_offline)
+        result=restore_backup(args.source,args.destination,confirmed=args.confirm_offline,
+                              expected_manifest_sha256=args.expected_manifest_sha256)
     else:
-        result=verify_backup(args.source)
+        result=verify_backup(args.source,expected_manifest_sha256=args.expected_manifest_sha256)
     print(_json(result))
 
 

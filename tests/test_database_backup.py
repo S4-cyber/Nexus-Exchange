@@ -743,5 +743,87 @@ class DatabaseBackupTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), damaged)
 
 
+    def test_expected_manifest_pin_roundtrip(self):
+        for build_id in (None,"a"*40):
+            backup=self.root/("pin-backup-v1" if build_id is None else "pin-backup-v2")
+            dest=self.root/("pin-restored-v1" if build_id is None else "pin-restored-v2")
+            manifest=create_backup(self.source,backup,confirmed=True,build_id=build_id)
+            pin=manifest["manifest_sha256"]
+            before={row["name"]:(backup/row["name"]).read_bytes() for row in manifest["files"]}
+            self.assertEqual(verify_backup(backup,expected_manifest_sha256=pin),manifest)
+            result=restore_backup(backup,dest,confirmed=True,expected_manifest_sha256=pin)
+            self.assertEqual(result["backup_manifest_sha256"],pin)
+            self.assertFalse(result["automatic_resume"])
+            self.assertFalse(result["external_authority"])
+            for name,data in before.items():
+                self.assertEqual((dest/name).read_bytes(),data)
+                self.assertEqual((backup/name).read_bytes(),data)
+
+    def test_expected_manifest_pin_rejects_different_valid_backup_before_lookup(self):
+        selected=self.create(build_id="a"*40)
+        alternate=self.root/"other-valid-backup"
+        other=create_backup(self.source,alternate,confirmed=True,build_id="b"*40)
+        self.assertNotEqual(other["manifest_sha256"],selected["manifest_sha256"])
+        self.assertEqual(verify_backup(alternate),other)
+        before={p.name:p.read_bytes() for p in alternate.iterdir()}
+        with patch("nexus_exchange.database_backup._scan") as scan:
+            with self.assertRaisesRegex(ValueError,"expected backup manifest SHA-256 mismatch"):
+                verify_backup(alternate,expected_manifest_sha256=selected["manifest_sha256"])
+            with self.assertRaisesRegex(ValueError,"expected backup manifest SHA-256 mismatch"):
+                restore_backup(alternate,self.dest,confirmed=True,
+                               expected_manifest_sha256=selected["manifest_sha256"])
+            scan.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertEqual({p.name:p.read_bytes() for p in alternate.iterdir()},before)
+
+    def test_expected_manifest_pin_invalid_before_path_access(self):
+        with patch("nexus_exchange.database_backup._directory") as directory:
+            for value in (True,1,[],b"a"*64,"A"*64,"a"*63,"a"*64+"\n",""):
+                with self.subTest(value=value),self.assertRaisesRegex(ValueError,"invalid expected backup manifest"):
+                    verify_backup(self.backup,expected_manifest_sha256=value)
+                with self.subTest(value=value),self.assertRaisesRegex(ValueError,"invalid expected backup manifest"):
+                    restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=value)
+            directory.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_expected_manifest_pin_never_skips_confirmation_or_integrity(self):
+        manifest=self.create()
+        pin=manifest["manifest_sha256"]
+        with self.assertRaises(PermissionError):
+            restore_backup(self.backup,self.dest,confirmed=False,expected_manifest_sha256=pin)
+        file=self.backup/"owner-profile.sqlite3"
+        damaged=file.read_bytes()+b"owned synthetic corruption"
+        file.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError,"backup file digest mismatch"):
+            verify_backup(self.backup,expected_manifest_sha256=pin)
+        with self.assertRaisesRegex(ValueError,"backup file digest mismatch"):
+            restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        self.assertEqual(file.read_bytes(),damaged)
+        self.assertFalse(self.dest.exists())
+
+    def test_expected_manifest_pin_cli(self):
+        import io
+        import json
+        import sys
+        from contextlib import redirect_stdout
+        from nexus_exchange.database_backup import main
+        manifest=self.create()
+        pin=manifest["manifest_sha256"]
+        with patch.object(sys,"argv",["backup","verify",str(self.backup),
+                         "--expected-manifest-sha256",pin]),redirect_stdout(io.StringIO()) as output:
+            main()
+            self.assertEqual(json.loads(output.getvalue()),manifest)
+        with patch.object(sys,"argv",["backup","restore",str(self.backup),str(self.dest),
+                         "--confirm-offline","--expected-manifest-sha256","0"*64]):
+            with self.assertRaisesRegex(ValueError,"expected backup manifest SHA-256 mismatch"):
+                main()
+        self.assertFalse(self.dest.exists())
+        with patch.object(sys,"argv",["backup","restore",str(self.backup),str(self.dest),
+                         "--confirm-offline","--expected-manifest-sha256",pin]),redirect_stdout(io.StringIO()) as output:
+            main()
+            self.assertEqual(json.loads(output.getvalue())["backup_manifest_sha256"],pin)
+        self.assertTrue(self.dest.is_dir())
+
+
 if __name__=="__main__":
     unittest.main()

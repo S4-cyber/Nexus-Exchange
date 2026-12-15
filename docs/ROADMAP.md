@@ -3414,3 +3414,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-14: E18/E19/E31/E38/E40 native selected scenario reference inventory and verified predecessor Windows/ZIP evidence: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#native-selected-scenario-reference-inventory-e18e19e31e38e40-review-candidate-2026-12-14). Explicit JSON selection only; no global coverage or removal authority; successor CI and independent acceptance pending (0/42).
 
 - 2026-12-14: Native reference picker source-inventory CI correction: consolidate entrypoint in existing scenario_import.py to retain 256-file source guard, no relaxation. Six isolated tests passed; successor hosted regression and independent acceptance pending (0/42).
+
+- 2026-12-14: E18/E19/E31/E38/E40 exact backup manifest pin for verification/restoration and corrected native picker predecessor CI/ZIP evidence: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#exact-backup-manifest-selection-e18e19e31e38e40-review-candidate-2026-12-14). Optional separately recorded digest; no authentication, automatic resume or archive removal; successor CI and independent acceptance pending (0/42).

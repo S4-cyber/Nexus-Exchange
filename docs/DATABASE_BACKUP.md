@@ -491,3 +491,62 @@ checks weakened. Isolated relocated helper passed six tests (0.056s);
 Python 3.10 grammar passed; exact helper-block git blob identity
 aa576945c5e8f5efaea749c082bc679b75976c7a. Full native regression and
 independent QA still require successor verification.
+
+## Exact backup manifest selection (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+Record the returned `manifest_sha256` in a separate trusted location at backup
+creation, not merely beside the backup. Verify or restore a particular
+recorded snapshot with the optional exact pin:
+
+```text
+python -m nexus_exchange.database_backup verify BACKUP_DIR --expected-manifest-sha256 RECORDED_DIGEST
+python -m nexus_exchange.database_backup restore BACKUP_DIR NEW_RESTORE_DIR --confirm-offline --expected-manifest-sha256 RECORDED_DIGEST
+```
+
+Replace RECORDED_DIGEST with exactly 64 lowercase hexadecimal characters.
+This is the manifest's canonical payload SHA-256, not the SHA-256 of the
+whole BACKUP.json file. Both formats remain compatible. The corresponding
+Python keyword is `expected_manifest_sha256` on verify_backup and
+restore_backup. An invalid supplied pin fails before path access; a different
+but otherwise valid manifest is rejected after bounded canonical metadata
+validation, before database checks or restore directory creation. Full byte,
+SQLite, state, semantic and drift checks still apply, and restore still
+requires explicit offline confirmation. Existing unpinned manual calls
+remain supported; automated recovery should supply an independently
+recorded pin. No automatic resume, new privilege, deletion, encryption
+or authentication follows. A pin supplied by the same untrusted backup
+does not establish independent identity. External evidence documents
+remain outside the backup scope. Continue the owner-machine recovery drill
+and separately authenticated approval review; no claim of complete coverage.
+
+Corrected predecessor 3a0ac25: push 49451777908, PR 49451786177 and Windows
+49451786159 all succeeded. Windows logs: 3559 tests, 3 skips, 3556 passes,
+four packaged smoke steps. Source inventory check passed without relaxing
+256-file bound. Checkout tree 42d60b02fec036dea53e885efe11d2fb5d9c3cfc.
+Artifact 16838163970, 14944671 bytes, independently downloaded SHA256
+9cb95c4c53e5287f7d3a277e66a4def94ba1d4c8c384a62c7c75ad53b96ff584;
+six members CRC and executable/diagnostic/security report digests matched.
+Unsigned portable preview; owner-machine installation not established.
+
+Private isolated red/green harness exercised actual verify, restore and CLI
+function blocks using real synthetic SQLite files and reconstructed
+metadata, file, semantic and path helpers. Before change six methods,
+20 missing-keyword/CLI errors (legacy test passed); after change 6/6 passed
+(0.176 s), Python 3.10 grammar passed. Original blocks git blob SHA-1
+a9a83ef899a35fb5f38f9bf2680615202a51af9c and
+340161b3b84615f8e3882f457791cbaf49de744f; tested modified blocks
+f6865e0acb41e6872fa066551b20a359d00f8501 and
+f1895bad2c143cdb524a232801ff6f20cf2a7c84. Five integrated regression
+methods added; local full checkout DNS resolution unavailable, no full
+local test or independent QA claimed. Existing source file count retained.
+Formal acceptance remains 0/42; successor CI required.
+Frozen #121/#122 verified ancestors, unchanged; Operative #116 and
+Exchange #2 inspected read-only, no port. OCDSkit pinned
+00ba6871ca329704cb3a747af64763392561a9cf license/manifest and combine command
+reviewed, BSD-3-Clause but Python >=3.11 and JSON dependency audit required;
+no adoption. SQLite backup API documentation reviewed
+(https://www.sqlite.org/backup.html); no live backup or new API dependency
+introduced, since the existing closed-instance multi-file model is needed.
+Vercel Hobby and healthy Supabase project confirmed; no writes. Skills
+catalogue empty; no Coder, TinyFish, Firecrawl or external model action.
+No additional spend or commercial authority.
