@@ -33,6 +33,7 @@ jobs:
       - run: python desktop.py --self-test
       - run: python desktop.py --gui-self-test
       - run: python desktop.py --fixture-process-self-test
+      - run: python desktop.py --recovery-self-test
       - run: python desktop.py --genesis-self-test
       - run: python -m nexus_exchange.release_security source .
       - run: python -m venv .preview-build-env
@@ -56,17 +57,19 @@ jobs:
           if ($g.ExitCode -ne 0) { throw "Executable GUI smoke test failed" }
           $f = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--fixture-process-self-test' -Wait -PassThru
           if ($f.ExitCode -ne 0) { throw "Executable fixture process smoke test failed" }
+          $r = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--recovery-self-test' -Wait -PassThru
+          if ($r.ExitCode -ne 0) { throw "Executable recovery smoke test failed" }
           $commit = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0) { throw "Cannot resolve checkout commit" }
           $tree = (git rev-parse 'HEAD^{tree}').Trim()
           if ($LASTEXITCODE -ne 0) { throw "Cannot resolve checkout tree" }
-          python -m nexus_exchange.preview_bundle write dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports
+          python -m nexus_exchange.preview_bundle write dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports --recovery-smoke
           if ($LASTEXITCODE -ne 0) { throw "Preview bundle generation failed" }
           $reportSha = (Get-Content -Raw dist/GENESIS.json | ConvertFrom-Json).report_sha256
           if ($reportSha -cnotmatch '^[0-9a-f]{64}$') { throw "Invalid source Genesis digest" }
           $e = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList @('--genesis-self-test', "--genesis-expected-sha256=$reportSha") -Wait -PassThru
           if ($e.ExitCode -ne 0) { throw "Executable Genesis lifecycle or source parity failed" }
-          python -m nexus_exchange.preview_bundle verify dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports --strict-directory
+          python -m nexus_exchange.preview_bundle verify dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports --require-recovery-smoke --strict-directory
           if ($LASTEXITCODE -ne 0) { throw "Preview bundle verification failed" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

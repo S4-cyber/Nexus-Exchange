@@ -249,6 +249,47 @@ class PreviewBundleTests(unittest.TestCase):
             verify_bundle(self.path,require_security_reports=True,strict_directory=True)
         extra.rmdir()
 
+    def test_dedicated_recovery_bundle_and_strict_policy(self):
+        self.security_files()
+        value=self.write(require_security_reports=True,recovery_smoke=True)
+        self.assertEqual(value["format"],"nexus-windows-preview-bundle-v3")
+        self.assertEqual(value["packaged_smoke_steps"],["self-test","gui-self-test",
+            "fixture-process-self-test","recovery-self-test","genesis-self-test"])
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+            require_recovery_smoke=True,strict_directory=True,
+            expected_manifest_sha256=value["manifest_sha256"]))
+        for flag in ("signed","publisher_authenticated","production_ready",
+                     "release_eligible","external_authority","actual_revenue_verified"):
+            self.assertIs(value[flag],False)
+        for bad in (1,"true",None):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                verify_bundle(self.path,require_recovery_smoke=bad)
+        payload={k:v for k,v in value.items() if k!="manifest_sha256"}
+        payload["packaged_smoke_steps"].remove("recovery-self-test")
+        altered=dict(payload,manifest_sha256=sha256(_json(payload).encode("ascii")).hexdigest())
+        (self.path/MANIFEST).write_bytes(_canonical(altered))
+        with self.assertRaisesRegex(ValueError,"manifest mismatch"):
+            verify_bundle(self.path,require_recovery_smoke=True)
+
+    def test_legacy_formats_do_not_meet_dedicated_recovery_policy(self):
+        for secure in (False,True):
+            if secure:
+                self.security_files()
+            value=self.write(require_security_reports=secure)
+            self.assertEqual(value,verify_bundle(self.path,require_security_reports=secure))
+            with self.assertRaisesRegex(ValueError,"dedicated recovery"):
+                verify_bundle(self.path,require_recovery_smoke=True)
+            for name in (CHECKSUM,GENESIS,MANIFEST):
+                (self.path/name).unlink()
+
+    def test_recovery_writer_requires_security_and_explicit_boolean(self):
+        for flag in (True,1,"true"):
+            with self.subTest(flag=flag),self.assertRaises(ValueError):
+                self.write(recovery_smoke=flag)
+            self.assertFalse((self.path/MANIFEST).exists())
+            self.assertFalse((self.path/GENESIS).exists())
+            self.assertFalse((self.path/CHECKSUM).exists())
+
     def test_verify_cli_accepts_independent_manifest_pin(self):
         from contextlib import redirect_stdout
         from io import StringIO

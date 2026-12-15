@@ -300,3 +300,42 @@ catalogue empty. Formal gate acceptance 0/42. Next: verify exact successor
 CI; independent owner-machine source receipt, frozen preview recovery drill
 and branch consolidation; protected owner enrollment and action admission
 remain required before any release acceptance. No commercial authority.
+
+## Dedicated packaged recovery evidence (E17/E31/E38/E40, 2026-12-15)
+
+The Windows workflow now runs source recovery and the frozen executable's
+`--recovery-self-test` as explicit required steps, checking the Windows process
+exit code. A recovery failure prevents metadata generation/upload. Existing
+GUI recovery coverage, Genesis source parity, source security, test, build
+and exact extracted layout checks remain mandatory. The security-bound v3
+preview manifest records the five packaged checks; the final Genesis parity
+check still runs before upload. Metadata is CI-declared evidence, not proof
+of execution without trusted logs. v1/v2 bundles remain verifiable for
+historical review, but cannot satisfy `--require-recovery-smoke`. A verifier
+from an older revision will not recognize v3. No new bundle members or
+dependencies, no signature or publisher authentication, no owner data or
+commercial authority. CI's existing 15-minute time budget is unchanged.
+
+Verify a v3 bundle from its reviewed source checkout with the existing
+independently recorded commit/tree/run/attempt/event/manifest pins and add
+`--require-security-reports --require-recovery-smoke --strict-directory`.
+Owner-machine execution and independent acceptance remain separate.
+
+Predecessor 0140633: push 49515262429, PR 49515268211 and Windows 49515267853
+all passed. Windows 3581 tests, 3 skipped, 3578 passed, four packaged smoke
+checks; exact checkout tree d32c1018f0ae83a44a5c15a0cf0bbc1ab83d9cd0.
+Artifact 16867565478 (14947078 bytes) independently downloaded, ZIP CRC and
+all six members present, executable/security/Genesis content digests matched;
+ZIP SHA256 c51beca800da10dae3fbbaa8ba2ac25135bba556329ce4161c57258e67720f55.
+Unsigned portable preview, no formal acceptance. Frozen #121/#122 unchanged
+at inspection; #120 was 31 commits ahead of #122 with 33 changed paths.
+
+Private reconstructed policy harness: seven methods; predecessor one control
+passed and ten expected missing-API errors; successor 7/7 passed, Python
+3.10 grammar parsed. Exact modified policy/manifest block Git blob identity
+5d444b0b13edff30cc7464f10354fabbaabf948e. Harness uses synthetic inputs and
+JSON/hash helpers; full checkout unavailable (GitHub DNS), three integrated
+regression methods added but not locally executed. Hosted workflow/packaging
+and independent review outstanding. Formal accepted gates 0/42. Next:
+verify v3 native workflow, protected enrollment/recovery and independent
+owner-machine and offline lifecycle acceptance.
