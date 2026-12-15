@@ -170,3 +170,67 @@ python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --requi
 ```
 
 The CI log reports executable SHA-256 53c602d17a5c38c49e378de6b87365bfbaa845b36e171b1114d1b81139cef0e6 and 1,771 tests run. The archive checker passed seven isolated owned-fixture tests and matching/mismatching CLI smoke checks locally; full checkout DNS, real artifact validation, integrated CI and owner Windows acceptance remain outstanding for this new code. The preview is unsigned and formal acceptance remains 0/42.
+
+## Explicit owner-machine recovery evidence (E17/E31/E38/E40, 2026-12-15)
+
+The source checkout helper `tools/owner_verify.py` now requires a separate
+`recovery` stage invoking the fixed `desktop.py --recovery-self-test` command
+on Windows and non-Windows (GUI remains explicitly skipped on non-Windows).
+Failure, timeout or checkout drift after this stage cannot produce a passing
+receipt. The existing GUI diagnostic also invokes the synthetic recovery
+test; this separate stage provides its own named evidence and avoids losing
+it when GUI is unavailable. It does not change the receipt format, verify the
+frozen executable, authenticate the receipt, exercise real owner data, or
+grant release or commercial authority.
+
+Verified predecessor [86d0325](https://github.com/S4-cyber/Nexus-Exchange/commit/86d032559d0619187f624ce35dbc593fcdab6259):
+[push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492899699),
+[PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905878),
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905882)
+all completed successfully; Windows 3574 collected, 3 skipped, 3571 passed,
+all four packaged smoke checks passed. CI checkout tree
+e092379657c672489d9cc15d4727f4de5b858e39 matches PR head tree.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905882/artifacts/16856343138)
+14948167 bytes, SHA256
+90997cdf2a054fc1f3b7b1db4e992f40c5575104a2ede5bfc90a6d024d13d4fa.
+Independently downloaded and checked ZIP hash, all six CRCs and executable,
+GENESIS, source/security report hashes against hosted metadata. Executable
+SHA256 9e0b09ced50e2fc783a216ea339badb4567ace119a19c0327df21480350a5d75.
+Never bypass trust warnings; use only an independently reviewed artifact.
+
+For that verified build, after checking the ZIP and extracting to a fresh
+trusted development folder, run in PowerShell:
+
+```powershell
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList '--recovery-self-test' -Wait -PassThru
+$p.ExitCode
+```
+
+Zero indicates the owned synthetic drill passed; report the exact revision,
+ZIP hash, exit code and any redacted issue. This does not establish recovery
+of personal data, production installation, authenticated enrollment or
+independent gate acceptance. Keep actual credentials and data out of this
+drill and out of public reports.
+
+Private test-first: exact predecessor helper and two test file blob hashes
+confirmed; 11-method red suite failed 8 expected assertions/subtests because
+the recovery stage was absent. After the stage and environment-fixture
+expectation update, 15/15 methods passed in 5.368s including real Git and
+synthetic subprocess fixtures; Python 3.10 grammar passed. The new recovery
+subprocess itself was not run locally with the full Nexus application:
+checkout remains blocked by github.com DNS. Successor hosted regression and
+independent owner-machine evidence remain outstanding. Formal gates 0/42.
+
+#120 is 29 commits ahead of frozen #122 (0 behind, 26 changed paths) at
+predecessor inspection; #121 and #122 unchanged. #109/#110 and #2 remain
+separate review branches. Operative #116 and adaptation guidance inspected
+read-only; no port. OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf
+BSD-3-Clause license and Python >=3.11 dependency manifest inspected, no
+dependency adoption. Vercel linked Hobby projects and Supabase Nexus healthy
+observed; no infrastructure writes. Superpowers catalogue empty.
+No new spend, credentials, authorization or live actions.
+
+Next: exact-head CI, independently run the owner receipt and frozen preview
+diagnostic, then consolidate review branches and complete protected owner
+enrollment/recovery and action admission. Do not copy credential stores into
+general backups or approve any gate from synthetic test counts.

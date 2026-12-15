@@ -25,7 +25,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertIsNotNone(env)
             self.assertFalse(any(k.upper().startswith('GIT_') for k in env))
             self.assertNotIn('PYTHONPATH', env)
-        self.assertEqual(len(stages), 5)
+        self.assertEqual(len(stages), 6)
 
 
 @unittest.skipUnless(shutil.which('git'), 'Git executable unavailable')

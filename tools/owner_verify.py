@@ -22,6 +22,7 @@ _STAGES = (
     ('gui', ('desktop.py', '--gui-self-test'), 180),
     ('fixture-process', ('desktop.py', '--fixture-process-self-test'), 120),
     ('genesis', ('desktop.py', '--genesis-self-test'), 180),
+    ('recovery', ('desktop.py', '--recovery-self-test'), 180),
 )
 
 
