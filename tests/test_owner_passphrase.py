@@ -1,11 +1,14 @@
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 
 from nexus_exchange.owner_passphrase import OwnerPassphraseStore
+from nexus_exchange.owner_authorization_epoch import OwnerAuthorizationEpoch
 
 
 @contextmanager
@@ -113,3 +116,71 @@ class OwnerPassphraseTests(TestCase):
             self.assertEqual(check.execute('SELECT value FROM fixture').fetchall(), [(1,)])
         self.path.unlink()
         self.assertFalse(self.path.exists())
+
+    def enabled_epoch(self):
+        path = self.path.with_name('epoch.sqlite3')
+        epoch = OwnerAuthorizationEpoch(path)
+        epoch.initialize(self.subject)
+        epoch.change(self.subject, expected=1, enabled=True)
+        self.enroll()
+        return epoch, path
+
+    def replace_identical_store(self, path):
+        replacement = path.with_suffix('.replacement')
+        replacement.write_bytes(path.read_bytes())
+        before = path.stat()
+        os.replace(replacement, path)
+        after = path.stat()
+        self.assertNotEqual((before.st_dev, before.st_ino),
+                            (after.st_dev, after.st_ino))
+
+    def test_verify_for_epoch_unchanged_stores(self):
+        epoch, _ = self.enabled_epoch()
+        self.assertEqual(self.store.verify_for_epoch(epoch, self.subject, self.password), 2)
+
+    def test_verify_for_epoch_initial_role_read_replacement_denies_before_verification(self):
+        epoch, role_path = self.enabled_epoch()
+        current = epoch.current
+
+        def replace_after_read(subject):
+            result = current(subject)
+            self.replace_identical_store(role_path)
+            return result
+
+        with patch.object(epoch, 'current', side_effect=replace_after_read), \
+                patch.object(self.store, 'verify') as verify:
+            with self.assertRaises(PermissionError):
+                self.store.verify_for_epoch(epoch, self.subject, self.password)
+            verify.assert_not_called()
+
+    def test_verify_for_epoch_replacement_after_secret_check_denies(self):
+        epoch, role_path = self.enabled_epoch()
+        verify = self.store.verify
+        for path in (role_path, self.path):
+            def replace_after_verify(subject, phrase):
+                verify(subject, phrase)
+                self.replace_identical_store(path)
+
+            with self.subTest(path=path.name), \
+                    patch.object(self.store, 'verify', side_effect=replace_after_verify):
+                with self.assertRaises(PermissionError):
+                    self.store.verify_for_epoch(epoch, self.subject, self.password)
+
+    def test_verify_for_epoch_final_role_read_replacement_denies(self):
+        epoch, role_path = self.enabled_epoch()
+        current = epoch.current
+        for path in (role_path, self.path):
+            calls = []
+
+            def replace_after_read(subject):
+                result = current(subject)
+                calls.append(1)
+                if len(calls) == 2:
+                    self.replace_identical_store(path)
+                return result
+
+            with self.subTest(path=path.name), \
+                    patch.object(epoch, 'current', side_effect=replace_after_read):
+                with self.assertRaises(PermissionError):
+                    self.store.verify_for_epoch(epoch, self.subject, self.password)
+            self.assertEqual(len(calls), 2)

@@ -735,3 +735,45 @@ manifest/license rechecked, BSD-3-Clause, Python >=3.11, no adoption. Vercel and
 Supabase read-only; skills catalogue empty. No additional dependency or spend.
 Formal acceptance remains 0/42. Next: native trusted enrollment/recovery design,
 owner-machine acceptance, independent review and integrated release.
+
+## Direct passphrase-generation observation continuity (E16/E36/E38, 2026-12-15)
+
+The standalone verify_for_epoch primitive previously accepted an unchanged
+generation read from an observed replacement store, even though the outer
+RuntimeGuard also checks continuity. Pin the role store before its first read,
+recheck before secret verification, pin the credential store, and recheck both
+before and after the final enabled-generation read. Deny observed replacement
+and storage errors. Preserve disabled-role short-circuiting and the existing
+durable failure counter. No new login, role grant, action permission or recovery.
+This is path observation only: a privileged writer, in-place rollback, transient
+replacement between observations, or replacement after the final sample is
+not excluded. Atomic admission and OS protection remain separately required.
+
+Private reconstructed method harness with actual temporary files and stand-in
+role/credential/descriptor helpers: five expected predecessor failing subcases;
+successor 5/5 methods passed, including positive and disabled cases. Python 3.10
+grammar checked for the harness. Four integrated regression methods authored;
+full checkout DNS-blocked and successor hosted CI not yet observed.
+
+Exact predecessor [0f85628](https://github.com/S4-cyber/Nexus-Exchange/commit/0f8562826abad32b490e7bd087f6d1980cac381e):
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49658138596)
+and [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49658138723)
+completed successfully. Job logs: 3626 methods, Windows 3623 passed/3 skipped;
+Python 3.10 and 3.13 each 3529 passed/97 skipped. All five desktop smoke
+steps, packaged executable self-test, source security and artifact upload
+succeeded. Checkout 91cf689 compares with zero changed files to predecessor.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49658138596/artifacts/16936596593),
+14,952,861 bytes, metadata and upload log ZIP SHA-256
+ccf5bf800fef9d45c303510742e1a095a978e75c7ea7816a78f1dada32d5331d.
+No independent byte verification. Frozen #123 is eight commits behind
+predecessor with 18 changed paths, zero ahead. #121 and #123 remain frozen.
+
+Operative #116 and adaptation docs audited read-only, no code reused.
+Mem0 pinned 8096993d69396bf97311249206915cadb2eb998f reviewed manifest,
+Apache-2.0 license and memory config: Python >=3.10, but model/vector-store,
+telemetry and privacy dependencies require separate review; no adoption.
+SQLite multi-file commit documentation confirms WAL does not provide atomic
+cross-file commits; do not treat the two existing stores as atomic. Vercel
+and Supabase read-only; skills catalogue empty. No new dependency, cloud
+resource or spend. Formal acceptance 0/42. Next: protected native enrollment
+and recovery design, consolidated offline candidate and independent acceptance.

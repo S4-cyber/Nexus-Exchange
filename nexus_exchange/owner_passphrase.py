@@ -159,20 +159,28 @@ class OwnerPassphraseStore:
         Trusted desktop code only. Returns the observed generation, not a
         login, session or permit. The caller must issue a fresh login pinned
         to this exact generation and recheck it during admission. The two
-        stores are not an atomic authorization boundary.
+        stores are not an atomic authorization boundary. Observed path identities
+        must remain unchanged; this is not handle binding or rollback protection.
         """
-        from .owner_authorization_epoch import OwnerAuthorizationEpoch
+        from .owner_authorization_epoch import OwnerAuthorizationEpoch, _check_epoch_path
 
         if type(epoch) is not OwnerAuthorizationEpoch:
             raise PermissionError(_DENIED)
         try:
+            epoch_pin = _observe_owner_store(epoch._path, _check_epoch_path)
             generation, enabled = epoch.current(subject)
-            if enabled is not True:
+            if (enabled is not True
+                    or _observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin):
                 raise PermissionError(_DENIED)
+            credential_pin = _observe_owner_store(self._path, _check_credential_path)
             self.verify(subject, passphrase)
-            if epoch.current(subject) != (generation, True):
+            if (_observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin
+                    or _observe_owner_store(self._path, _check_credential_path) != credential_pin
+                    or epoch.current(subject) != (generation, True)
+                    or _observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin
+                    or _observe_owner_store(self._path, _check_credential_path) != credential_pin):
                 raise PermissionError(_DENIED)
-        except PermissionError:
+        except (OSError, ValueError, TypeError, MemoryError):
             raise PermissionError(_DENIED) from None
         return generation
 
