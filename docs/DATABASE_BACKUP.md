@@ -675,3 +675,36 @@ healthy Nexus Supabase visible; no deployment/migration needed. Skills listing
 empty; no metered research/automation or external builder needed.
 Next: independent owner-machine packaged recovery, actual owner enrollment
 and closed-state restore, offline commercial lifecycle acceptance. Gates 0/42.
+
+## Recovery fail-closed regression expectation correction (E18/E19/E31/E38/E40, 2026-12-14)
+
+Exact predecessor 423d9f6: Windows 49484839026 failed the unit-test step
+(3573 collected, 1 error, 3 skipped). Python push 49484833290 and PR
+49484839073 also failed; push Python 3.13 failed and 3.10 was cancelled.
+The Windows traceback in test_recovery_self_test_detects_unreconciled_tasks
+shows RuntimeGuard.__init__ -> recover_council -> _require_idle denying
+startup with PermissionError ("active worker must drain before local
+maintenance"). This is the intended fail-closed boundary: mocked no-op
+recover_interrupted leaves queued/running journal tasks. The test incorrectly
+expected the later diagnostic ValueError, which cannot be reached in this
+case. Correct the test to require the exact permission denial and two
+constructor calls (source plus denied first restore, never a second launch).
+Add a separate count-inconsistency test invoking the real journal recovery
+but returning an incorrect count only on first restored startup; require
+the original specific reconciliation ValueError, real counts [0,2], and
+no repeated launch. Preserve existing repeat-recovery test and all
+production runtime, recovery, Governor, CI and security guards unchanged.
+No broad exception acceptance, no test skipping, and no authority expansion.
+
+Local GitHub DNS failure reconfirmed; full checkout not available. Corrected
+and additional test methods parsed with Python 3.10 grammar; this is syntax
+verification only. Actual red integration evidence is the predecessor hosted
+failure; the corrected tests were not executed locally. Successor hosted
+verification required, not claimed. Last successful Windows package remains
+0b2a8fe, run 49476541525, artifact 16849223877; independently rehashed existing
+14948565-byte ZIP (SHA256 fe9afb5d3b582d7a6d295ff7a668bf52bb730eca5ce26718bf4d5196b1bb8a34),
+six CRC-clean members, executable and diagnostic/security digests matched.
+No additional spending, dependencies or accepted gates (0/42).
+Next: confirm successor integrated Python/Windows CI and packaged recovery;
+then owner-machine recovery and protected enrollment before offline lifecycle
+acceptance. Frozen release candidates and Operative untouched.
