@@ -9,6 +9,7 @@ from unittest.mock import patch
 from test_atlas import NOW, CODE, REGION, party
 from test_economics import terms
 from nexus_exchange.pipeline import evaluate_snapshots
+from nexus_exchange.scenario_reference_files import inspect_scenario_files
 from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
     PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario,
@@ -366,3 +367,65 @@ class ScenarioTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'snapshot'):
                 inspect_mixed_scenario_references(archive.db, reports=[report_raw], halted=False)
 
+    def test_selected_reference_files_match_mixed_historical_pins(self):
+        data = self.reference_manifest()
+        bundle = self.prepared_reference_bundle()
+        folder = Path(self.directory.name)
+        selected = [folder / name for name in ('pin.json', 'bundle.json', 'report.json')]
+        for path, value in zip(selected, (data, bundle, bundle['report'])):
+            path.write_text(json.dumps(value), encoding='utf-8')
+        before = self.archive.read_bytes()
+        result = inspect_scenario_files(selected, self.archive, halted=False)
+        self.assertEqual((result['manifests'], result['bundles'], result['reports'],
+                          result['distinct_pins'], result['matched']), (1, 1, 1, 1, 1))
+        self.assertTrue(result['supplied_references_matched'])
+        self.assertFalse(result['reference_coverage_verified'])
+        self.assertFalse(result['removal_authorized'])
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_selected_reference_files_reject_unknown_format_and_limits(self):
+        folder = Path(self.directory.name)
+        source = folder / 'selected.json'
+        source.write_text(json.dumps(self.reference_manifest()), encoding='utf-8')
+        with patch('nexus_exchange.scenario_reference_files.OpportunityArchive.open_read_only') as opened:
+            for selection in ([], [source]*33, str(source), [folder/'missing.json']):
+                with self.subTest(selection_type=type(selection)), self.assertRaises(ValueError):
+                    inspect_scenario_files(selection, self.archive, halted=False)
+            for raw in (b'{"format":"unknown"}',
+                        b'{"format":"nexus-deal-scenario-v1","format":"nexus-deal-report-v1"}',
+                        b'{"format":[]}', b' '*(8*MAX_BYTES+1)):
+                source.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    inspect_scenario_files([source], self.archive, halted=False)
+            source.write_bytes(b'{"format":"nexus-prepared-deal-v1"}'.ljust(8*MAX_BYTES))
+            with self.assertRaises(ValueError):
+                inspect_scenario_files([source]*3, self.archive, halted=False)
+            opened.assert_not_called()
+
+    def test_selected_reference_files_halt_checks_before_read_and_lookup(self):
+        self.path.write_text(json.dumps(self.reference_manifest()), encoding='utf-8')
+        with patch('nexus_exchange.scenario_reference_files.read_selected_json') as reader:
+            with self.assertRaises(PermissionError):
+                inspect_scenario_files([self.path], self.archive)
+            reader.assert_not_called()
+            with self.assertRaises(PermissionError):
+                inspect_scenario_files([self.path], self.archive, halted=False, halt_check=lambda: True)
+            reader.assert_not_called()
+            halted = False
+            def read_then_halt(*args, **kwargs):
+                nonlocal halted
+                halted = True
+                return self.path.read_bytes()
+            reader.side_effect = read_then_halt
+            with patch('nexus_exchange.scenario_reference_files.OpportunityArchive.open_read_only') as opened:
+                with self.assertRaises(PermissionError):
+                    inspect_scenario_files([self.path], self.archive, halted=False,
+                                           halt_check=lambda: halted)
+                opened.assert_not_called()
+
+    def test_selected_reference_files_missing_archive_is_not_created(self):
+        self.path.write_text(json.dumps(self.reference_manifest()), encoding='utf-8')
+        missing = Path(self.directory.name) / 'absent.sqlite3'
+        with self.assertRaises(ValueError):
+            inspect_scenario_files([self.path], missing, halted=False)
+        self.assertFalse(missing.exists())

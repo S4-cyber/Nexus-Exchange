@@ -42,6 +42,13 @@ def read_selected_csv(value,*,halted=None,halt_check=None,source_format=CSV_SOUR
     return _read_local_file(value, source_format, MAX_INPUT_BYTES, halted, halt_check)
 
 
+def read_selected_json(value, *, maximum, halted=None, halt_check=None):
+    """Bounded JSON bytes from an explicitly selected trusted local file."""
+    if type(maximum) is not int or not 1 <= maximum <= 8 * MAX_INPUT_BYTES:
+        raise DeliverableError("JSON_BYTE_LIMIT")
+    return _read_local_file(value, JSON_SOURCE, maximum, halted, halt_check)
+
+
 def read_published_csv(value, *, halted=None, halt_check=None):
     return _read_local_file(value, CSV_SOURCE, MAX_OUTPUT_BYTES, halted, halt_check)
 

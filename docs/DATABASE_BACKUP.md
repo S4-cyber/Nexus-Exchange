@@ -428,3 +428,50 @@ Frozen #121/#122 and Operative untouched. No new dependency, deletion,
 commercial permission or spend. Next: controlled inventory UI/runbook and
 exact-state backup/restore evidence, separately authenticated owner consent
 and reference-coverage acceptance before any retention operation.
+
+## Native selected scenario reference inventory (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+Research → Work from a file → **Inspect historical references** opens an explicit
+multi-file JSON picker. The local worker classifies the exact selected bytes
+as scenario manifests, prepared bundles or standalone reports, uses the
+existing strict parsers and checks a single query-only archive transaction.
+It reuses the bounded descriptor-based local deliverable reader with a new
+2 MiB maximum for explicitly selected JSON. Aggregate cap 32 documents /
+4 MiB; existing per-kind caps still apply. Unknown types and duplicate
+JSON members reject the batch. Halt is checked before dialog dispatch,
+between files, during reads, before archive open and before returning.
+The output is the mixed inspector's bounded counts; no filename or raw
+content is added to the result. Reports can be exported by the existing
+explicit export action. No automatic file discovery, archive creation,
+retention or external action. The selected-file reader assumes trusted local
+filesystem ancestors and is not network-mount, hostile path or OS attestation.
+A cooperative halt cannot interrupt a blocking OS file operation. This
+is only a selected historical reference inventory; external/unselected
+records remain unknown, and assessment/coverage/removal flags stay false.
+
+Verified predecessor e09fc4a: push 49448480272, PR 49448488023, Windows
+49448487813 all successful. Windows 3555 tests, 3 skips, 3552 passed,
+four packaged smoke steps; CI checkout tree
+6ae31d06739ba96a01253f374f839c6c0a34cf79. Artifact 16836353323
+14942463 bytes, independently downloaded SHA256
+8d85d8f0cee786f323984fde1f4e796b08f976b05a46ded88beb4952495bab46;
+all six archive CRCs and executable/diagnostic/security report digests
+matched GitHub build records. Unsigned portable preview only.
+
+Local GitHub DNS resolution still blocked. Private isolated test-first
+harness initially failed importing the absent selected-file module; six
+focused tests passed after implementation (0.053s), Python 3.10 grammar
+passed. Exact new module git blob 6735f8c82348c3c0fc4c599c2297133d4dd4d760.
+Existing local descriptor reader and parser/policy excerpts reconstructed;
+archive and mixed-inspector boundary stubbed. Four integrated tests and
+native GUI halt/resume smoke assertions added but not locally executed.
+Successor CI and independent QA required. No new dependency, spend,
+archive deletion or authority. Formal acceptance 0/42.
+OCDS 1.1.5 release/record guidance reviewed
+(https://standard.open-contracting.org/latest/en/primer/releases_and_records/);
+OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf pyproject BSD-3-Clause,
+Python >=3.11 and multiple JSON dependencies, not adopted. Operative #116
+and Exchange #2 read-only; no port. Vercel projects and healthy Supabase
+Nexus visible; no writes. Superpowers list returned no matching skills
+this cycle. Next: verify successor and owner-machine picker behavior,
+exact-state backup/restore and owner authentication/independent acceptance.
