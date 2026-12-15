@@ -187,7 +187,7 @@ def _initialize_disabled_owner(directory, subject, passphrase):
     The two files are not an atomic transaction: failure leaves any created
     state in place for separately authorized offline recovery.
     """
-    from .owner_authorization_epoch import OwnerAuthorizationEpoch
+    from .owner_authorization_epoch import OwnerAuthorizationEpoch, _check_epoch_path
 
     _inputs(subject, passphrase)
     try:
@@ -212,8 +212,13 @@ def _initialize_disabled_owner(directory, subject, passphrase):
                     raise PermissionError(_DENIED)
         epoch = OwnerAuthorizationEpoch(epoch_path)
         epoch.initialize(subject)
+        epoch_pin = _observe_owner_store(epoch_path, _check_epoch_path)
         OwnerPassphraseStore(credential_path).initialize(subject, passphrase)
-        if epoch.current(subject) != (1, False):
+        credential_pin = _observe_owner_store(credential_path, _check_credential_path)
+        if (_observe_owner_store(epoch_path, _check_epoch_path) != epoch_pin
+                or epoch.current(subject) != (1, False)
+                or _observe_owner_store(epoch_path, _check_epoch_path) != epoch_pin
+                or _observe_owner_store(credential_path, _check_credential_path) != credential_pin):
             raise PermissionError(_DENIED)
     except (OSError, ValueError, TypeError, MemoryError):
         raise PermissionError(_DENIED) from None

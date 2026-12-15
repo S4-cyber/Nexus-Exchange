@@ -696,3 +696,42 @@ manifest rechecked: BSD-3-Clause, Python >=3.11, no dependency adoption.
 Skills catalogue empty; Vercel/Supabase read-only; no paid provisioning.
 Formal acceptance 0/42. Next: native enrollment and recovery boundary
 design, integrated CI, owner-machine drill and independent acceptance.
+
+## First enrollment observed-store continuity (E16/E31/E36/E38, 2026-12-15)
+
+Pin the observed role-store identity immediately after disabled provisioning;
+pin the credential-store identity after credential creation. Recheck the role
+identity before and after its final disabled-state read and the credential
+identity before reporting success. Deny observed replacement or disappearance;
+never enable, overwrite, clean up, or automatically repair partial state.
+Three integrated methods cover four synthetic replacement/deletion scenarios.
+These observations are not handle-bound SQLite identity, proof of effective ACLs,
+atomic cross-store enrollment, rollback protection or a credential recovery flow;
+a replacement before its first pin or after the final observation can escape
+detection. No new privilege or external action.
+
+Private reconstructed enrollment-boundary harness with real temporary files and
+stand-in stores/path identities: four expected predecessor failures, five
+successor methods passed; Python 3.10 syntax checked for the harness. Full
+checkout remains DNS-blocked. Integrated real SQLite tests await hosted CI.
+
+Exact predecessor [ccbd428](https://github.com/S4-cyber/Nexus-Exchange/commit/ccbd428087c2e322d685866ea0415d859f074e12)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49647406016),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49647406065)
+and [Python push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49647391279).
+Observed job logs: 3623 collected; Windows 3620 passed/3 skipped; Python 3.10
+and 3.13 each 3526 passed/97 skipped. All five packaged smoke checks passed.
+Checkout 3a1d8a0bd31cc61785034f1d3d7ecaa4e152ae85 compares to head with zero
+changed files; manifest tree fae515955bb5e71016f79cd88c2f27baf5e0eb07 matches
+head tree. [Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49647406016/artifacts/16931570529)
+14,952,194 bytes; GitHub metadata ZIP SHA-256
+f1cacebadf98686a4eb6f4913121fcd3456f6210f6e5872b0f73693783239724.
+No independent ZIP-byte or owner-machine verification.
+
+Frozen #123 is seven commits behind predecessor, zero ahead, 16 changed paths;
+#121/#122/#123 remain untouched. Operative #116 adaptation reviewed read-only;
+no reuse or modification. OCDS Merge pinned a75d1f6d5d2dc413c4ca6c83646af41d9e839e9c
+manifest/license rechecked, BSD-3-Clause, Python >=3.11, no adoption. Vercel and
+Supabase read-only; skills catalogue empty. No additional dependency or spend.
+Formal acceptance remains 0/42. Next: native trusted enrollment/recovery design,
+owner-machine acceptance, independent review and integrated release.

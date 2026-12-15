@@ -1,6 +1,7 @@
 """Offline first enrollment must never enable, overwrite or repair owner state."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -90,3 +91,62 @@ class OwnerEnrollmentTests(TestCase):
         self.store.verify(winners[0], self.phrase)
         with self.assertRaises(PermissionError):
             self.epoch.current('b'*32 if winners[0] == self.subject else self.subject)
+
+    def replace_store(self, path):
+        replacement = path.with_suffix('.replacement')
+        replacement.write_bytes(path.read_bytes())
+        before = path.stat()
+        os.replace(replacement, path)
+        after = path.stat()
+        self.assertNotEqual((before.st_dev, before.st_ino),
+                            (after.st_dev, after.st_ino))
+
+    def test_epoch_replacement_during_credential_creation_denies(self):
+        initialize = auth.OwnerPassphraseStore.initialize
+
+        def replace_after_initialize(store, subject, passphrase):
+            initialize(store, subject, passphrase)
+            self.replace_store(self.epoch_path)
+
+        with patch.object(auth.OwnerPassphraseStore, 'initialize', replace_after_initialize):
+            with self.assertRaises(PermissionError):
+                self.enroll()
+        self.assertEqual(self.epoch.current(self.subject), (1, False))
+        self.assertTrue(self.credential_path.exists())
+        with self.assertRaises(PermissionError):
+            self.enroll()
+
+    def test_store_replacement_at_final_epoch_read_denies(self):
+        current = OwnerAuthorizationEpoch.current
+        for name in ('owner-authorization.sqlite3', 'owner-passphrase.sqlite3'):
+            with self.subTest(store=name), TemporaryDirectory(dir=self.root) as directory:
+                root = Path(directory)
+
+                def replace_after_read(epoch, subject):
+                    result = current(epoch, subject)
+                    self.replace_store(root / name)
+                    return result
+
+                with patch.object(OwnerAuthorizationEpoch, 'current', replace_after_read):
+                    with self.assertRaises(PermissionError):
+                        auth._initialize_disabled_owner(root, self.subject, self.phrase)
+                self.assertEqual(OwnerAuthorizationEpoch(root / 'owner-authorization.sqlite3')
+                                 .current(self.subject), (1, False))
+                with self.assertRaises(PermissionError):
+                    auth._initialize_disabled_owner(root, self.subject, self.phrase)
+
+    def test_credential_disappearance_at_final_epoch_read_denies(self):
+        current = OwnerAuthorizationEpoch.current
+
+        def remove_after_read(epoch, subject):
+            result = current(epoch, subject)
+            self.credential_path.unlink()
+            return result
+
+        with patch.object(OwnerAuthorizationEpoch, 'current', remove_after_read):
+            with self.assertRaises(PermissionError):
+                self.enroll()
+        self.assertEqual(self.epoch.current(self.subject), (1, False))
+        self.assertFalse(self.credential_path.exists())
+        with self.assertRaises(PermissionError):
+            self.enroll()
