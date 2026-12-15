@@ -13,7 +13,7 @@ from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
     PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario,
     inspect_prepared_scenario_references, prepare_scenario_file,
-    inspect_scenario_report_references)
+    inspect_scenario_report_references, inspect_mixed_scenario_references)
 
 def observation(stamp=NOW):
     release=dict(ocid="ocds-example-1",id="compiled-1",date=(NOW-timedelta(days=1)).isoformat(),
@@ -291,4 +291,78 @@ class ScenarioTests(unittest.TestCase):
         with OpportunityArchive(self.archive) as archive:
             with self.assertRaisesRegex(ValueError, 'snapshot'):
                 inspect_scenario_report_references(archive.db, [raw], halted=False)
+
+
+    def test_mixed_reference_inventory_deduplicates_all_carriers(self):
+        manifest_raw = json.dumps(self.reference_manifest()).encode()
+        bundle = self.prepared_reference_bundle()
+        standalone = json.loads(json.dumps(bundle['report']))
+        standalone['observation']['opportunity']['retrieved_at'] = (
+            NOW.astimezone(timezone(-timedelta(hours=8))).isoformat())
+        with OpportunityArchive(self.archive) as archive:
+            archive.record([observation(NOW+timedelta(minutes=1))])
+        before = self.archive.read_bytes()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_mixed_scenario_references(archive.db,
+                manifests=[manifest_raw], bundles=[json.dumps(bundle).encode()],
+                reports=[json.dumps(standalone).encode()], halted=False)
+            self.assertEqual(result, dict(manifests=1, bundles=1, reports=1,
+                unpinned_documents=0, distinct_pins=1, matched=1, missing=0,
+                mismatched=0, supplied_references_matched=True,
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False))
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_mixed_reference_conflicts_reject_before_lookup(self):
+        manifest_raw = json.dumps(self.reference_manifest()).encode()
+        bundle = self.prepared_reference_bundle()
+        conflicting = dict(bundle['report'], archive_observation_sha256='0'*64)
+        raw_report = json.dumps(conflicting).encode()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            with patch('nexus_exchange.scenario_import.inspect_archive_pins') as lookup:
+                for selection in (dict(manifests=[manifest_raw]),
+                                  dict(bundles=[json.dumps(bundle).encode()])):
+                    with self.subTest(selection=list(selection)), self.assertRaisesRegex(ValueError, 'conflicting'):
+                        inspect_mixed_scenario_references(archive.db,
+                            reports=[raw_report], halted=False, **selection)
+                lookup.assert_not_called()
+
+    def test_mixed_inventory_reports_legacy_missing_and_mismatch(self):
+        legacy_report = self.evaluate()
+        bad_manifest = dict(self.reference_manifest(), archive_observation_sha256='0'*64)
+        missing_report = self.prepared_reference_bundle()['report']
+        missing_report['observation']['opportunity']['key'] = 'f'*64
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_mixed_scenario_references(archive.db,
+                manifests=[json.dumps(item).encode() for item in (manifest(self.item), bad_manifest)],
+                reports=[json.dumps(item).encode() for item in (legacy_report, missing_report)],
+                halted=False)
+            self.assertEqual((result['unpinned_documents'], result['distinct_pins'],
+                result['matched'], result['missing'], result['mismatched']), (2, 2, 0, 1, 1))
+            self.assertFalse(result['supplied_references_matched'])
+            self.assertFalse(result['reference_coverage_verified'])
+            self.assertFalse(result['removal_authorized'])
+
+    def test_mixed_reference_inventory_rejects_halt_aggregate_limits_and_bad_bundle(self):
+        manifest_raw = json.dumps(self.reference_manifest()).encode()
+        bundle = self.prepared_reference_bundle()
+        report_raw = json.dumps(bundle['report']).encode()
+        bundle['report']['input_sha256'] = '0'*64
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            with patch('nexus_exchange.scenario_import.inspect_archive_pins') as lookup:
+                with self.assertRaises(PermissionError):
+                    inspect_mixed_scenario_references(archive.db, manifests=None)
+                for selection in ({}, dict(manifests=[manifest_raw]*17, reports=[report_raw]*16),
+                        dict(manifests='invalid'), dict(reports=[None]),
+                        dict(reports=[b' '*(MAX_BYTES+1)]), dict(bundles=[b' ']*9),
+                        dict(bundles=[b' '*(8*MAX_BYTES)]*2, reports=[b' '])):
+                    with self.subTest(selection=list(selection)), self.assertRaises(ValueError):
+                        inspect_mixed_scenario_references(archive.db, halted=False, **selection)
+                with self.assertRaisesRegex(ValueError, 'reference mismatch'):
+                    inspect_mixed_scenario_references(archive.db, manifests=[manifest_raw],
+                        bundles=[json.dumps(bundle).encode()], halted=False)
+                lookup.assert_not_called()
+        with OpportunityArchive(self.archive) as archive:
+            with self.assertRaisesRegex(ValueError, 'snapshot'):
+                inspect_mixed_scenario_references(archive.db, reports=[report_raw], halted=False)
 

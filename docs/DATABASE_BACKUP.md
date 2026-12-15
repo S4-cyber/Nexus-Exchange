@@ -392,3 +392,39 @@ scope remains a retention blocker), exact-state backup/restore, protected
 owner enrollment and independent offline/owner-machine acceptance.
 No additional spending or commercial permissions.
 
+## Mixed scenario reference inventory (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+`inspect_mixed_scenario_references(connection, *, manifests=(), bundles=(), reports=(), halted=None)`
+combines explicitly selected scenario manifests, prepared bundles and standalone reports
+within one query-only SQLite transaction. Existing per-carrier byte/count limits
+are unchanged; total selection is limited to 32 documents and 4 MiB, including
+at most eight prepared bundles. Existing public inspector results stay compatible.
+Validation and collection are separated from lookup, so normalized exact pins
+deduplicate across all three carrier types and conflicting digests for one
+historical identity fail before archive lookup. Only bounded counts and fixed
+non-authority flags are returned; legacy unpinned documents prevent supplied
+reference completeness. No user-directory discovery, authenticity claims,
+retention, removal or commercial authority. External/unselected records remain
+outside the inventory; neither complete reference coverage nor backup identity
+is established.
+
+Predecessor 73843dd: Python push 49443211716, PR 49443216545 and Windows
+49443216553 succeeded; 3551 tests run, 3 skipped, 3548 passed, all four packaged
+smoke checks successful. Artifact 16835456235 is a non-expired unsigned
+portable preview. CI checkout tree 3f81b6d811e8258de9f9622b845188992b78dd55.
+Independently downloaded 14940068-byte ZIP: SHA256
+134c7456164dde7e2b41cd6e8fe48bfcac014a531647faba9911579fa35b51d8;
+ZIP CRC, six members, executable and report SHA256 digests matched.
+Full local checkout still unavailable (GitHub DNS resolution). Private
+SQLite harness: six new test methods failed for missing mixed API (14
+assertions/subtests), original wrapper control passed; after change 7/7 passed
+in 0.010s. Exact predecessor inspection block git blob identity
+2992bafccc6eab2eb39ede8133df56f295e6a4ff; tested modified block
+0ce2bbc374462d63ea10b5405f6866b14c6e7501, Python 3.10 grammar passed.
+Manifest parser, Governor and downstream archive lookup were reconstructed/stubbed
+in harness; four integrated regression methods added, not executed locally.
+Successor hosted CI and independent review required; formal gates 0/42.
+Frozen #121/#122 and Operative untouched. No new dependency, deletion,
+commercial permission or spend. Next: controlled inventory UI/runbook and
+exact-state backup/restore evidence, separately authenticated owner consent
+and reference-coverage acceptance before any retention operation.

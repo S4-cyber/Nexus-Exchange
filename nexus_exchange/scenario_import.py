@@ -185,18 +185,15 @@ def _parse_scenario_bytes(raw):
     return data, key, stamp, expected
 
 
-def inspect_scenario_references(connection, manifests, *, halted=None):
-    """Inspect explicitly supplied scenario bytes, not all durable references.
-
-    Structural and content-pin validation is shared with scenario evaluation;
-    no deal evaluation, file discovery, current eligibility or removal follows.
-    Legacy unpinned manifests prevent even supplied-reference completeness.
-    """
+def _check_reference_scope(connection, halted):
     decision = decide(Action.RESEARCH_LOCAL, halted=halted)
     if not decision.allowed:
         raise PermissionError(decision.reason)
     if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
         raise ValueError('read-only archive snapshot required')
+
+
+def _collect_scenario_references(manifests):
     if (type(manifests) not in (list, tuple) or not 1 <= len(manifests) <= 32
             or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in manifests)
             or sum(map(len, manifests)) > 8 * MAX_BYTES):
@@ -212,25 +209,36 @@ def inspect_scenario_references(connection, manifests, *, halted=None):
         if identity in pins and pins[identity] != digest:
             raise ValueError('conflicting scenario archive pins')
         pins[identity] = digest
+    return pins, unpinned
+
+
+def _count_archive_references(connection, pins):
     counts = dict(matched=0, missing=0, mismatched=0)
     if pins:
         report = inspect_archive_pins(connection, [
             dict(opportunity_key=key, retrieved_at=stamp, archive_observation_sha256=digest)
             for (key, stamp), digest in pins.items()])
         counts = {name: report[name] for name in counts}
+    return counts
+
+
+def inspect_scenario_references(connection, manifests, *, halted=None):
+    """Inspect explicitly supplied scenario bytes, not all durable references.
+
+    Structural and content-pin validation is shared with scenario evaluation;
+    no deal evaluation, file discovery, current eligibility or removal follows.
+    Legacy unpinned manifests prevent even supplied-reference completeness.
+    """
+    _check_reference_scope(connection, halted)
+    pins, unpinned = _collect_scenario_references(manifests)
+    counts = _count_archive_references(connection, pins)
     return dict(manifests=len(manifests), unpinned_manifests=unpinned,
                 distinct_pins=len(pins), **counts,
                 supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
                 reference_coverage_verified=False, removal_authorized=False)
 
 
-def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
-    """Inspect selected prepared bundles; not assessment or global coverage proof."""
-    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
-    if not decision.allowed:
-        raise PermissionError(decision.reason)
-    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
-        raise ValueError('read-only archive snapshot required')
+def _prepared_reference_manifests(bundles):
     if (type(bundles) not in (list, tuple) or not 1 <= len(bundles) <= 8
             or any(type(raw) is not bytes or len(raw) > 8 * MAX_BYTES for raw in bundles)
             or sum(map(len, bundles)) > 16 * MAX_BYTES):
@@ -274,17 +282,18 @@ def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
                 or type(assessment) is not dict or assessment.get('external_authority') is not False):
             raise ValueError('prepared report reference scope mismatch')
         manifests.append(manifest)
+    return manifests
+
+
+def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
+    """Inspect selected prepared bundles; not assessment or global coverage proof."""
+    _check_reference_scope(connection, halted)
+    manifests = _prepared_reference_manifests(bundles)
     result = inspect_scenario_references(connection, manifests, halted=halted)
     return dict(result, bundles=len(bundles), report_assessments_verified=False)
 
 
-def inspect_scenario_report_references(connection, reports, *, halted=None):
-    """Inspect declared historical pins, not report authenticity or assessment validity."""
-    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
-    if not decision.allowed:
-        raise PermissionError(decision.reason)
-    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
-        raise ValueError('read-only archive snapshot required')
+def _collect_report_references(reports):
     if (type(reports) not in (list, tuple) or not 1 <= len(reports) <= 32
             or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in reports)
             or sum(map(len, reports)) > 8 * MAX_BYTES):
@@ -330,14 +339,56 @@ def inspect_scenario_report_references(connection, reports, *, halted=None):
         if identity in pins and pins[identity] != digest:
             raise ValueError('conflicting scenario report archive pins')
         pins[identity] = digest
-    counts = dict(matched=0, missing=0, mismatched=0)
-    if pins:
-        result = inspect_archive_pins(connection, [
-            dict(opportunity_key=key, retrieved_at=stamp, archive_observation_sha256=digest)
-            for (key, stamp), digest in pins.items()])
-        counts = {name: result[name] for name in counts}
+    return pins, unpinned
+
+
+def inspect_scenario_report_references(connection, reports, *, halted=None):
+    """Inspect declared historical pins, not report authenticity or assessment validity."""
+    _check_reference_scope(connection, halted)
+    pins, unpinned = _collect_report_references(reports)
+    counts = _count_archive_references(connection, pins)
     return dict(reports=len(reports), unpinned_reports=unpinned,
                 distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def inspect_mixed_scenario_references(connection, *, manifests=(), bundles=(),
+                                      reports=(), halted=None):
+    """Inspect explicitly selected carriers in one query-only snapshot.
+
+    Retain the existing per-carrier limits and cap the combined selection at
+    32 documents and 4 MiB. Deduplicate exact historical pins across carriers
+    and reject conflicting identities before archive lookup. This does not
+    authenticate assessments, discover other references or authorize removal.
+    """
+    _check_reference_scope(connection, halted)
+    groups = (manifests, bundles, reports)
+    if (any(type(group) not in (list, tuple) for group in groups)
+            or not 1 <= sum(map(len, groups)) <= 32
+            or len(bundles) > 8
+            or any(type(raw) is not bytes for group in groups for raw in group)
+            or sum(len(raw) for group in groups for raw in group) > 16 * MAX_BYTES):
+        raise ValueError('bounded mixed scenario reference batch required')
+    pins = {}
+    unpinned = 0
+    collected = []
+    if manifests:
+        collected.append(_collect_scenario_references(manifests))
+    if bundles:
+        collected.append(_collect_scenario_references(_prepared_reference_manifests(bundles)))
+    if reports:
+        collected.append(_collect_report_references(reports))
+    for group_pins, legacy in collected:
+        unpinned += legacy
+        for identity, digest in group_pins.items():
+            if identity in pins and pins[identity] != digest:
+                raise ValueError('conflicting mixed scenario archive pins')
+            pins[identity] = digest
+    counts = _count_archive_references(connection, pins)
+    return dict(manifests=len(manifests), bundles=len(bundles), reports=len(reports),
+                unpinned_documents=unpinned, distinct_pins=len(pins), **counts,
                 supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
                 report_inputs_verified=False, report_assessments_verified=False,
                 reference_coverage_verified=False, removal_authorized=False)
