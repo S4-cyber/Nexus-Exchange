@@ -1,0 +1,11 @@
+# 2026-12-11 — canonical Unicode handoff boundary
+
+GRI-8 / E15, E27, E38 / H06 candidate evidence; [ROADMAP](ROADMAP.md) formal acceptance remains 0/42 on main. Frozen PR #121 stays at 9f006cdb4d516bc1b204c23c0bf0b45ef7850c89.
+
+Predecessor d79bb8cbd00b48337e26d541d0a1293f5d7d6751: [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48855120144) 3157 run, 2 skipped, zero failures; [PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48855120190) 3157 run, 86 skipped each on 3.10/3.13, zero failures; [push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/48855108008) successful. Hosted Windows GUI, fixture process, Genesis, internal source scan and executable self-test steps passed. Independent reviews absent for #120 and #121.
+
+Python strings can contain surrogate code points. ASCII-escaped JSON previously serialized an explicit surrogate pair identically to the corresponding supplementary Unicode scalar, despite unequal input strings. Reject non-scalar code points in the shared bounded text validator before canonical digest or review; preserve existing canonical digests for valid Unicode. No new dependencies, storage migration, execution privileges, or live dispatch. This is input-boundary defense, not reviewer authentication or protection against arbitrary in-process code.
+
+Local private TDD: reconstructed predecessor matched blob eb9abb0eed23cedaa404619e9864a62cceae8781. Confirmed equal digests for unequal fixture inputs. Four new test methods: initial run 20 failing cases; corrected run 4/4 passed in 0.002s (Python 3.13.5). Python 3.10 grammar checked. Tested source/test blobs 72a4c32b0fc231273fa5a45dc12b10911680bc71 / c053dc772aca4039f25129f6c99f563351189462. Full checkout blocked by DNS; successor CI and independent review outstanding.
+
+Read-only audit: Exchange #2, Operative #116 at ada0ffaf72cb971b3469ca34ef097a213acb7730, pinned agency-agents MIT license 8ae6164602c95ca78828b148b9052460ee426885 and Mem0 manifest 8096993d69396bf97311249206915cadb2eb998f. No upstream imports or new dependencies; Mem0 vector storage, model SDK and telemetry remain unapproved. Vercel Hobby and healthy Supabase Nexus project observed; no provisioning. Next: E36 authentication, E37 independent security, E40 owner-machine acceptance; keep frozen RC separate and all live authority disabled.

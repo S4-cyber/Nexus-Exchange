@@ -1,0 +1,455 @@
+# Offline launch acceptance drill (L3/E32/E38/E40)
+
+This additional acceptance candidate targets PR #115 head
+`9e9af9804ae0976b9f2d3a31f8b1d985bee32960`. It supplements the existing 37-check
+Genesis diagnostic and source-to-executable parity requirement. No live provider,
+actual contract, customer, payment, legal authority or production readiness is tested.
+Formal acceptance is not granted by test counts.
+
+## Run from the source checkout
+
+```text
+python -m unittest discover -s tests -p test_launch_acceptance.py -v
+python -m unittest discover -s tests -p test_operator_lifecycle.py -v
+python -m unittest discover -s tests -v
+```
+
+The first command runs three network-tripwire controls and two integration tests:
+
+- Two real autonomous Scout cycles against owned fixture provider responses. The
+  production archive, shortlist, file-processing and journal paths execute. Verify
+  exact JSON-to-CSV output by parsing the actual file, hold a formula-shaped input,
+  verify duplicate prevention, cross-check source dashboard finding identities,
+  re-open the retained cycle by digest and interrupt a third cycle without replacing
+  the last completed report or modifying the output.
+- Execute the existing complete Genesis transaction diagnostic and validate its
+  canonical report fingerprint with the current executable-proof validator. Reject
+  an authority-escalated report even if its content hash has been recomputed.
+
+The second command extends the existing same-plan correspondence/collection test:
+reconstruct the actual settled lifecycle from the retained obligation, QA, invoice and
+receipt records; verify exact plan and artifact linkage, repeatability, rejection of
+stale scope and emergency-halt denial. The synthetic supplier reply does not establish
+buyer acceptance or create an obligation.
+
+The network tripwire intercepts common Python DNS/socket/TLS APIs and fails the test
+even when application code catches the exception. It is **test-only**, not an OS
+sandbox, not an exhaustive network audit and not part of live runtime policy.
+
+## Verify an exact Windows preview
+
+Use only an artifact from a successful trusted CI run. Compare its executable SHA-256
+and source provenance against that run's metadata; do not bypass trust warnings.
+From its extracted folder, run the existing checks in PowerShell:
+
+```powershell
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList '--genesis-self-test' -Wait -PassThru
+$p.ExitCode
+```
+
+For a build whose source-to-executable parity workflow has succeeded, use:
+
+```powershell
+$expected = (Get-Content -Raw .\GENESIS.json | ConvertFrom-Json).report_sha256
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList @('--genesis-self-test', "--genesis-expected-sha256=$expected") -Wait -PassThru
+$p.ExitCode
+```
+
+Zero means the owned diagnostic passed under that build's checks. It is not evidence
+that live procurement, external delivery, actual settlement or unattended operation
+with real accounts works. Run the existing native GUI and fixture-process checks too.
+
+## Evidence and remaining gates
+
+Baseline PR #115 head `4f0f9357efcda3eef07af27744baff63d22c9154` passed Python
+run 47042305274 and Windows run 47042305220 (1,728 tests run, source and frozen GUI
+and Genesis checks passed; unsigned artifact 15689326127). Newer exact head `9e9af9804ae0976b9f2d3a31f8b1d985bee32960` passed
+Python run 47046601654 and Windows run 47046601681, including the strengthened
+source-to-executable Genesis fingerprint comparison (unsigned artifact 15690772617).
+The three test-only tripwire controls passed in a local isolated Python 3.13.5
+runtime; the complete new integration scenarios and changed same-plan test have not
+been run locally because repository checkout is blocked by DNS. New tests require
+full exact-head hosted regression and independent QA before acceptance. No production
+code or workflow changes are included in this patch.
+
+
+## Exact v1 diagnostic schema
+The verifier now rejects unknown or missing fields even if a report has been
+resealed with a matching SHA-256. In particular, a contradictory extra
+production/delivery claim cannot ride alongside the fixed false authority
+flags. The producer and its 37-check sequence are unchanged. Future schema
+extensions require an explicitly reviewed version and validator update.
+The digest remains a consistency check, not a signature or proof of authenticity.
+The writer must reject an invalid report before creating bundle metadata.
+Private isolated tests reproduced the accepted-extra case and passed after
+the fix; actual integrated tests and packaged/source parity await candidate CI.
+
+
+## Independent CI manifest pin (E37/E39/E40)
+The verifier now accepts `--manifest-sha256` (Python API:
+`expected_manifest_sha256`). Obtain this digest independently from the successful
+trusted CI job output, not from the downloaded PREVIEW.json itself. A fully
+resealed replacement can otherwise remain internally consistent with copied
+commit/tree/run identifiers. The verifier reconstructs the exact manifest from
+the actual files, checks it against PREVIEW.json, then compares the reconstructed
+payload digest against the independently supplied pin. Both v1 and v2 support
+this optional check; require security reports for current previews. It is not a
+signature, trusted publisher proof or release approval.
+
+For the verified preceding PR head `a48e4568957c18524d22193425f8be2653b732be`, Windows run
+[47112285107](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47112285107) logged the
+following observed checkout **merge commit** (distinct from the PR head), tree and
+manifest payload digest. After updating to a verifier with the new flag, run
+from a trusted source checkout against the extracted previous preview:
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --commit 82260791071c0e06797c263bd1b8bcf7d811d9b0 --tree 36b32949bbcfb9711c790c1577be332b81faeac1 --run-id 47112285107 --attempt 1 --event pull_request --manifest-sha256 1f0d95a0d39c74c5d83eed09b6730b490fc0dc4bcbc08644d7395e65a66f8608
+```
+
+The previous run executed 1,763 tests successfully; artifact
+[15723517462](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47112285107/artifacts/15723517462)
+remains an unsigned preview. Its logged executable digest is
+`98319aebd12d40dcd280fd20f6a60c934ef00ab431ff97b7f3fbbd7e364c95e5`.
+These pins are observed CI metadata, not an independently downloaded or verified
+archive in this development environment.
+
+Local checkout DNS resolution failed. One isolated test with two subcases
+(v1/v2), using a transcribed exact verifier excerpt and synthetic dependency
+doubles, failed before the new argument existed and passed after adding it.
+Python 3.10 grammar parsing passed for that isolated harness. Full exact module,
+real file validation, CLI and security-report regressions are new hosted
+verification requirements; no claim of local full-suite or independent QA.
+
+
+## Exact extracted preview directory (optional strict mode)
+For a newly extracted artifact in a dedicated directory with no other files,
+use `--strict-directory` in addition to the independent manifest and CI pins.
+This rejects unmanifested adjacent files/directories (including a potential
+sidecar), missing files, mismatched filename case, nonregular files and Windows
+reparse points. It checks the directory before validating the referenced files
+and again before returning success. The recognized v1 format has four files;
+the v2 format also requires the two security reports. Historical non-strict
+verification behavior is unchanged. CI final verification opts into strict mode.
+This is a snapshot, not an atomic filesystem lock, signed publisher identity,
+or a guarantee against changes after verification. Use a trusted extracted
+folder and do not execute unverified contents.
+
+For the successful preceding Windows run
+[47122091238](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47122091238)
+(1,765 tests run), independently observed manifest pins are:
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --strict-directory --commit c830a1fa664ce07cc742924e4abd4ca99b94962a --tree b17b303cdcc0ca8bf4952eab260dc4be593baebf --run-id 47122091238 --attempt 1 --event pull_request --manifest-sha256 9563b679953988934ca6cf13352ca2e9d31974556b02bd47736dfae25c2cb46d
+```
+
+Use the new verifier from trusted source, not the unsigned artifact itself.
+Artifact [15730428316](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47122091238/artifacts/15730428316)
+has logged executable SHA-256
+`4452b26574c31aefe9bad21cbfa540fa339924cb9db4ded914b575599203cf5d`.
+GitHub reports archive digest
+`0366d84935aa6af7e43e14ecc0cb3216634096ff5cd1bab0a8b7d8b3bb0bf9de`.
+Neither archive nor executable has been downloaded into this environment.
+Five isolated helper tests passed locally after a private missing-module red;
+full checkout failed DNS, so integrated CLI, v1/v2 and Windows checks await CI.
+
+
+## Before extraction: independently pinned archive preflight (E37/E39/E40)
+
+Use the trusted source checkout, not code from the downloaded unsigned archive. The new read-only command is intended for the **current v2 six-file preview**. Obtain the ZIP SHA-256 independently from the successful run's GitHub artifact metadata (strip the literal sha256: prefix). Do not obtain the expected digest from the file you are checking. For the preceding verified run [47134309620](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47134309620) and [artifact 15738157681](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47134309620/artifacts/15738157681), GitHub reported archive digest:
+
+```text
+python -m nexus_exchange.preview_archive PATH_TO_DOWNLOADED_ZIP --sha256 b95b7dbd5e68ac3a8d4567079c2c5297112dd2dcc3962c57a2cb20e641c84d53
+```
+
+The command checks raw archive bytes before ZIP metadata, bounds declared sizes, rejects unexpected members and never extracts or executes the ZIP. It does not decompress or check member CRCs and is not an extractor, a publisher signature, or proof of commercial/release authority. Use a fresh trusted directory for subsequent extraction, and recheck the extracted files independently. If any step fails, stop; do not bypass warnings or weaken the checks. The digest above is observed GitHub metadata, not a successful local validation of that actual archive.
+
+After extraction, run the existing strict-directory verification with the independently logged pins (the CI checkout merge commit is distinct from the PR head):
+
+```text
+python -m nexus_exchange.preview_bundle verify PATH_TO_EXTRACTED_PREVIEW --require-security-reports --strict-directory --commit 165f0ed231c8d28853e55f39f14720dd99a328cf --tree ca1eec85d1aa2d88c69a0966ee20ab52b54bc70b --run-id 47134309620 --attempt 1 --event pull_request --manifest-sha256 b4aec5c58e2cd7b82d0789e05f275ed32b310dc72e6eaee131efc880f304802e
+```
+
+The CI log reports executable SHA-256 53c602d17a5c38c49e378de6b87365bfbaa845b36e171b1114d1b81139cef0e6 and 1,771 tests run. The archive checker passed seven isolated owned-fixture tests and matching/mismatching CLI smoke checks locally; full checkout DNS, real artifact validation, integrated CI and owner Windows acceptance remain outstanding for this new code. The preview is unsigned and formal acceptance remains 0/42.
+
+## Explicit owner-machine recovery evidence (E17/E31/E38/E40, 2026-12-15)
+
+The source checkout helper `tools/owner_verify.py` now requires a separate
+`recovery` stage invoking the fixed `desktop.py --recovery-self-test` command
+on Windows and non-Windows (GUI remains explicitly skipped on non-Windows).
+Failure, timeout or checkout drift after this stage cannot produce a passing
+receipt. The existing GUI diagnostic also invokes the synthetic recovery
+test; this separate stage provides its own named evidence and avoids losing
+it when GUI is unavailable. It does not change the receipt format, verify the
+frozen executable, authenticate the receipt, exercise real owner data, or
+grant release or commercial authority.
+
+Verified predecessor [86d0325](https://github.com/S4-cyber/Nexus-Exchange/commit/86d032559d0619187f624ce35dbc593fcdab6259):
+[push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492899699),
+[PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905878),
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905882)
+all completed successfully; Windows 3574 collected, 3 skipped, 3571 passed,
+all four packaged smoke checks passed. CI checkout tree
+e092379657c672489d9cc15d4727f4de5b858e39 matches PR head tree.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49492905882/artifacts/16856343138)
+14948167 bytes, SHA256
+90997cdf2a054fc1f3b7b1db4e992f40c5575104a2ede5bfc90a6d024d13d4fa.
+Independently downloaded and checked ZIP hash, all six CRCs and executable,
+GENESIS, source/security report hashes against hosted metadata. Executable
+SHA256 9e0b09ced50e2fc783a216ea339badb4567ace119a19c0327df21480350a5d75.
+Never bypass trust warnings; use only an independently reviewed artifact.
+
+For that verified build, after checking the ZIP and extracting to a fresh
+trusted development folder, run in PowerShell:
+
+```powershell
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList '--recovery-self-test' -Wait -PassThru
+$p.ExitCode
+```
+
+Zero indicates the owned synthetic drill passed; report the exact revision,
+ZIP hash, exit code and any redacted issue. This does not establish recovery
+of personal data, production installation, authenticated enrollment or
+independent gate acceptance. Keep actual credentials and data out of this
+drill and out of public reports.
+
+Private test-first: exact predecessor helper and two test file blob hashes
+confirmed; 11-method red suite failed 8 expected assertions/subtests because
+the recovery stage was absent. After the stage and environment-fixture
+expectation update, 15/15 methods passed in 5.368s including real Git and
+synthetic subprocess fixtures; Python 3.10 grammar passed. The new recovery
+subprocess itself was not run locally with the full Nexus application:
+checkout remains blocked by github.com DNS. Successor hosted regression and
+independent owner-machine evidence remain outstanding. Formal gates 0/42.
+
+#120 is 29 commits ahead of frozen #122 (0 behind, 26 changed paths) at
+predecessor inspection; #121 and #122 unchanged. #109/#110 and #2 remain
+separate review branches. Operative #116 and adaptation guidance inspected
+read-only; no port. OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf
+BSD-3-Clause license and Python >=3.11 dependency manifest inspected, no
+dependency adoption. Vercel linked Hobby projects and Supabase Nexus healthy
+observed; no infrastructure writes. Superpowers catalogue empty.
+No new spend, credentials, authorization or live actions.
+
+Next: exact-head CI, independently run the owner receipt and frozen preview
+diagnostic, then consolidate review branches and complete protected owner
+enrollment/recovery and action admission. Do not copy credential stores into
+general backups or approve any gate from synthetic test counts.
+
+## Exact-byte owner source receipt (E17/E31/E38/E40, 2026-12-15)
+
+A clean Git status is not proof of identical physical file bytes: configured
+clean filters and newline conversion can leave an index matching HEAD while
+the working file differs. See https://git-scm.com/docs/gitattributes and
+https://git-scm.com/docs/git-status. In the owned fixture, staging filtered
+bytes left Git status clean, yet the prior verifier reported passed.
+
+The verifier now checks actual tracked bytes against stage-zero Git blob
+identities before status and again after each fixed verification stage.
+Ordinary file/directory checks reject symbolic links and reparse points in
+tracked paths; existing ignored/untracked, replacement-ref, index-mode and
+pinned-HEAD checks remain mandatory. Reads are chunked and bounded at 4096
+tracked files, 32 MiB per file and 128 MiB total. The predecessor tree has
+851 blobs totaling 7,408,535 bytes. Git SHA-1 is used only for existing Git
+object identity, not publisher authentication. This is not OS isolation or
+protection against concurrent mutation or an untrusted Git executable or
+configuration. Use a dedicated, trusted, closed development checkout and
+no private credentials.
+
+**Compatibility change:** CRLF conversion now blocks this source receipt even
+if Git status is clean. For a new dedicated reviewed checkout, disable content
+conversion on clone (e.g. `git clone -c core.autocrlf=false https://github.com/S4-cyber/Nexus-Exchange.git NexusExchange-Verify`)
+and check out the separately reviewed full commit. Do not reset, overwrite
+or alter the owner's working checkout to obtain a passing receipt. Do not
+bypass custom filters or security warnings. A blocked receipt is not
+permission to run a different checkout. This change is source-verifier only.
+
+Predecessor [3b66ad7](https://github.com/S4-cyber/Nexus-Exchange/commit/3b66ad760f8e07a7749fe8d2d9250fe139ec43d1):
+[push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503224654),
+[PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236815),
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236798)
+all succeeded. Windows 3576 tests run, 3 skipped, 3573 passed;
+four packaged smoke checks passed. CI checkout tree
+6e5c66e00f032b5c84c4cbcf634f7a8d46717a6e matches head tree.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236798/artifacts/16860639043)
+14,948,537 bytes, independently downloaded SHA256
+75b55b997ab2725fed12c53b51eb7c8c24f9de81fdf5bae97a553a9e38fcf1b0;
+all six ZIP CRCs clean; executable SHA256
+f05cd678233fad69c11b37a05f84992aa89a1997f7aa5b9adc20ef3ef1d9dd82
+and GENESIS, build inventory and source review file digests matched CI.
+
+Private local TDD: exact predecessor verifier and checkout test blob
+identities confirmed. Two owned-Git fixture tests demonstrated false
+passing receipts for filtered and CRLF-converted bytes; corrected fixtures
+staged the same canonical blob and asserted clean status first. After
+implementation, nine checkout test methods passed (5.647s), including
+stage-boundary drift and byte-budget rejection. Eight use real Git fixtures;
+one uses a reconstructed command runner. Modified verifier and checkout
+tests parsed as Python 3.10 (the last two test additions ran on local Python).
+Their exact tested blob identities are bc2e6f59938b512833a67bb91f0116b3fc4990cb
+and 682c0770785e189ec1e258dc9e74cb1cbd90ac95. Full checkout remains DNS
+blocked, additional existing fixture adaptations have not been executed
+locally, and successor CI plus independent QA remain required.
+
+Frozen #121/#122 unchanged; #120 was 30 commits ahead of #122, zero behind,
+31 changed paths at inspection. #109/#110 remain separate; adaptation #2
+and Operative #116 inspected read-only; no port. OCDSkit pinned
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause and Python >=3.11
+manifest reviewed, no adoption. Vercel linked Hobby projects and Supabase
+Nexus healthy; no cloud changes, new dependency or spending. Skills
+catalogue empty. Formal gate acceptance 0/42. Next: verify exact successor
+CI; independent owner-machine source receipt, frozen preview recovery drill
+and branch consolidation; protected owner enrollment and action admission
+remain required before any release acceptance. No commercial authority.
+
+## Dedicated packaged recovery evidence (E17/E31/E38/E40, 2026-12-15)
+
+The Windows workflow now runs source recovery and the frozen executable's
+`--recovery-self-test` as explicit required steps, checking the Windows process
+exit code. A recovery failure prevents metadata generation/upload. Existing
+GUI recovery coverage, Genesis source parity, source security, test, build
+and exact extracted layout checks remain mandatory. The security-bound v3
+preview manifest records the five packaged checks; the final Genesis parity
+check still runs before upload. Metadata is CI-declared evidence, not proof
+of execution without trusted logs. v1/v2 bundles remain verifiable for
+historical review, but cannot satisfy `--require-recovery-smoke`. A verifier
+from an older revision will not recognize v3. No new bundle members or
+dependencies, no signature or publisher authentication, no owner data or
+commercial authority. CI's existing 15-minute time budget is unchanged.
+
+Verify a v3 bundle from its reviewed source checkout with the existing
+independently recorded commit/tree/run/attempt/event/manifest pins and add
+`--require-security-reports --require-recovery-smoke --strict-directory`.
+Owner-machine execution and independent acceptance remain separate.
+
+Predecessor 0140633: push 49515262429, PR 49515268211 and Windows 49515267853
+all passed. Windows 3581 tests, 3 skipped, 3578 passed, four packaged smoke
+checks; exact checkout tree d32c1018f0ae83a44a5c15a0cf0bbc1ab83d9cd0.
+Artifact 16867565478 (14947078 bytes) independently downloaded, ZIP CRC and
+all six members present, executable/security/Genesis content digests matched;
+ZIP SHA256 c51beca800da10dae3fbbaa8ba2ac25135bba556329ce4161c57258e67720f55.
+Unsigned portable preview, no formal acceptance. Frozen #121/#122 unchanged
+at inspection; #120 was 31 commits ahead of #122 with 33 changed paths.
+
+Private reconstructed policy harness: seven methods; predecessor one control
+passed and ten expected missing-API errors; successor 7/7 passed, Python
+3.10 grammar parsed. Exact modified policy/manifest block Git blob identity
+5d444b0b13edff30cc7464f10354fabbaabf948e. Harness uses synthetic inputs and
+JSON/hash helpers; full checkout unavailable (GitHub DNS), three integrated
+regression methods added but not locally executed. Hosted workflow/packaging
+and independent review outstanding. Formal accepted gates 0/42. Next:
+verify v3 native workflow, protected enrollment/recovery and independent
+owner-machine and offline lifecycle acceptance.
+
+## Owner packaged preview smoke receipt (E17/E31/E38/E40, 2026-12-15)
+
+The separate development-only `tools.owner_preview_verify` module runs the
+five fixed v3 Windows smoke switches, including explicit recovery and Genesis
+source parity. It requires explicit confirmation, Windows, an ordinary local
+directory, all six independent CI pins (checkout commit, tree, run, attempt,
+event, manifest payload SHA256), security reports, dedicated recovery metadata,
+and exact six-file layout. It revalidates the pinned bundle after each
+successful stage, stops on observed drift, timeout or failed exit, and emits
+only a bounded path-free NEXUS_OWNER_PREVIEW receipt. Inherited environment
+variables are allowlisted; no arbitrary arguments or shell. No runtime
+integration or application source inventory expansion.
+
+From an independently reviewed source checkout containing the tool, in an
+isolated offline Windows test account with no commercial credentials or data,
+extract the reviewed artifact into an ordinary unused local directory. Verify
+its ZIP digest separately against trusted CI evidence. Use the six independently
+recorded build pins (the checkout commit may be a PR merge commit, not the PR
+head; the checkout tree must be reconciled to the reviewed source). Example
+for the verified 8607ac7 predecessor:
+
+~~~powershell
+$PreviewDirectory = Read-Host "Local extracted preview directory"
+py -3.12 -B -E -s -m tools.owner_preview_verify $PreviewDirectory `
+  --commit b6f3893c3ff758c4b5fa82e221be77efef77a8ce `
+  --tree c1d46793fc8c22c1de953207e629c68fa0759073 `
+  --run-id 49526298700 --attempt 1 --event pull_request `
+  --manifest-sha256 320f8f70284aced640a7d204d33bce0cf070a4aede47c47f0c5e6518a22124f1 `
+  --confirm-reviewed-unsigned
+~~~
+
+Only use confirmation after review; never bypass Windows warnings. On
+failure or timeout, stop and inspect the isolated environment before retry.
+Python subprocess timeout is not process-tree containment; a onefile
+PyInstaller child may outlive its terminated parent (see
+https://docs.python.org/3.10/library/subprocess.html and
+https://www.pyinstaller.org/en/latest/feature-notes.html).
+The rechecks are snapshots, not an OS file lock. The receipt is unsigned
+and not owner authentication, an independent security clearance, installation
+acceptance, or approval to dispatch. Do not execute unknown or unreviewed
+previews. No production data, network permission or actual commercial action.
+
+Predecessor 8607ac7: push 49526285702, PR 49526298851 and Windows 49526298700
+all succeeded. Windows 3584 tests, 3 skipped, 3581 passed; all five packaged
+smoke checks, v3 manifest and exact checkout tree
+c1d46793fc8c22c1de953207e629c68fa0759073 verified. Artifact 16872372265,
+14949021 bytes, independently downloaded SHA256
+c1aaeabc0f48c0252feb289d3e87fd59d83c3217dae226e6c0c1afac1673b923.
+Six members and ZIP CRC verified; executable, Genesis and security report
+digests match manifest and CI. Canonical manifest payload digest checked.
+Unsigned portable preview; no formal gate acceptance.
+
+Private isolated TDD: expected import error before implementation, 7/7
+focused methods afterward using actual new runner with stand-in verifier
+and subprocess boundaries, real temporary directories. Both new files
+parsed using Python 3.10 grammar. Exact local source blob
+84d308bd96675533596275875c057204fcec9097 and test blob
+c3e7350b5a41f36cd966021d2c231f287ff0b578. One additional real v3 fixture
+integration method added, not locally executed; full checkout unavailable
+(git ls-remote DNS resolution failed). Native owner machine and successor
+CI pending. No Windows executable was run in this development environment.
+
+Frozen #121/#122 and Operative #116 unchanged at inspection; #120 was 32
+commits ahead of #122, zero behind, 36 changed paths. Agency #2 and H01-H08
+inspected, no port. OCDSkit 00ba6871ca329704cb3a747af64763392561a9cf
+BSD-3-Clause manifest requires Python >=3.11, not adopted. Superpowers
+catalogue empty; Vercel linked Hobby project and Supabase Nexus healthy
+read-only, no infrastructure writes. No additional spending, dependencies,
+or live authority. Formal acceptance 0/42. Next: successor CI, independent
+owner-machine smoke and GUI review, exact branch consolidation and protected
+owner enrollment.
+
+
+## Review-only owner receipt admission (E17/E31/E38/E40, 2026-12-15)
+
+The separate development tool now provides `inspect_pass_receipt(line, **pins)`
+for an independent reviewer. Supply the same six independently obtained CI
+pins as the runner; never derive the trusted pins from the submitted receipt.
+Only an ASCII single line of at most 4096 characters, exact v1 schema, all five
+ordered successful stages and literal non-authority flags are admitted. Duplicate
+JSON members, extra fields, failed or partial runs, numeric/boolean substitutions
+and mismatched pins reject with a generic error. This is a structural comparison
+of a **claim**, not proof of execution, freshness, owner identity, publisher
+identity or release approval. Replayed/fabricated well-formed claims can match;
+independent owner-machine observation and authentication remain required. The
+reviewer must not auto-promote a gate or invoke any commercial action.
+
+Exact predecessor a9ab34a28bc3ddb8ff5b8a1e583a7ef611ba0a9b: Python push
+49536579159, PR 49536586985 and Windows 49536586896 all succeeded. Windows
+3592 tests run, 3 skipped, 3589 passed; five packaged smoke stages and upload
+succeeded. CI checkout 684a90395c7daf20ff82324acbaebea6480ec827 and reviewed
+head have the identical tree 814f746ed7ff76f85e11c10eee869b55cd66e545.
+[Unsigned v3 preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49536586896/artifacts/16878286422),
+14949725 bytes, non-expired, GitHub artifact metadata SHA256
+d66f75a64095607bf7720b62c6ae3085f8b1b8c23701f6911c2cbd4c32d8b1ad
+(not independently downloaded this cycle). Hosted manifest payload SHA256
+3d7c88c9648769fd7c1b30970526e786bd0f7764e841afd2cf535f1d1e3eb587,
+run attempt 1, pull_request. Use these pins in the existing owner runner
+instructions only after review and independent ZIP verification.
+
+Private isolated TDD: expected missing-module import failure, then 4/4 focused
+methods passed with the new helper and synthetic receipts; Python 3.10 grammar
+parsed. Full checkout still fails GitHub DNS; the existing runner integration
+assertion and complete suite await hosted verification. No runtime dependencies,
+new commercial authority or deployment; no owner receipt has been received or
+accepted. #120 is 33 commits ahead of #122, zero behind, 38 changed paths at
+inspection. Frozen #121/#122 preserved. Operative #116 read-only review; no
+port. OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf license and util
+source inspected: BSD-3-Clause, Python >=3.11, external dependencies, no adoption.
+Skills catalogue empty; linked Vercel Hobby projects and healthy Nexus Supabase
+read-only checked, no provisioning. Formal acceptance 0/42. Next: independently
+observe owner smoke, reconcile the candidate stack, and finish protected owner
+enrollment and offline lifecycle gate review. No additional spending.
