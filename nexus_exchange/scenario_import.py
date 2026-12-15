@@ -278,6 +278,71 @@ def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
     return dict(result, bundles=len(bundles), report_assessments_verified=False)
 
 
+def inspect_scenario_report_references(connection, reports, *, halted=None):
+    """Inspect declared historical pins, not report authenticity or assessment validity."""
+    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if (type(reports) not in (list, tuple) or not 1 <= len(reports) <= 32
+            or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in reports)
+            or sum(map(len, reports)) > 8 * MAX_BYTES):
+        raise ValueError('bounded scenario report batch required')
+    versions = ('nexus-deal-report-v1', 'nexus-deal-report-v2',
+                'nexus-deal-report-v3', 'nexus-deal-report-v4')
+    pin_fields = ('archive_observation_sha256', 'counterparty_assertions_sha256',
+                  'scenario_assertions_sha256')
+    pins = {}
+    unpinned = 0
+    for raw in reports:
+        try:
+            report = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError('invalid scenario report JSON') from exc
+        if type(report) is not dict or report.get('format') not in versions:
+            raise ValueError('invalid scenario report format')
+        fields = pin_fields[:versions.index(report['format'])]
+        if (set(report) != {'format', 'scope', 'evaluated_at', 'input_sha256',
+                           'observation', 'assessment'} | set(fields)
+                or report['scope'] != 'Historical scenario; unverified assumptions; no commercial authority'):
+            raise ValueError('invalid scenario report schema')
+        for field in ('input_sha256',) + fields:
+            value = report[field]
+            if type(value) is not str or not re.fullmatch('[0-9a-f]{64}', value):
+                raise ValueError('invalid scenario report fingerprint')
+        _timestamp(report['evaluated_at'])
+        assessment, observation = report['assessment'], report['observation']
+        opportunity = observation.get('opportunity') if type(observation) is dict else None
+        if (type(assessment) is not dict or assessment.get('external_authority') is not False
+                or type(opportunity) is not dict):
+            raise ValueError('offline report reference required')
+        key = opportunity.get('key')
+        if type(key) is not str or not re.fullmatch('[0-9a-f]{64}', key):
+            raise ValueError('invalid report opportunity key')
+        stamp = _timestamp(opportunity.get('retrieved_at')).isoformat(timespec='microseconds')
+        if not fields:
+            unpinned += 1
+            continue
+        identity = (key, stamp)
+        digest = report['archive_observation_sha256']
+        if identity in pins and pins[identity] != digest:
+            raise ValueError('conflicting scenario report archive pins')
+        pins[identity] = digest
+    counts = dict(matched=0, missing=0, mismatched=0)
+    if pins:
+        result = inspect_archive_pins(connection, [
+            dict(opportunity_key=key, retrieved_at=stamp, archive_observation_sha256=digest)
+            for (key, stamp), digest in pins.items()])
+        counts = {name: result[name] for name in counts}
+    return dict(reports=len(reports), unpinned_reports=unpinned,
+                distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False)
+
+
 def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
     data, key, stamp, expected = _parse_scenario_bytes(raw)
     pinned = expected is not None

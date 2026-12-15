@@ -3406,3 +3406,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-14: E18/E19/E31/E38/E40 selected scenario reference inspection candidate, predecessor CI and scope limitations: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#selected-scenario-reference-inspection-e18e19e31e38e40-review-candidate-2026-12-14). No global coverage or removal authority; successor CI and independent acceptance pending (0/42).
 
 - 2026-12-14: E18/E19/E31/E38/E40 selected prepared scenario bundle reference inspection, predecessor CI and limitations: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#selected-prepared-scenario-bundle-references-e18e19e31e38e40-review-candidate-2026-12-14). No global coverage, assessment verification or removal authority; successor CI pending, formal gates 0/42.
+
+- 2026-12-14: E18/E19/E31/E38/E40 selected standalone scenario report references and predecessor CI: see [DATABASE_BACKUP.md](DATABASE_BACKUP.md#selected-standalone-scenario-report-references-e18e19e31e38e40-review-candidate-2026-12-14). No report authenticity, global reference coverage or removal authority; successor CI pending; formal acceptance 0/42.

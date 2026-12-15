@@ -12,7 +12,8 @@ from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
     PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario,
-    inspect_prepared_scenario_references, prepare_scenario_file)
+    inspect_prepared_scenario_references, prepare_scenario_file,
+    inspect_scenario_report_references)
 
 def observation(stamp=NOW):
     release=dict(ocid="ocds-example-1",id="compiled-1",date=(NOW-timedelta(days=1)).isoformat(),
@@ -227,3 +228,67 @@ class ScenarioTests(unittest.TestCase):
         with OpportunityArchive(self.archive) as archive:
             with self.assertRaisesRegex(ValueError, 'snapshot'):
                 inspect_prepared_scenario_references(archive.db, [raw], halted=False)
+
+    def test_standalone_report_reference_versions_and_historical_match(self):
+        legacy = self.evaluate()
+        pinned = self.evaluate(self.reference_manifest())
+        full = self.prepared_reference_bundle()['report']
+        # V3 has the V2 archive and V3 party pins but no V4 scenario pin.
+        party = dict(full, format='nexus-deal-report-v3')
+        party.pop('scenario_assertions_sha256')
+        with OpportunityArchive(self.archive) as archive:
+            archive.record([observation(NOW+timedelta(minutes=1))])
+        before = self.archive.read_bytes()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            report = inspect_scenario_report_references(archive.db,
+                [json.dumps(r).encode() for r in (legacy, pinned, party, full)], halted=False)
+            self.assertEqual(report, dict(reports=4, unpinned_reports=1, distinct_pins=1,
+                matched=1, missing=0, mismatched=0, supplied_references_matched=False,
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False))
+            equivalent = json.loads(json.dumps(full))
+            equivalent['observation']['opportunity']['retrieved_at'] = (
+                NOW.astimezone(timezone(-timedelta(hours=8))).isoformat())
+            report = inspect_scenario_report_references(archive.db,
+                [json.dumps(r).encode() for r in (full, equivalent)], halted=False)
+            self.assertTrue(report['supplied_references_matched'])
+            self.assertEqual(report['distinct_pins'], 1)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_standalone_report_missing_mismatch_and_conflict(self):
+        full = self.prepared_reference_bundle()['report']
+        missing = json.loads(json.dumps(full))
+        missing['observation']['opportunity']['key'] = 'f'*64
+        mismatch = dict(full, archive_observation_sha256='0'*64)
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_scenario_report_references(archive.db,
+                [json.dumps(r).encode() for r in (missing, mismatch)], halted=False)
+            self.assertEqual((result['missing'], result['mismatched']), (1, 1))
+            self.assertFalse(result['supplied_references_matched'])
+            with self.assertRaisesRegex(ValueError, 'conflicting'):
+                inspect_scenario_report_references(archive.db,
+                    [json.dumps(r).encode() for r in (full, mismatch)], halted=False)
+
+    def test_standalone_report_rejects_bad_schema_and_authority(self):
+        full = self.prepared_reference_bundle()['report']
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            for field, value in (('input_sha256', 'x'), ('scope', 'live'),
+                    ('scenario_assertions_sha256', None), ('evaluated_at', 'bad'),
+                    ('assessment', {'external_authority': True}), ('format', 'unknown')):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    inspect_scenario_report_references(archive.db,
+                        [json.dumps(dict(full, **{field: value})).encode()], halted=False)
+
+    def test_standalone_report_rejects_halt_bounds_and_duplicate_json(self):
+        raw = json.dumps(self.prepared_reference_bundle()['report']).encode()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            with self.assertRaises(PermissionError):
+                inspect_scenario_report_references(archive.db, None)
+            for batch in ([], [raw]*33, [raw.decode()], [b' '*(MAX_BYTES+1)],
+                          [b' '*MAX_BYTES]*9, [b'{"format":"a","format":"b"}']):
+                with self.subTest(batch_type=type(batch)), self.assertRaises(ValueError):
+                    inspect_scenario_report_references(archive.db, batch, halted=False)
+        with OpportunityArchive(self.archive) as archive:
+            with self.assertRaisesRegex(ValueError, 'snapshot'):
+                inspect_scenario_report_references(archive.db, [raw], halted=False)
+

@@ -350,3 +350,45 @@ Next: successor CI, remaining standalone report/reference carriers and
 controlled storage inventory; explicit unknown/external scope remains a
 retention blocker. Protected enrollment, exact backup/restore and independent
 offline/owner-machine acceptance remain release-critical. No deletion.
+
+## Selected standalone scenario report references (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+Inspect only declared archive pins in explicitly supplied V1–V4 deal reports,
+at most 32 byte strings, 256 KiB each and 2 MiB aggregate. Strict JSON and
+version-specific top-level schema, normalized timestamps, bounded digest
+syntax, explicit offline assessment authority flag and duplicate/conflict
+checks precede historical matching in a query-only snapshot. V1 is unpinned.
+The original input, embedded observation content and assessment are NOT
+authenticated or recomputed; even matched supplied pins do not prove report
+integrity, global coverage or removal authority. No file discovery, UI,
+schema changes, dependency, deletion, current eligibility or live actions.
+
+Exact predecessor 7d22ead20139da45285329bcbaf4c3b49e2c5a42 passed
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49435256825),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49435256908)
+and [push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49435251371).
+Windows log: 3547 collected, 3544 passed, 3 skipped; source security and four
+packaged smoke steps passed. Checkout tree d3102e5ded8bc9049ff30afffba04d9572c4062e
+matches head. [Unsigned artifact 16831102295](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49435256825/artifacts/16831102295),
+14940118 bytes, SHA256 from GitHub metadata and upload log
+315bbee5b67b4d2bc133e832568fa314e3f2ec0e16b6f94d88e6037a67e96a84,
+expires 2027-03-15 UTC. Download bytes not independently verified.
+
+Private isolated harness failed on absent helper import, then 6/6 tests
+passed (0.009s) with SQLite fixtures and stubbed policy, parsing and pin
+lookup boundaries; helper Python 3.10 grammar passed. Local git ls-remote
+fails DNS, full checkout not available. Four integrated test methods
+added, successor CI and independent QA required. Formal acceptance 0/42.
+Frozen #121/#122 unchanged at inspection. Agency #2, Operative #116 and
+H01-H08 inspected read-only, no port. OCDS 1.1.5 history guidance reviewed
+(https://standard.open-contracting.org/latest/en/primer/releases_and_records/);
+pinned OCDSkit 00ba6871ca329704cb3a747af64763392561a9cf manifest BSD-3-Clause,
+Python >=3.11 and JSON dependencies, no adoption. Vercel Hobby linked
+project and healthy Supabase Nexus confirmed; no writes. Skills catalogue
+empty; no Coder, TinyFish, Context7 or Firecrawl action required.
+
+Next: successor CI, controlled reference-carrier inventory (unknown/external
+scope remains a retention blocker), exact-state backup/restore, protected
+owner enrollment and independent offline/owner-machine acceptance.
+No additional spending or commercial permissions.
+
