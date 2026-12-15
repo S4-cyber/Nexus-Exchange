@@ -916,5 +916,25 @@ class DatabaseBackupTests(unittest.TestCase):
             self.assertTrue(json.loads(output.getvalue())["exact_restored_state_verified"])
 
 
+
+    def test_synthetic_recovery_self_test(self):
+        from nexus_exchange.database_backup import run_recovery_self_test
+        before={p.name:p.read_bytes() for p in self.source.iterdir() if p.is_file()}
+        result=run_recovery_self_test()
+        self.assertEqual(result,dict(restored_files=1,journal_events=3,
+            halted_first_launch=True,external_authority=False))
+        self.assertEqual({p.name:p.read_bytes() for p in self.source.iterdir() if p.is_file()},before)
+
+    def test_synthetic_recovery_self_test_denies_unverified_launch(self):
+        from nexus_exchange.database_backup import run_recovery_self_test
+        with patch("nexus_exchange.database_backup.RuntimeGuard",wraps=RuntimeGuard) as guard:
+            with patch("nexus_exchange.database_backup.verify_restored_state",
+                       return_value={"exact_restored_state_verified":False}):
+                with self.assertRaisesRegex(ValueError,"restored state not verified"):
+                    run_recovery_self_test()
+            self.assertEqual(guard.call_count,1)
+            self.assertFalse(guard.call_args.args[0].exists())
+
+
 if __name__=="__main__":
     unittest.main()

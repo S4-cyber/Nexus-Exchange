@@ -2933,6 +2933,12 @@ def main(*, data_directory=None, gui_smoke=False):
 if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()
+    if "--recovery-self-test" in sys.argv:
+        if sys.argv[1:]!=["--recovery-self-test"]:
+            sys.exit(1)
+        from nexus_exchange.database_backup import run_recovery_self_test
+        run_recovery_self_test()
+        sys.exit(0)
     if "--genesis-self-test" in sys.argv:
         from nexus_exchange.genesis_diagnostic import run_diagnostic
         from nexus_exchange.preview_bundle import verify_genesis_self_test
@@ -2958,7 +2964,10 @@ if __name__ == "__main__":
                 sys.exit(1)
         sys.exit(0)
     if "--gui-self-test" in sys.argv:
+        from nexus_exchange.database_backup import run_recovery_self_test
         from tempfile import TemporaryDirectory
+        # Both source and frozen GUI smoke runs must pass closed-state recovery.
+        run_recovery_self_test()
         with TemporaryDirectory() as directory:
             main(data_directory=directory,gui_smoke=True)
         # Exercise a real on-disk legacy recovery rejection and owner release.

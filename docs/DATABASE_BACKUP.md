@@ -595,3 +595,48 @@ no deployments or migrations. Current skills catalogue empty. No metered
 tools or additional expenditure. Next: independent owner-machine closed-state
 recovery and halted first-launch acceptance, owner authentication and lifecycle
 pilot; no live actions or automatic archive deletion.
+
+## Packaged synthetic recovery drill (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+An owner can run the same bounded synthetic recovery check using the Windows
+preview, without Python, external connections or access to personal databases.
+From PowerShell in the extracted preview directory:
+
+```powershell
+$p = Start-Process -FilePath .\NexusExchange.exe -ArgumentList '--recovery-self-test' -Wait -PassThru
+$p.ExitCode
+```
+
+Zero indicates successful fixture backup, pinned restore, exact-state
+verification and first launch of the restored fixture halted, with preserved
+terminal journal history, no replay and unchanged backup. Nonzero means do
+not accept the drill. Source invocation: `python desktop.py --recovery-self-test`.
+The single exact switch is required; additional arguments fail. No console
+output is required (PyInstaller windowed executable has no standard streams).
+Both existing source and frozen GUI smoke commands run this same drill before
+GUI startup, preserving the four existing packaged smoke labels. The drill
+uses only a new temporary directory, a synthetic event journal and real local
+recovery operations; no personal directory selection, network, real database
+migration, owner authentication or automatic resume. It is not independent
+owner-machine acceptance or proof of recovery of actual owner data.
+
+Predecessor a323883: Python push 49467402205, PR 49467407448 and Windows
+49467407530 succeeded; 3569 tests run, 3 skipped, 3566 passed, four packaged
+smokes. Checkout tree 0074f71a001a7de4156c299d646a594b2f036802.
+Unsigned artifact 16845393636, 14946214 bytes. Independently downloaded ZIP
+SHA256 039bca715144b18eeaddd363442ef511ac4e418f2cf12ed9891037bb4bc4f90a;
+six member CRCs, executable and three diagnostic/security digests matched.
+Full checkout DNS blocked. Local red/green focused orchestration harness:
+five expected absent-function errors, then 5/5 passing (0.093s) using real
+synthetic SQLite storage and stand-in runtime/backup adapters. Python 3.10
+grammar and exact helper git blob e9611fd3baa7b77ef427299d7b8ef934b5694e1f.
+Two integrated production-path test methods added, not run locally; source
+and packaged successor CI and independent QA pending. No new dependency,
+source file, authority or spend. Frozen #121/#122 and Operative untouched.
+Operative #116 and agency adaptation reviewed read-only; no port. OCDSkit
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause and Python >=3.11
+manifest reviewed, not adopted. Vercel Hobby and Supabase healthy confirmed;
+no deployments or migrations. Skills catalogue empty. No metered plugins.
+Next: independently run packaged owner-machine drill, separately verify
+actual closed-state recovery and protected owner enrollment, then offline
+lifecycle and release acceptance. Formal gates remain 0/42.

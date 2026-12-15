@@ -13,8 +13,9 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from tempfile import TemporaryDirectory
 
-from .runtime_guard import _lock, MAX_REVISION
+from .runtime_guard import _lock, MAX_REVISION, RuntimeGuard
 from .event_store import read_projection
 from .opportunity_archive import validate_observation_snapshot
 from .advisory_attempts import validate_ledger_snapshot
@@ -532,6 +533,42 @@ def verify_restored_state(source, restored, *, confirmed=None, expected_manifest
     return dict(backup_manifest_sha256=pin, verified_restored_files=len(names),
                 runtime_state=manifest["runtime_state"],exact_restored_state_verified=True,
                 **dict.fromkeys(_FLAGS,False))
+
+
+def run_recovery_self_test():
+    """Exercise closed-state recovery with owned synthetic data only."""
+    with TemporaryDirectory(prefix="nexus-recovery-self-test-") as temporary:
+        root=Path(temporary).resolve()
+        source,backup,restored=(root/name for name in ("source","backup","restored"))
+        with RuntimeGuard(source) as guard:
+            if not guard.is_set():
+                raise ValueError("recovery fixture did not start halted")
+            for state in ("queued","running","succeeded"):
+                guard.events.append(dict(task_id="recovery-fixture",target="Synthetic recovery",
+                    state=state,timestamp="2020-01-01T00:00:00Z"))
+            journal=guard.events.read()
+        manifest=create_backup(source,backup,confirmed=True)
+        pin=manifest["manifest_sha256"]
+        result=restore_backup(backup,restored,confirmed=True,expected_manifest_sha256=pin)
+        checked=verify_restored_state(backup,restored,confirmed=True,expected_manifest_sha256=pin)
+        if (result.get("restored") is not True or result.get("backup_manifest_sha256")!=pin
+                or checked.get("exact_restored_state_verified") is not True
+                or checked.get("backup_manifest_sha256")!=pin
+                or checked.get("verified_restored_files")!=len(manifest["files"])):
+            raise ValueError("recovery fixture restored state not verified")
+        with RuntimeGuard(restored) as restarted:
+            status=restarted.status()
+            if (not restarted.is_set() or status["state"]!="halted"
+                    or status["persisted_state"]!="halted" or status["reason"]!="startup"
+                    or status["revision"]!=manifest["runtime_state"]["revision"]+1
+                    or status["external_authority"] is not False):
+                raise ValueError("recovery fixture halted first launch failed")
+            if restarted.recovered_count!=0 or restarted.events.read()!=journal or len(journal)!=3:
+                raise ValueError("recovery fixture journal changed")
+        if verify_backup(backup,expected_manifest_sha256=pin)!=manifest:
+            raise ValueError("recovery fixture backup changed")
+        return dict(restored_files=len(manifest["files"]),journal_events=len(journal),
+                    halted_first_launch=True,external_authority=False)
 
 
 def main():
