@@ -657,3 +657,42 @@ Python >=3.11 and jsonref/requests; no adoption. Skills catalogue empty.
 Vercel/Supabase read-only. No added dependencies or spending.
 Formal acceptance 0/42. Next: integrated CI, protected enrollment and
 recovery design, independent owner-machine acceptance and consolidation.
+
+## Direct authenticated review store continuity (E16/E17/E36/E38, 2026-12-15)
+
+The direct trusted identity callback now pins the fixed authorization store
+before issuance and checks its observed identity before and after each
+identity callback. Previously only the passphrase path pinned store
+identity across the session, while the direct path checked each database
+transaction separately. Observed byte-identical replacement now denies
+and discards the active review. Missing storage still denies without
+creation. Four integrated tests exercise replacement in the callback,
+at issuance return, before prepare and at confirmation return.
+No protection against privileged in-place rollback or replacement between
+observations, no atomic admission, credential enrollment or action grant.
+
+Private reconstructed direct-entrypoint harness with real temporary file
+replacement and stand-in coordinator/path observations: four predecessor
+failures (including missing file in the stand-in), five successor tests
+passed; Python 3.10 grammar checked for the harness. Full checkout still
+blocked by github.com DNS, so the actual integrated tests are pending.
+No independent review or acceptance claimed.
+
+Exact predecessor [05256f6](https://github.com/S4-cyber/Nexus-Exchange/commit/05256f64c96f6f48ada85fbe916b0b4feb6097a5)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49634735852)
+and [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49634736161).
+Observed logs: 3619 collected; Windows 3616 passed/3 skipped; Python 3.10
+and 3.13 each 3522 passed/97 skipped. All five packaged smoke steps passed.
+Checkout cd072dec5d89f7ba7d13b5b2896650d221edad80 compared to the head has
+zero changed files; manifest tree 2b54b4720c6916eccb290645910a1fc54110ec36.
+[Unsigned artifact](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49634735852/artifacts/16925485901),
+14,949,900 bytes; GitHub metadata ZIP SHA-256
+1a54086da0870834c22c1776a4b9eb0e2f344eea0dba2763212bcbc2739a6ffd.
+No independent ZIP-byte or owner-machine verification.
+Frozen #121 and #123 unchanged; #123 is six commits behind predecessor
+and zero ahead. Operative #116 adaptation documentation inspected read-only;
+no port or modification. OCDS Merge pinned a75d1f6d5d2dc413c4ca6c83646af41d9e839e9c
+manifest rechecked: BSD-3-Clause, Python >=3.11, no dependency adoption.
+Skills catalogue empty; Vercel/Supabase read-only; no paid provisioning.
+Formal acceptance 0/42. Next: native enrollment and recovery boundary
+design, integrated CI, owner-machine drill and independent acceptance.

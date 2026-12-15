@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+import os
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -235,3 +236,72 @@ class OwnerRuntimeReviewTests(TestCase):
             self.guard.start_owner_review(self.identity)
         self.login = 'f' * 32
         self.assertFalse(self.guard.start_owner_review(self.identity)['dispatch_enabled'])
+
+    def replace_epoch_store(self):
+        replacement = self.root / 'synthetic-epoch-replacement.sqlite3'
+        replacement.write_bytes(self.path.read_bytes())
+        before = self.path.stat()
+        os.replace(replacement, self.path)
+        after = self.path.stat()
+        self.assertNotEqual((before.st_dev, before.st_ino),
+                            (after.st_dev, after.st_ino))
+
+    def test_epoch_replacement_inside_identity_callback_denies(self):
+        self.provision()
+        self.guard.resume()
+
+        def replace_then_observe():
+            self.replace_epoch_store()
+            return self.identity()
+
+        with self.assertRaises(PermissionError):
+            self.guard.start_owner_review(replace_then_observe)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        self.assertFalse(self.epoch.login_is_claimed(
+            self.subject, expected=2, login=self.login))
+
+    def test_epoch_replacement_at_start_return_denies(self):
+        self.provision()
+        self.guard.resume()
+        start = OwnerReviewCoordinator.start
+
+        def replace_after_start(coordinator):
+            result = start(coordinator)
+            self.replace_epoch_store()
+            return result
+
+        with patch.object(OwnerReviewCoordinator, 'start', replace_after_start):
+            with self.assertRaises(PermissionError):
+                self.guard.start_owner_review(self.identity)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        self.assertTrue(self.epoch.login_is_claimed(
+            self.subject, expected=2, login=self.login))
+
+    def test_epoch_replacement_before_prepare_denies(self):
+        self.start()
+        self.replace_epoch_store()
+        with self.assertRaises(PermissionError):
+            self.guard.prepare_owner_review(self.scope)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+
+    def test_epoch_replacement_at_confirm_return_denies(self):
+        self.start()
+        token = self.guard.prepare_owner_review(self.scope)
+        coordinator = self.guard._owner_review
+        confirm = coordinator.confirm
+
+        def replace_after_confirm(*args, **kwargs):
+            result = confirm(*args, **kwargs)
+            self.replace_epoch_store()
+            return result
+
+        with patch.object(coordinator, 'confirm', side_effect=replace_after_confirm):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        with self.assertRaises(PermissionError):
+            self.confirm(token)

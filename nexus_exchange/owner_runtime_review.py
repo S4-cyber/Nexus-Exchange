@@ -61,8 +61,26 @@ class OwnerRuntimeReview:
         with self._owner_review_operation():
             self._owner_review = None
             try:
-                epoch = OwnerAuthorizationEpoch(self._directory / OWNER_AUTHORIZATION_DB)
-                return self._issue_owner_review(epoch, identity)
+                path = self._directory / OWNER_AUTHORIZATION_DB
+                epoch = OwnerAuthorizationEpoch(path)
+
+                def observe():
+                    try:
+                        return _observe_owner_store(path, _check_epoch_path)
+                    except (OSError, ValueError):
+                        raise PermissionError(_DENIED) from None
+
+                storage_pin = observe()
+
+                def observed_identity():
+                    if observe() != storage_pin:
+                        raise PermissionError(_DENIED)
+                    value = identity()
+                    if observe() != storage_pin:
+                        raise PermissionError(_DENIED)
+                    return value
+
+                return self._issue_owner_review(epoch, observed_identity)
             except BaseException:
                 self._owner_review = None
                 raise
