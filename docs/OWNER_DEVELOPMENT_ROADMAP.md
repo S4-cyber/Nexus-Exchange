@@ -9,7 +9,7 @@
 
 ~~~powershell
 Set-Location $HOME
-git clone --branch review/ollama-captured-council-review --single-branch https://github.com/S4-cyber/Nexus-Exchange.git Nexus-Exchange-QA
+git clone --config core.autocrlf=false --branch review/ollama-captured-council-review --single-branch https://github.com/S4-cyber/Nexus-Exchange.git Nexus-Exchange-QA
 Set-Location "$HOME\Nexus-Exchange-QA"
 git status --short
 git rev-parse HEAD
@@ -31,6 +31,7 @@ py -3.12 -B tools/owner_verify.py --expected-commit $ExpectedCommit
 ## Phase 2 — owner acceptance of the interface
 
 - [ ] Download the latest verified unsigned preview from the sprint report. For the baseline at acf398d30f4d2d132eaeb10e2e5cd19a5ea64cca use https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47481946800/artifacts/15916309877 . Verify the downloaded ZIP against the published Actions artifact digest or packaged SHA256.txt for the extracted EXE. Do not turn off Windows security or bypass a warning you cannot verify.
+- [ ] For a reviewed v3 preview, follow the pinned owner packaged smoke receipt in [LAUNCH_ACCEPTANCE.md](LAUNCH_ACCEPTANCE.md#owner-packaged-preview-smoke-receipt-e17e31e38e40-2026-12-15). Use the dedicated offline account and independently recorded CI pins; share only the NEXUS_OWNER_PREVIEW line. A passing receipt does not establish release acceptance. On failure or timeout stop and inspect before retry.
 - [ ] Open the preview using a separate test Windows account or otherwise isolated non-commercial test environment. Inspect Home, Accounts, Licensing, Reports and Help; test tab navigation, Emergency Halt, offline resume and synthetic licensing records. Report only version/commit, observed problem, expected behavior, and a redacted screenshot if useful. Do not connect production credentials or start live outreach, bids or other commitments.
 - [ ] Provide the hardware capacity needed for local AI: CPU model, RAM, GPU model and dedicated VRAM, free fixed-drive space. Task Manager > Performance is enough. Optional existing tools/Measure-NexusHardware.ps1 takes a local model directory and emits a limited capacity report; review it before sharing and use normal Windows execution policy. No driver install or model download until hardware and license/worker admission are reviewed.
 

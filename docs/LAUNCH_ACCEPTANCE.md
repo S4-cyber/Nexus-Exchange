@@ -339,3 +339,75 @@ regression methods added but not locally executed. Hosted workflow/packaging
 and independent review outstanding. Formal accepted gates 0/42. Next:
 verify v3 native workflow, protected enrollment/recovery and independent
 owner-machine and offline lifecycle acceptance.
+
+## Owner packaged preview smoke receipt (E17/E31/E38/E40, 2026-12-15)
+
+The separate development-only `tools.owner_preview_verify` module runs the
+five fixed v3 Windows smoke switches, including explicit recovery and Genesis
+source parity. It requires explicit confirmation, Windows, an ordinary local
+directory, all six independent CI pins (checkout commit, tree, run, attempt,
+event, manifest payload SHA256), security reports, dedicated recovery metadata,
+and exact six-file layout. It revalidates the pinned bundle after each
+successful stage, stops on observed drift, timeout or failed exit, and emits
+only a bounded path-free NEXUS_OWNER_PREVIEW receipt. Inherited environment
+variables are allowlisted; no arbitrary arguments or shell. No runtime
+integration or application source inventory expansion.
+
+From an independently reviewed source checkout containing the tool, in an
+isolated offline Windows test account with no commercial credentials or data,
+extract the reviewed artifact into an ordinary unused local directory. Verify
+its ZIP digest separately against trusted CI evidence. Use the six independently
+recorded build pins (the checkout commit may be a PR merge commit, not the PR
+head; the checkout tree must be reconciled to the reviewed source). Example
+for the verified 8607ac7 predecessor:
+
+~~~powershell
+$PreviewDirectory = Read-Host "Local extracted preview directory"
+py -3.12 -B -E -s -m tools.owner_preview_verify $PreviewDirectory `
+  --commit b6f3893c3ff758c4b5fa82e221be77efef77a8ce `
+  --tree c1d46793fc8c22c1de953207e629c68fa0759073 `
+  --run-id 49526298700 --attempt 1 --event pull_request `
+  --manifest-sha256 320f8f70284aced640a7d204d33bce0cf070a4aede47c47f0c5e6518a22124f1 `
+  --confirm-reviewed-unsigned
+~~~
+
+Only use confirmation after review; never bypass Windows warnings. On
+failure or timeout, stop and inspect the isolated environment before retry.
+Python subprocess timeout is not process-tree containment; a onefile
+PyInstaller child may outlive its terminated parent (see
+https://docs.python.org/3.10/library/subprocess.html and
+https://www.pyinstaller.org/en/latest/feature-notes.html).
+The rechecks are snapshots, not an OS file lock. The receipt is unsigned
+and not owner authentication, an independent security clearance, installation
+acceptance, or approval to dispatch. Do not execute unknown or unreviewed
+previews. No production data, network permission or actual commercial action.
+
+Predecessor 8607ac7: push 49526285702, PR 49526298851 and Windows 49526298700
+all succeeded. Windows 3584 tests, 3 skipped, 3581 passed; all five packaged
+smoke checks, v3 manifest and exact checkout tree
+c1d46793fc8c22c1de953207e629c68fa0759073 verified. Artifact 16872372265,
+14949021 bytes, independently downloaded SHA256
+c1aaeabc0f48c0252feb289d3e87fd59d83c3217dae226e6c0c1afac1673b923.
+Six members and ZIP CRC verified; executable, Genesis and security report
+digests match manifest and CI. Canonical manifest payload digest checked.
+Unsigned portable preview; no formal gate acceptance.
+
+Private isolated TDD: expected import error before implementation, 7/7
+focused methods afterward using actual new runner with stand-in verifier
+and subprocess boundaries, real temporary directories. Both new files
+parsed using Python 3.10 grammar. Exact local source blob
+84d308bd96675533596275875c057204fcec9097 and test blob
+c3e7350b5a41f36cd966021d2c231f287ff0b578. One additional real v3 fixture
+integration method added, not locally executed; full checkout unavailable
+(git ls-remote DNS resolution failed). Native owner machine and successor
+CI pending. No Windows executable was run in this development environment.
+
+Frozen #121/#122 and Operative #116 unchanged at inspection; #120 was 32
+commits ahead of #122, zero behind, 36 changed paths. Agency #2 and H01-H08
+inspected, no port. OCDSkit 00ba6871ca329704cb3a747af64763392561a9cf
+BSD-3-Clause manifest requires Python >=3.11, not adopted. Superpowers
+catalogue empty; Vercel linked Hobby project and Supabase Nexus healthy
+read-only, no infrastructure writes. No additional spending, dependencies,
+or live authority. Formal acceptance 0/42. Next: successor CI, independent
+owner-machine smoke and GUI review, exact branch consolidation and protected
+owner enrollment.
