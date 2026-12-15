@@ -51,6 +51,8 @@ def notice_url(notice_id):
 def _request(params):
     try:
         return read_feed("uk_tender", params)[:2]
+    except ValueError:
+        raise SearchError("FTS_RESPONSE_TOO_LARGE_OR_INVALID") from None
     except Exception:
         raise SearchError("FTS_TRANSPORT_FAILURE") from None
 
@@ -197,6 +199,12 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
             params["cursor"]=cursor
         try:
             status,raw=request(params)
+        except SearchError as error:
+            # Preserve only the fixed local response-validation reason, never provider text.
+            if (type(error) is SearchError and len(error.args) == 1 and
+                    type(error.args[0]) is str and error.args[0] == "FTS_RESPONSE_TOO_LARGE_OR_INVALID"):
+                raise SearchError("FTS_RESPONSE_TOO_LARGE_OR_INVALID") from None
+            raise SearchError("FTS_TRANSPORT_FAILURE") from None
         except Exception:
             raise SearchError("FTS_TRANSPORT_FAILURE") from None
         require_consent()

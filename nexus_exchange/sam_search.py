@@ -159,6 +159,12 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
         calls+=1
         try:
             status,raw=request(dict(params,offset=offset),api_key)
+        except SearchError as error:
+            # Preserve only the fixed local response-validation reason, never provider text.
+            if (type(error) is SearchError and len(error.args) == 1 and
+                    type(error.args[0]) is str and error.args[0] == "SAM_RESPONSE_TOO_LARGE"):
+                raise SearchError("SAM_RESPONSE_TOO_LARGE") from None
+            raise SearchError("SAM_TRANSPORT_FAILURE") from None
         except Exception:
             raise SearchError("SAM_TRANSPORT_FAILURE") from None
         require_consent()

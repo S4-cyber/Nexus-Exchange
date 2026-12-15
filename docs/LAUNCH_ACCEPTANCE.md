@@ -545,3 +545,36 @@ No independent ZIP bytes or owner-machine execution verified in this cycle.
 Formal acceptance remains 0/42. Frozen PRs #121/#122/#123 and Operative untouched;
 no dependency or spending. Next: exact successor CI, independent install and
 recovery drill, owner authentication and semantic stack reconciliation.
+
+## Transport diagnostic continuity (E11/E12/E33/E38, 2026-12-15)
+
+SAM and USAspending fixed HTTP transports already reject oversized responses
+with dedicated local codes, but their search boundaries previously replaced
+these codes with generic connection errors. UK Find a Tender likewise masked
+fixed public-feed response validation failures. Preserve only the respective
+exact built-in SearchError with one exact string reason; redact all other
+exception payloads as transport failure. FTS's fixed feed wrapper translates
+ValueError to its existing size/byte-validation reason. No provider text,
+credential, arbitrary status, retry, new request, authority or action is added.
+Existing source diagnostic UI mapping is reused. Four integrated fixture
+methods cover native mock HTTP size rejection and cleanup, mocked FTS feed
+validation, malformed reason payloads and exact-code continuity. Private
+reconstructed narrow-boundary harness reproduced four failing subcases, then
+4/4 methods passed; harness also checked Python 3.10 syntax of the reconstructed
+blocks. Full checkout DNS blocked; integrated tests and full regression await
+hosted CI. No independently accepted gate added.
+
+Exact predecessor [41276b4](https://github.com/S4-cyber/Nexus-Exchange/commit/41276b4654ec3cfa09da3bf30a3cc0e638a920e9)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49598035694),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49598035704)
+and [Python push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49598018550).
+Windows 3608 collected, 3605 passed and 3 skipped; Python 3.10/3.13 each 3511
+passed and 97 skipped. Five packaged smoke checks passed. PR checkout
+fe2099376beac902b5346a968510072f5180e58b compares as zero changed files against
+the exact head; Git data tree and logged checkout tree both 82e5e535132bda6a903d945bac944dd1a3f58ade.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49598035694/artifacts/16907643453)
+ZIP metadata/log SHA-256 359f6c01951767f1443ac57e9d6abd2af1b56964fb5bf1d9e15fd70abb439087;
+manifest SHA-256 67a2cb6749ae5fc23d9c8d0bafbc12f6535ba3a92de34fc7bdf5f8e962471dab.
+No independently downloaded bytes or owner-machine acceptance. Formal 0/42.
+Frozen #121/#122/#123 and Operative unchanged; no dependency or spending.
+Next: integrated CI, independent owner-machine recovery and authority review.
