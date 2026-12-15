@@ -9,7 +9,7 @@ from unittest.mock import patch
 from nexus_exchange.governor import Action
 from nexus_exchange.owner_authorization_epoch import OwnerAuthorizationEpoch
 from nexus_exchange.owner_review_consent import ReviewScope
-from nexus_exchange.owner_review_coordinator import AuthenticatedOwner
+from nexus_exchange.owner_review_coordinator import AuthenticatedOwner, OwnerReviewCoordinator
 from nexus_exchange.owner_runtime_review import OWNER_AUTHORIZATION_DB
 from nexus_exchange.runtime_guard import RuntimeGuard
 
@@ -193,3 +193,45 @@ class OwnerRuntimeReviewTests(TestCase):
         self.assertFalse(self.guard._owner_review_busy)
         with self.assertRaises(PermissionError):
             self.confirm(token)
+
+    def test_revocation_at_start_return_boundary_denies(self):
+        self.provision()
+        self.guard.resume()
+        start = OwnerReviewCoordinator.start
+
+        def revoke(coordinator):
+            result = start(coordinator)
+            self.epoch.change(self.subject, expected=2, enabled=False)
+            return result
+
+        with patch.object(OwnerReviewCoordinator, 'start', revoke):
+            with self.assertRaises(PermissionError):
+                self.guard.start_owner_review(self.identity)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        with self.assertRaises(PermissionError):
+            self.guard.prepare_owner_review(self.scope)
+
+    def test_login_drift_at_start_return_boundary_denies_and_burns_login(self):
+        self.provision()
+        self.guard.resume()
+        start = OwnerReviewCoordinator.start
+        original_login = self.login
+
+        def replace_login(coordinator):
+            result = start(coordinator)
+            self.login = 'f' * 32
+            return result
+
+        with patch.object(OwnerReviewCoordinator, 'start', replace_login):
+            with self.assertRaises(PermissionError):
+                self.guard.start_owner_review(self.identity)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        self.assertTrue(self.epoch.login_is_claimed(
+            self.subject, expected=2, login=original_login))
+        self.login = original_login
+        with self.assertRaises(PermissionError):
+            self.guard.start_owner_review(self.identity)
+        self.login = 'f' * 32
+        self.assertFalse(self.guard.start_owner_review(self.identity)['dispatch_enabled'])

@@ -51,6 +51,8 @@ class OwnerRuntimeReview:
         self._owner_review = coordinator
         coordinator.start()
         self._check_owner_review(coordinator)
+        coordinator.require_current()
+        self._check_owner_review(coordinator)
         return dict(local_review_session=True, external_authority=False,
                     dispatch_enabled=False)
 
@@ -103,12 +105,8 @@ class OwnerRuntimeReview:
                         raise PermissionError(_DENIED)
                     return identity
 
-                result = self._issue_owner_review(epoch, observed_identity,
-                                                  expected_revision=revision)
-                coordinator = self._owner_review
-                observed_identity()
-                self._check_owner_review(coordinator)
-                return result
+                return self._issue_owner_review(epoch, observed_identity,
+                                                expected_revision=revision)
             except BaseException:
                 self._owner_review = None
                 raise

@@ -618,3 +618,42 @@ Skills catalogue empty; Vercel and Supabase read-only, no provisioning.
 No added dependencies, commercial privileges or spend. Formal acceptance 0/42.
 Next: hosted verification, independent owner install/recovery and protected
 enrollment/recovery design; no main merge or live commercial actions.
+
+## Owner session issuance return boundary (E16/E17/E36/E38, 2026-12-15)
+
+The prior prepare/confirm return checks did not cover initial session issuance.
+The shared issuance path now revalidates the one-shot coordinator session,
+then rechecks runtime identity/fault/halt before returning the local-only
+receipt. The passphrase path uses this shared final check (which samples
+both fixed store identities) instead of a separate identity-only callback.
+Observed revocation, login replacement, revision drift, expiry, or store
+replacement denies and discards the enclosing session. No login revival,
+authority grant, UI enrollment or atomic cross-store action admission.
+
+Four integrated test methods cover direct revocation and login replacement
+(including consumed login replay), and passphrase revocation and store
+replacement. Private reconstructed issuance-method harness with synthetic
+callbacks: three predecessor failures, four successor tests passed;
+Python 3.10 grammar parsed for that method. Full checkout DNS unavailable;
+integrated hosted tests pending. Independent review remains required.
+
+Predecessor [8fa19ec](https://github.com/S4-cyber/Nexus-Exchange/commit/8fa19ec973198276a3896e9274c5f182b0d8ae84)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49622837634)
+and [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49622837571).
+Observed logs: 3615 collected, Windows 3612 passed/3 skipped, Python 3.10
+and 3.13 each 3518 passed/97 skipped. All five packaged smoke steps passed.
+Checkout 5e791453b1d0a2ca763b4b9e9de19a75a148685d compared to head has zero
+changed files; manifest tree caf22c6577011d02b364c891f831681445d8f18c.
+[Unsigned ZIP](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49622837634/artifacts/16918669135)
+14,951,728 bytes; metadata and upload log SHA-256
+1ab8e49ca5e591128cecfa55c97be59d82620847435465932a783097e2feda8e.
+No independent artifact-byte or owner-machine verification.
+
+Frozen #123 c73fdac is five commits behind predecessor, zero ahead; #121
+unchanged at 9f006cd. Operative main 3016bfc workflow-only, PR #116
+read-only metadata reviewed; no port. OCDS merge pinned
+a75d1f6d5d2dc413c4ca6c83646af41d9e839e9c manifest confirms BSD-3-Clause,
+Python >=3.11 and jsonref/requests; no adoption. Skills catalogue empty.
+Vercel/Supabase read-only. No added dependencies or spending.
+Formal acceptance 0/42. Next: integrated CI, protected enrollment and
+recovery design, independent owner-machine acceptance and consolidation.

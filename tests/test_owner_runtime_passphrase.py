@@ -12,6 +12,7 @@ from nexus_exchange.governor import Action
 from nexus_exchange.owner_authorization_epoch import OwnerAuthorizationEpoch
 from nexus_exchange.owner_passphrase import OwnerPassphraseStore
 from nexus_exchange.owner_review_consent import ReviewScope
+from nexus_exchange.owner_review_coordinator import OwnerReviewCoordinator
 from nexus_exchange.owner_runtime_review import OwnerRuntimeReview, OWNER_AUTHORIZATION_DB
 
 
@@ -231,3 +232,37 @@ class OwnerRuntimePassphraseTests(TestCase):
                 self.assertIsNone(self.runtime._owner_review)
                 self.assertFalse(self.runtime._owner_review_busy)
         self.assertFalse(self.start()['dispatch_enabled'])
+
+    def test_revocation_at_passphrase_start_return_boundary_denies(self):
+        self.provision()
+        start = OwnerReviewCoordinator.start
+
+        def revoke(coordinator):
+            result = start(coordinator)
+            self.epoch.change(self.subject, expected=2, enabled=False)
+            return result
+
+        with patch.object(OwnerReviewCoordinator, 'start', revoke):
+            with self.assertRaises(PermissionError):
+                self.start()
+        self.assertIsNone(self.runtime._owner_review)
+        self.assertFalse(self.runtime._owner_review_busy)
+        with self.assertRaises(PermissionError):
+            self.runtime.prepare_owner_review(self.scope)
+
+    def test_store_identity_drift_at_start_return_boundary_denies(self):
+        self.provision()
+        start = OwnerReviewCoordinator.start
+        for name in (OWNER_AUTHORIZATION_DB, 'owner-passphrase.sqlite3'):
+            with self.subTest(name=name):
+                def replace_after_start(coordinator):
+                    result = start(coordinator)
+                    self.replace_store(name)
+                    return result
+
+                with patch.object(OwnerReviewCoordinator, 'start', replace_after_start):
+                    with self.assertRaises(PermissionError):
+                        self.start()
+                self.assertIsNone(self.runtime._owner_review)
+                self.assertFalse(self.runtime._owner_review_busy)
+        self.assertFalse(self.start()['external_authority'])
