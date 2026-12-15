@@ -11,7 +11,8 @@ from test_economics import terms
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
-    PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario)
+    PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario,
+    inspect_prepared_scenario_references, prepare_scenario_file)
 
 def observation(stamp=NOW):
     release=dict(ocid="ocds-example-1",id="compiled-1",date=(NOW-timedelta(days=1)).isoformat(),
@@ -166,3 +167,63 @@ class ScenarioTests(unittest.TestCase):
                 ['supplied_references_matched'])
             with self.assertRaisesRegex(ValueError, 'scenario assertions fingerprint changed'):
                 inspect_scenario_references(archive.db, [json.dumps(altered).encode()], halted=False)
+
+    def prepared_reference_bundle(self):
+        declarations = self.reference_manifest()
+        declarations.pop('format')
+        self.path.write_text(json.dumps(declarations), encoding='utf-8')
+        return prepare_scenario_file(self.path, self.archive, halted=False, now=NOW)
+
+    def test_prepared_bundle_reference_inspection_preserves_historical_pin(self):
+        bundle = self.prepared_reference_bundle()
+        raw = json.dumps(bundle).encode()
+        with OpportunityArchive(self.archive) as archive:
+            archive.record([observation(NOW+timedelta(minutes=1))])
+        before = self.archive.read_bytes()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            result = inspect_prepared_scenario_references(archive.db, [raw, raw], halted=False)
+            self.assertEqual(result['bundles'], 2)
+            self.assertEqual(result['distinct_pins'], 1)
+            self.assertEqual(result['matched'], 1)
+            self.assertTrue(result['supplied_references_matched'])
+            for flag in ('reference_coverage_verified', 'removal_authorized',
+                         'report_assessments_verified'):
+                self.assertIs(result[flag], False)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_prepared_bundle_rejects_report_reference_mismatch(self):
+        bundle = self.prepared_reference_bundle()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            for field in ('input_sha256', 'archive_observation_sha256',
+                          'counterparty_assertions_sha256', 'scenario_assertions_sha256'):
+                bad = json.loads(json.dumps(bundle))
+                bad['report'][field] = 'f'*64
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'reference mismatch'):
+                    inspect_prepared_scenario_references(archive.db, [json.dumps(bad).encode()], halted=False)
+
+    def test_prepared_bundle_rejects_wrong_scope_and_authority(self):
+        bundle = self.prepared_reference_bundle()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            for field, value in (('key', 'f'*64),
+                                 ('retrieved_at', (NOW+timedelta(minutes=1)).isoformat())):
+                bad = json.loads(json.dumps(bundle))
+                bad['report']['observation']['opportunity'][field] = value
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'scope mismatch'):
+                    inspect_prepared_scenario_references(archive.db, [json.dumps(bad).encode()], halted=False)
+            bad = json.loads(json.dumps(bundle))
+            bad['report']['assessment']['external_authority'] = True
+            with self.assertRaises(ValueError):
+                inspect_prepared_scenario_references(archive.db, [json.dumps(bad).encode()], halted=False)
+
+    def test_prepared_bundle_rejects_halt_bounds_and_duplicate_json(self):
+        raw = json.dumps(self.prepared_reference_bundle()).encode()
+        with OpportunityArchive.open_read_only(self.archive) as archive:
+            with self.assertRaises(PermissionError):
+                inspect_prepared_scenario_references(archive.db, None)
+            for batch in ([], [raw]*9, [raw.decode()], [b' '* (8*MAX_BYTES+1)],
+                          [b' '*(8*MAX_BYTES)]*3, [b'{"format":"a","format":"b"}']):
+                with self.subTest(batch_type=type(batch)), self.assertRaises(ValueError):
+                    inspect_prepared_scenario_references(archive.db, batch, halted=False)
+        with OpportunityArchive(self.archive) as archive:
+            with self.assertRaisesRegex(ValueError, 'snapshot'):
+                inspect_prepared_scenario_references(archive.db, [raw], halted=False)

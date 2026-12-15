@@ -224,6 +224,60 @@ def inspect_scenario_references(connection, manifests, *, halted=None):
                 reference_coverage_verified=False, removal_authorized=False)
 
 
+def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
+    """Inspect selected prepared bundles; not assessment or global coverage proof."""
+    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if (type(bundles) not in (list, tuple) or not 1 <= len(bundles) <= 8
+            or any(type(raw) is not bytes or len(raw) > 8 * MAX_BYTES for raw in bundles)
+            or sum(map(len, bundles)) > 16 * MAX_BYTES):
+        raise ValueError('bounded prepared bundle batch required')
+    manifests = []
+    for raw in bundles:
+        try:
+            bundle = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError('invalid prepared bundle JSON') from exc
+        if (type(bundle) is not dict or set(bundle) != {
+                'format', 'scope', 'external_authority', 'manifest_json', 'report'}
+                or bundle['format'] != 'nexus-prepared-deal-v1'
+                or bundle['scope'] != 'Offline declarations; unverified assumptions; no commercial authority'
+                or bundle['external_authority'] is not False
+                or type(bundle['manifest_json']) is not str):
+            raise ValueError('invalid prepared bundle schema')
+        try:
+            manifest = bundle['manifest_json'].encode('ascii')
+        except UnicodeError as exc:
+            raise ValueError('invalid prepared manifest encoding') from exc
+        data, key, stamp, digest = _parse_scenario_bytes(manifest)
+        report = bundle['report']
+        if (data['format'] != FULL_PINNED_FORMAT or type(report) is not dict
+                or set(report) != {'format', 'scope', 'evaluated_at', 'input_sha256',
+                    'observation', 'assessment', 'archive_observation_sha256',
+                    'counterparty_assertions_sha256', 'scenario_assertions_sha256'}
+                or report['format'] != 'nexus-deal-report-v4'
+                or report['scope'] != 'Historical scenario; unverified assumptions; no commercial authority'
+                or report['input_sha256'] != hashlib.sha256(manifest).hexdigest()
+                or report['archive_observation_sha256'] != digest
+                or report['counterparty_assertions_sha256'] != data['counterparty_assertions_sha256']
+                or report['scenario_assertions_sha256'] != data['scenario_assertions_sha256']):
+            raise ValueError('prepared report reference mismatch')
+        observation = report['observation']
+        opportunity = observation.get('opportunity') if type(observation) is dict else None
+        assessment = report['assessment']
+        if (type(opportunity) is not dict or opportunity.get('key') != key
+                or _timestamp(opportunity.get('retrieved_at')) != stamp
+                or type(assessment) is not dict or assessment.get('external_authority') is not False):
+            raise ValueError('prepared report reference scope mismatch')
+        manifests.append(manifest)
+    result = inspect_scenario_references(connection, manifests, halted=halted)
+    return dict(result, bundles=len(bundles), report_assessments_verified=False)
+
+
 def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
     data, key, stamp, expected = _parse_scenario_bytes(raw)
     pinned = expected is not None

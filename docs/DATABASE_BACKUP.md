@@ -307,3 +307,46 @@ No new spending, cloud writes or commercial permissions.
 Next: verify successor; classify remaining report/bundle/controlled storage
 reference carriers, exact-state backup/restore and independent owner
 enrollment/lifecycle acceptance. No archival deletion.
+
+## Selected prepared scenario bundle references (E18/E19/E31/E38/E40; review candidate, 2026-12-14)
+
+Extend selected scenario reference inspection to prepared V1 bundles with
+embedded V4 manifests and V4 deal reports. Accept at most eight byte strings,
+2 MiB each and 4 MiB combined; reuse the strict manifest parser and existing
+2 MiB aggregate manifest limit. Bind the report's exact input SHA256, all
+three content pins, opportunity key and normalized retrieval timestamp to
+the embedded manifest; require explicit false authority flags. Reject
+mismatched or malformed bundles and use the existing read-only historical
+pin inspection. Report assessments and other report content are NOT
+authenticated or recomputed; this is reference-scope consistency only.
+No standalone report inspection, filesystem discovery, global coverage,
+deletion, backup authenticity, current eligibility, or commercial authority.
+
+Exact predecessor 4289cbd0fc8a16ef7c4de129ad4f237c3b7243fd:
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49425059199),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49425058804),
+[push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49425048389) green.
+Windows log: 3543 collected, 3540 passed, 3 skipped; all source and packaged
+checks passed. Checkout tree c9b44cb97bfa1e5ac277a70fd83454146eb5f5b9
+matches head. [Unsigned artifact 16826518661](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49425059199/artifacts/16826518661),
+14938659 bytes, GitHub-reported SHA256
+0315e5d5e87b94c09b8c631815f6b05d11df13f39b1bbaea9df7a97be8891560;
+expires 2027-03-15 UTC. Not independently downloaded or owner-machine tested.
+
+Private isolated helper: six missing-function errors before implementation,
+six passes after (0.001s); Python 3.10 grammar parsed. Real SQLite transaction,
+stubbed parser, policy, timestamp and downstream inspector boundaries;
+not full application execution. Four added integrated regression methods
+require hosted successor verification. GitHub DNS unavailable for local
+checkout. Independent QA pending, formal acceptance 0/42. Frozen candidates
+unchanged. Exchange #2, Operative #116, H01-H08 and agency adaptation reviewed
+read-only; no port. OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf
+manifest BSD-3-Clause and Python >=3.11 with dependencies reviewed; no adoption.
+Vercel Hobby linked project and healthy Supabase Nexus confirmed; no writes.
+Skills catalogue empty; no external API/framework change, Coder/TinyFish/
+Context7/Firecrawl not needed. No new spend, dependencies, commercial authority.
+
+Next: successor CI, remaining standalone report/reference carriers and
+controlled storage inventory; explicit unknown/external scope remains a
+retention blocker. Protected enrollment, exact backup/restore and independent
+offline/owner-machine acceptance remain release-critical. No deletion.
