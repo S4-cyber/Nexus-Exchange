@@ -40,8 +40,7 @@ from nexus_exchange.opportunity_archive import OpportunityArchive, capacity_mess
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
-from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file
-from nexus_exchange.scenario_reference_files import inspect_scenario_files
+from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file, inspect_scenario_files
 from nexus_exchange.prepared_manifest import export_prepared_manifest
 from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment

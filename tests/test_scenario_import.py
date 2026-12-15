@@ -9,7 +9,7 @@ from unittest.mock import patch
 from test_atlas import NOW, CODE, REGION, party
 from test_economics import terms
 from nexus_exchange.pipeline import evaluate_snapshots
-from nexus_exchange.scenario_reference_files import inspect_scenario_files
+from nexus_exchange.scenario_import import inspect_scenario_files
 from nexus_exchange.opportunity_archive import OpportunityArchive
 from nexus_exchange.scenario_import import (evaluate_scenario, FORMAT, MAX_BYTES,
     PINNED_FORMAT, inspect_scenario_references, prepare_full_scenario,
@@ -387,7 +387,7 @@ class ScenarioTests(unittest.TestCase):
         folder = Path(self.directory.name)
         source = folder / 'selected.json'
         source.write_text(json.dumps(self.reference_manifest()), encoding='utf-8')
-        with patch('nexus_exchange.scenario_reference_files.OpportunityArchive.open_read_only') as opened:
+        with patch('nexus_exchange.scenario_import.OpportunityArchive.open_read_only') as opened:
             for selection in ([], [source]*33, str(source), [folder/'missing.json']):
                 with self.subTest(selection_type=type(selection)), self.assertRaises(ValueError):
                     inspect_scenario_files(selection, self.archive, halted=False)
@@ -404,7 +404,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_selected_reference_files_halt_checks_before_read_and_lookup(self):
         self.path.write_text(json.dumps(self.reference_manifest()), encoding='utf-8')
-        with patch('nexus_exchange.scenario_reference_files.read_selected_json') as reader:
+        with patch('nexus_exchange.deliverable_files.read_selected_json') as reader:
             with self.assertRaises(PermissionError):
                 inspect_scenario_files([self.path], self.archive)
             reader.assert_not_called()
@@ -417,7 +417,7 @@ class ScenarioTests(unittest.TestCase):
                 halted = True
                 return self.path.read_bytes()
             reader.side_effect = read_then_halt
-            with patch('nexus_exchange.scenario_reference_files.OpportunityArchive.open_read_only') as opened:
+            with patch('nexus_exchange.scenario_import.OpportunityArchive.open_read_only') as opened:
                 with self.assertRaises(PermissionError):
                     inspect_scenario_files([self.path], self.archive, halted=False,
                                            halt_check=lambda: halted)

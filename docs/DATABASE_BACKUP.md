@@ -475,3 +475,19 @@ and Exchange #2 read-only; no port. Vercel projects and healthy Supabase
 Nexus visible; no writes. Superpowers list returned no matching skills
 this cycle. Next: verify successor and owner-machine picker behavior,
 exact-state backup/restore and owner authentication/independent acceptance.
+
+### Native picker source-inventory correction (2026-12-14)
+
+Initial native picker commit 929e03b triggered push CI failure
+[49451613740](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49451613740)
+at release_security source inventory validation; 257 Python application
+files exceeded the existing hard maximum of 256. Python 3.13 failed
+before unit tests; the 3.10 matrix job was cancelled. Correct by moving
+the selected-file entrypoint into existing scenario_import.py, where its
+mixed inspector already lives, with a function-local import of the shared
+reader to avoid a new eager dependency. Remove the extra module and
+update imports and test patch targets; no security bounds, tests or
+checks weakened. Isolated relocated helper passed six tests (0.056s);
+Python 3.10 grammar passed; exact helper-block git blob identity
+aa576945c5e8f5efaea749c082bc679b75976c7a. Full native regression and
+independent QA still require successor verification.
