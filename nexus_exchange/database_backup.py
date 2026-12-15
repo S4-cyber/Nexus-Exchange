@@ -540,12 +540,16 @@ def run_recovery_self_test():
     with TemporaryDirectory(prefix="nexus-recovery-self-test-") as temporary:
         root=Path(temporary).resolve()
         source,backup,restored=(root/name for name in ("source","backup","restored"))
+        stamp="2020-01-01T00:00:00Z"
         with RuntimeGuard(source) as guard:
             if not guard.is_set():
                 raise ValueError("recovery fixture did not start halted")
-            for state in ("queued","running","succeeded"):
-                guard.events.append(dict(task_id="recovery-fixture",target="Synthetic recovery",
-                    state=state,timestamp="2020-01-01T00:00:00Z"))
+            for task_id,states in (("recovery-fixture",("queued","running","succeeded")),
+                                   ("recovery-queued",("queued",)),
+                                   ("recovery-running",("queued","running"))):
+                for state in states:
+                    guard.events.append(dict(task_id=task_id,target="Synthetic recovery",
+                        state=state,timestamp=stamp))
             journal=guard.events.read()
         manifest=create_backup(source,backup,confirmed=True)
         pin=manifest["manifest_sha256"]
@@ -563,11 +567,26 @@ def run_recovery_self_test():
                     or status["revision"]!=manifest["runtime_state"]["revision"]+1
                     or status["external_authority"] is not False):
                 raise ValueError("recovery fixture halted first launch failed")
-            if restarted.recovered_count!=0 or restarted.events.read()!=journal or len(journal)!=3:
-                raise ValueError("recovery fixture journal changed")
+            recovered=restarted.events.read()
+            tail=recovered[len(journal):]
+            if (restarted.recovered_count!=2 or len(journal)!=6
+                    or recovered[:len(journal)]!=journal or len(tail)!=2
+                    or {row["task_id"] for row in tail}!={"recovery-queued","recovery-running"}
+                    or any(row["state"]!="interrupted" or row["target"]!="Synthetic recovery"
+                           for row in tail)):
+                raise ValueError("recovery fixture interruption reconciliation failed")
+        with RuntimeGuard(restored) as repeated:
+            status=repeated.status()
+            if (not repeated.is_set() or status["state"]!="halted"
+                    or status["persisted_state"]!="halted" or status["reason"]!="startup"
+                    or status["revision"]!=manifest["runtime_state"]["revision"]+3
+                    or status["external_authority"] is not False
+                    or repeated.recovered_count!=0 or repeated.events.read()!=recovered):
+                raise ValueError("recovery fixture repeat launch changed reconciled state")
         if verify_backup(backup,expected_manifest_sha256=pin)!=manifest:
             raise ValueError("recovery fixture backup changed")
-        return dict(restored_files=len(manifest["files"]),journal_events=len(journal),
+        return dict(restored_files=len(manifest["files"]),journal_events=len(recovered),
+                    recovered_tasks=2,repeat_recovery_verified=True,
                     halted_first_launch=True,external_authority=False)
 
 

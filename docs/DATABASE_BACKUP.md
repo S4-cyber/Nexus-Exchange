@@ -640,3 +640,38 @@ no deployments or migrations. Skills catalogue empty. No metered plugins.
 Next: independently run packaged owner-machine drill, separately verify
 actual closed-state recovery and protected owner enrollment, then offline
 lifecycle and release acceptance. Formal gates remain 0/42.
+
+## Repeat-safe interrupted-task recovery drill (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+Extend the existing packaged recovery diagnostic without changing its invocation.
+The closed synthetic source now includes one succeeded, one queued and one running
+task (six journal records). A pinned backup and new-directory restore must verify
+before startup. First launch must remain halted and append exactly two interrupted
+records for the queued/running identities, preserve the entire original prefix,
+and never replay work. A second launch must stay halted, advance the runtime
+revision by the expected startup/shutdown transitions, reconcile zero tasks,
+and leave the eight journal records unchanged. The original backup pin is
+rechecked. This is a closed-state fixture, not a power-loss simulation, owner
+authentication, or proof of crash-consistent copies of live databases.
+SQLite guidance: https://www.sqlite.org/howtocorrupt.html#_backup_or_restore_while_a_transaction_is_active
+
+Predecessor 0b2a8fe: Python push 49476536198, PR 49476541590 and Windows
+49476541525 all succeeded; 3571 tests run, 3 skipped, 3568 passed; four packaged
+smokes including GUI recovery path. Checkout tree 1cca8e9745297cef29b160e7dee0213efdaa9488.
+Unsigned artifact 16849223877 (14948565 bytes), independently downloaded ZIP
+SHA256 fe9afb5d3b582d7a6d295ff7a668bf52bb730eca5ce26718bf4d5196b1bb8a34;
+six members CRC-clean and executable/security/diagnostic SHA256 values matched CI.
+Full local checkout DNS unavailable. Isolated helper harness with real SQLite
+fixtures and stand-in runtime and backup adapters: six tests, four expected
+failures before change; six passed after (0.249s). Python 3.10 grammar passed,
+exact helper blob 8eb5fe2ace9fa6c05460f65e28adb6695bdd9b84.
+Two new integrated production-path test methods and updated existing assertion
+not executed locally. Successor hosted CI and independent QA pending.
+No new source files, dependencies, commercial authority or spending.
+Frozen #121/#122 untouched; Operative #116 read-only, no code port.
+OCDSkit pinned 00ba6871ca329704cb3a747af64763392561a9cf manifest/license
+reviewed (BSD-3-Clause, Python >=3.11), not adopted. Vercel Hobby and active
+healthy Nexus Supabase visible; no deployment/migration needed. Skills listing
+empty; no metered research/automation or external builder needed.
+Next: independent owner-machine packaged recovery, actual owner enrollment
+and closed-state restore, offline commercial lifecycle acceptance. Gates 0/42.

@@ -921,7 +921,8 @@ class DatabaseBackupTests(unittest.TestCase):
         from nexus_exchange.database_backup import run_recovery_self_test
         before={p.name:p.read_bytes() for p in self.source.iterdir() if p.is_file()}
         result=run_recovery_self_test()
-        self.assertEqual(result,dict(restored_files=1,journal_events=3,
+        self.assertEqual(result,dict(restored_files=1,journal_events=8,
+            recovered_tasks=2,repeat_recovery_verified=True,
             halted_first_launch=True,external_authority=False))
         self.assertEqual({p.name:p.read_bytes() for p in self.source.iterdir() if p.is_file()},before)
 
@@ -934,6 +935,28 @@ class DatabaseBackupTests(unittest.TestCase):
                     run_recovery_self_test()
             self.assertEqual(guard.call_count,1)
             self.assertFalse(guard.call_args.args[0].exists())
+
+
+    def test_recovery_self_test_detects_unreconciled_tasks(self):
+        from nexus_exchange.database_backup import run_recovery_self_test
+        from nexus_exchange.event_store import EventStore
+        with patch.object(EventStore,"recover_interrupted",return_value=0):
+            with self.assertRaisesRegex(ValueError,"interruption reconciliation"):
+                run_recovery_self_test()
+
+    def test_recovery_self_test_detects_repeat_recovery(self):
+        from nexus_exchange.database_backup import run_recovery_self_test
+        from nexus_exchange.event_store import EventStore
+        original=EventStore.recover_interrupted
+        counts=[]
+        def recover(store,*,now):
+            count=original(store,now=now)
+            counts.append(count)
+            return count if len(counts)!=3 else 1
+        with patch.object(EventStore,"recover_interrupted",recover):
+            with self.assertRaisesRegex(ValueError,"repeat launch"):
+                run_recovery_self_test()
+        self.assertEqual(counts,[0,2,0])
 
 
 if __name__=="__main__":
