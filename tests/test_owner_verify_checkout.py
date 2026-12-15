@@ -37,13 +37,14 @@ class HiddenCheckoutTests(unittest.TestCase):
         (self.root / 'nexus_exchange').mkdir()
         (self.root / 'nexus_exchange' / '__init__.py').write_text('', encoding='utf-8')
         (self.root / 'nexus_exchange' / 'release_security.py').write_text('pass\n', encoding='utf-8')
-        (self.root / 'desktop.py').write_text('pass\n', encoding='utf-8')
+        (self.root / 'desktop.py').write_bytes(b'pass\n')
         (self.root / '.gitignore').write_text('hidden.py\n', encoding='utf-8')
         (self.root / 'tests').mkdir()
         (self.root / 'tests' / 'test_fixture.py').write_text(
             'import unittest\nclass T(unittest.TestCase):\n'
             '    def test_fixture(self): self.assertTrue(True)\n', encoding='utf-8')
         self.git('init', '-q')
+        self.git('config', 'core.autocrlf', 'false')
         self.git('add', '.')
         self.git('-c', 'user.name=Owned Fixture', '-c', 'user.email=fixture@example.invalid',
                  'commit', '-qm', 'synthetic fixture')
@@ -77,3 +78,50 @@ class HiddenCheckoutTests(unittest.TestCase):
         (self.root / 'desktop.py').write_text('# changed fixture\npass\n', encoding='utf-8')
         self.assertEqual(self.git('status', '--porcelain'), '')
         self.assert_blocked()
+
+    def test_line_ending_conversion_is_not_exact_reviewed_bytes(self):
+        self.git('config', 'core.autocrlf', 'true')
+        (self.root / 'desktop.py').write_bytes(b'pass\r\n')
+        self.git('add', 'desktop.py')
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assert_blocked()
+
+    def test_clean_filter_cannot_hide_different_tracked_bytes(self):
+        # A trusted fixture filter makes Git report a changed file as clean.
+        # Do not use filters from untrusted repositories in this verifier.
+        (self.root / '.gitattributes').write_bytes(b'desktop.py filter=fixture\n')
+        self.git('add', '.gitattributes')
+        self.git('-c', 'user.name=Owned Fixture', '-c', 'user.email=fixture@example.invalid',
+                 'commit', '-qm', 'fixture attributes')
+        self.pin = self.git('rev-parse', 'HEAD').strip()
+        self.git('config', 'filter.fixture.clean', 'printf "pass\\n"')
+        (self.root / 'desktop.py').write_bytes(b'# different bytes\npass\n')
+        self.git('add', 'desktop.py')
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assert_blocked()
+
+    def test_ordinary_exact_checkout_passes(self):
+        self.assertEqual(verify(self.root, self.pin, platform='linux')['status'], 'passed')
+
+    def test_exact_byte_drift_after_stage_blocks_remaining_checks(self):
+        self.git('config', 'core.autocrlf', 'true')
+        stages = []
+
+        def mutate_after_source(args, **kwargs):
+            result = subprocess.run(args, **kwargs)
+            if args[0] != 'git':
+                stages.append(tuple(args))
+                (self.root / 'desktop.py').write_bytes(b'pass\r\n')
+                self.git('add', 'desktop.py')
+                self.assertEqual(self.git('status', '--porcelain'), '')
+            return result
+
+        report = verify(self.root, self.pin, platform='linux', run=mutate_after_source)
+        self.assertEqual(report['status'], 'blocked')
+        self.assertEqual(report['reason'], 'CHECKOUT_CHANGED_DURING_VERIFICATION')
+        self.assertEqual([check['name'] for check in report['checks']], ['source'])
+        self.assertEqual(len(stages), 1)
+
+    def test_tracked_byte_budget_fails_closed(self):
+        with patch('tools.owner_verify._MAX_TRACKED_BYTES', 1):
+            self.assert_blocked()

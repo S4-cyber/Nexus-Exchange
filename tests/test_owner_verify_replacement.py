@@ -23,6 +23,7 @@ class ReplacementTests(unittest.TestCase):
             'import unittest\nclass T(unittest.TestCase):\n'
             '    def test_fixture(self): self.assertTrue(True)\n', encoding='utf-8')
         self.git('init', '-q')
+        self.git('config', 'core.autocrlf', 'false')
         self.git('add', '.')
         self.commit('reviewed fixture')
         self.pin = self.git('rev-parse', 'HEAD').strip()

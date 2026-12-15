@@ -1,4 +1,5 @@
 """Development-only verification harness: fake commands, no commercial runtime."""
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,7 +28,10 @@ def fake_runner(*, status='', head=PIN, fail=None, timeout=None, drift=False):
             elif 'rev-parse' in args:
                 output = ('b' * 40 if drift and stages else head) + '\n'
             elif 'ls-files' in args:
-                output = 'H 100644 ' + PIN + ' 0\tdesktop.py\0'
+                raw = (ROOT / 'tools' / 'owner_verify.py').read_bytes()
+                digest = hashlib.sha1(('blob %d\0' % len(raw)).encode('ascii') + raw,
+                                      usedforsecurity=False).hexdigest()
+                output = 'H 100644 ' + digest + ' 0\ttools/owner_verify.py\0'
             else:
                 output = status
             return subprocess.CompletedProcess(args, 0, output, '')
@@ -162,6 +166,7 @@ class RealFixtureTests(unittest.TestCase):
                     str(root / '.git' / 'disabled-hooks'), *args], cwd=root, check=True,
                     capture_output=True, text=True, timeout=20).stdout.strip()
             git('init', '-q')
+            git('config', 'core.autocrlf', 'false')
             git('add', '.')
             git('-c', 'user.name=Owned Fixture', '-c', 'user.email=fixture@example.invalid',
                 'commit', '-qm', 'synthetic fixture')

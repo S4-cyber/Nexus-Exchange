@@ -23,6 +23,7 @@ class IndexModeTests(unittest.TestCase):
             'import unittest\nclass T(unittest.TestCase):\n'
             '    def test_fixture(self): self.assertTrue(True)\n', encoding='utf-8')
         self.git('init', '-q')
+        self.git('config', 'core.autocrlf', 'false')
         self.git('config', 'core.symlinks', 'false')
         self.git('add', '.')
         self.commit('ordinary fixture')

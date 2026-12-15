@@ -3,14 +3,17 @@
 Not a sandbox, package build, signing tool, or release acceptance. Never run
 unreviewed checkout code or use a workstation holding commercial credentials.
 Use a dedicated clean checkout with no ignored files; keep virtual environments
-and build outputs outside it.
+and build outputs outside it. Use an exact-byte checkout (no line-ending
+conversion or content filters).
 Only the final NEXUS_OWNER_VERIFY JSON line is intended for sharing.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -24,6 +27,69 @@ _STAGES = (
     ('genesis', ('desktop.py', '--genesis-self-test'), 180),
     ('recovery', ('desktop.py', '--recovery-self-test'), 180),
 )
+
+
+_MAX_TRACKED_FILES = 4096
+_MAX_TRACKED_FILE_BYTES = 32 * 1024 * 1024
+_MAX_TRACKED_BYTES = 128 * 1024 * 1024
+_INDEX_ENTRY = re.compile(r'H 100(?:644|755) ([0-9a-f]{40}) 0\t(.+)', re.DOTALL)
+
+
+def _ordinary_stat(path, *, directory):
+    info = path.lstat()
+    if (getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))):
+        raise ValueError('Nonordinary tracked path.')
+    return info
+
+
+def _exact_index_bytes(root, listing):
+    """Compare physical bytes to stage-zero Git blob identities, without filters.
+
+    This supplements status checks on a trusted, closed development checkout;
+    it is not OS isolation, a concurrent filesystem lock or a signature.
+    """
+    entries = listing.split('\0')
+    if not 1 <= len(entries) - 1 <= _MAX_TRACKED_FILES or entries[-1] != '':
+        return False
+    remaining = _MAX_TRACKED_BYTES
+    seen = set()
+    for entry in entries[:-1]:
+        match = _INDEX_ENTRY.fullmatch(entry)
+        if match is None:
+            return False
+        expected, name = match.groups()
+        parts = name.split('/')
+        if (name in seen or '\\' in name or ':' in name or '\ufffd' in name
+                or any(part in ('', '.', '..') or part.casefold() == '.git' for part in parts)):
+            return False
+        seen.add(name)
+        path = root
+        for part in parts[:-1]:
+            path = path / part
+            _ordinary_stat(path, directory=True)
+        path = path / parts[-1]
+        info = _ordinary_stat(path, directory=False)
+        size = info.st_size
+        if not 0 <= size <= min(remaining, _MAX_TRACKED_FILE_BYTES):
+            return False
+        remaining -= size
+        # Git's SHA-1 blob identity, not a new cryptographic trust mechanism.
+        digest = hashlib.sha1(usedforsecurity=False)
+        digest.update(('blob %d\0' % size).encode('ascii'))
+        with path.open('rb') as stream:
+            unread = size
+            while unread:
+                block = stream.read(min(unread, 65536))
+                if not block:
+                    return False
+                digest.update(block)
+                unread -= len(block)
+            if stream.read(1):
+                return False
+        if digest.hexdigest() != expected:
+            return False
+    return True
 
 
 def verify(root, expected_commit, *, platform=None, run=None):
@@ -57,16 +123,6 @@ def verify(root, expected_commit, *, platform=None, run=None):
             raise OSError('Git verification failed.')
         return result.stdout
 
-    def ordinary_index():
-        # Lowercase ls-files -v tags are assume-unchanged; S is skip-worktree.
-        # A clean status also permits tracked symlinks and nested Git links.
-        # Admit only stage-zero ordinary files; never follow or initialize links.
-        entries = git('ls-files', '-v', '--stage', '-z').split('\0')
-        return (len(entries) > 1 and entries[-1] == ''
-                and all(re.fullmatch(r'H 100(?:644|755) [0-9a-f]{40} 0\t.+', entry,
-                                     flags=re.DOTALL) is not None
-                        for entry in entries[:-1]))
-
     def ready():
         try:
             return (Path(git('rev-parse', '--show-toplevel').strip()).resolve() == root
@@ -74,9 +130,9 @@ def verify(root, expected_commit, *, platform=None, run=None):
                     # A replacement object may retain the pinned HEAD name while
                     # changing the tree it denotes. Reject even benign replacements.
                     and git('for-each-ref', '--format=%(refname)', 'refs/replace') == ''
+                    and _exact_index_bytes(root, git('ls-files', '-v', '--stage', '-z'))
                     and git('status', '--porcelain=v1', '--untracked-files=all',
-                            '--ignored=matching', '--ignore-submodules=none') == ''
-                    and ordinary_index())
+                            '--ignored=matching', '--ignore-submodules=none') == '')
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
 

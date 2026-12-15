@@ -234,3 +234,69 @@ Next: exact-head CI, independently run the owner receipt and frozen preview
 diagnostic, then consolidate review branches and complete protected owner
 enrollment/recovery and action admission. Do not copy credential stores into
 general backups or approve any gate from synthetic test counts.
+
+## Exact-byte owner source receipt (E17/E31/E38/E40, 2026-12-15)
+
+A clean Git status is not proof of identical physical file bytes: configured
+clean filters and newline conversion can leave an index matching HEAD while
+the working file differs. See https://git-scm.com/docs/gitattributes and
+https://git-scm.com/docs/git-status. In the owned fixture, staging filtered
+bytes left Git status clean, yet the prior verifier reported passed.
+
+The verifier now checks actual tracked bytes against stage-zero Git blob
+identities before status and again after each fixed verification stage.
+Ordinary file/directory checks reject symbolic links and reparse points in
+tracked paths; existing ignored/untracked, replacement-ref, index-mode and
+pinned-HEAD checks remain mandatory. Reads are chunked and bounded at 4096
+tracked files, 32 MiB per file and 128 MiB total. The predecessor tree has
+851 blobs totaling 7,408,535 bytes. Git SHA-1 is used only for existing Git
+object identity, not publisher authentication. This is not OS isolation or
+protection against concurrent mutation or an untrusted Git executable or
+configuration. Use a dedicated, trusted, closed development checkout and
+no private credentials.
+
+**Compatibility change:** CRLF conversion now blocks this source receipt even
+if Git status is clean. For a new dedicated reviewed checkout, disable content
+conversion on clone (e.g. `git clone -c core.autocrlf=false https://github.com/S4-cyber/Nexus-Exchange.git NexusExchange-Verify`)
+and check out the separately reviewed full commit. Do not reset, overwrite
+or alter the owner's working checkout to obtain a passing receipt. Do not
+bypass custom filters or security warnings. A blocked receipt is not
+permission to run a different checkout. This change is source-verifier only.
+
+Predecessor [3b66ad7](https://github.com/S4-cyber/Nexus-Exchange/commit/3b66ad760f8e07a7749fe8d2d9250fe139ec43d1):
+[push Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503224654),
+[PR Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236815),
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236798)
+all succeeded. Windows 3576 tests run, 3 skipped, 3573 passed;
+four packaged smoke checks passed. CI checkout tree
+6e5c66e00f032b5c84c4cbcf634f7a8d46717a6e matches head tree.
+[Unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49503236798/artifacts/16860639043)
+14,948,537 bytes, independently downloaded SHA256
+75b55b997ab2725fed12c53b51eb7c8c24f9de81fdf5bae97a553a9e38fcf1b0;
+all six ZIP CRCs clean; executable SHA256
+f05cd678233fad69c11b37a05f84992aa89a1997f7aa5b9adc20ef3ef1d9dd82
+and GENESIS, build inventory and source review file digests matched CI.
+
+Private local TDD: exact predecessor verifier and checkout test blob
+identities confirmed. Two owned-Git fixture tests demonstrated false
+passing receipts for filtered and CRLF-converted bytes; corrected fixtures
+staged the same canonical blob and asserted clean status first. After
+implementation, nine checkout test methods passed (5.647s), including
+stage-boundary drift and byte-budget rejection. Eight use real Git fixtures;
+one uses a reconstructed command runner. Modified verifier and checkout
+tests parsed as Python 3.10 (the last two test additions ran on local Python).
+Their exact tested blob identities are bc2e6f59938b512833a67bb91f0116b3fc4990cb
+and 682c0770785e189ec1e258dc9e74cb1cbd90ac95. Full checkout remains DNS
+blocked, additional existing fixture adaptations have not been executed
+locally, and successor CI plus independent QA remain required.
+
+Frozen #121/#122 unchanged; #120 was 30 commits ahead of #122, zero behind,
+31 changed paths at inspection. #109/#110 remain separate; adaptation #2
+and Operative #116 inspected read-only; no port. OCDSkit pinned
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause and Python >=3.11
+manifest reviewed, no adoption. Vercel linked Hobby projects and Supabase
+Nexus healthy; no cloud changes, new dependency or spending. Skills
+catalogue empty. Formal gate acceptance 0/42. Next: verify exact successor
+CI; independent owner-machine source receipt, frozen preview recovery drill
+and branch consolidation; protected owner enrollment and action admission
+remain required before any release acceptance. No commercial authority.
