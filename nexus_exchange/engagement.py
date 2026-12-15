@@ -203,25 +203,62 @@ def read_bank(vault, stopped, now):
     return update
 
 
+def _shortlist_next_step(review, capability):
+    """Route review work by blockers before suggesting capability-specific work."""
+    states = ("IMPLEMENTED_TITLE_HINT_ONLY", "NO_IMPLEMENTED_TITLE_HINT", "SOURCE_HELD")
+    tiers = ("MODEL_FITS_UNVERIFIED", "MODEL_UNRESOLVED", "MODEL_DOES_NOT_FIT",
+             "SOURCE_REVIEW_REQUIRED", "CONTRACTOR_INTELLIGENCE_ONLY", "SOURCE_NOT_SELECTED")
+    state = capability["state"]
+    if state not in states or review not in states + tiers:
+        raise ValueError("Unknown shortlist review state.")
+    if review == "CONTRACTOR_INTELLIGENCE_ONLY":
+        return "Use this award history for contractor intelligence only, not as an open opportunity."
+    if review == "SOURCE_NOT_SELECTED":
+        return "Review source preferences before considering this opportunity."
+    if state == "SOURCE_HELD" or review in ("SOURCE_HELD", "SOURCE_REVIEW_REQUIRED"):
+        return "Resolve the source hold before further task preparation."
+    if review == "MODEL_DOES_NOT_FIT":
+        return "Hold this scenario; review costs, schedule and payment assumptions before reconsidering."
+    if review == "MODEL_UNRESOLVED":
+        return "Complete unresolved scenario assumptions before Council review; do not treat this as executable work."
+    return capability["review_tasks"][0]
+
+
 def compile_brief(path, profile, bank, now, stopped):
+    ensure_active(stopped)
     if profile is not None:
         effective = dict(profile, budget=format(planning_limit(profile, bank, now.timestamp()), ".2f"))
         with RankingStore(path) as store:
             ranks = store.rank_review(profile=effective, now=now, halted=False,
                                       operator_focus=True, limit=15)
-        return [dict(title=r["title"], source=r["source"], notice_id=r["notice_id"], url=r["source_url"],
-                     review=r["review_tier"], next_step=r["operator_capability"]["review_tasks"][0])
-                for r in ranks["rows"] if r["source"] in profile["sources"]]
+        ensure_active(stopped)
+        rows = []
+        for row in ranks["rows"]:
+            ensure_active(stopped)
+            if row["source"] not in profile["sources"]:
+                continue
+            review = row["review_tier"]
+            capability = row["operator_capability"]
+            if capability["state"] == "SOURCE_HELD" and review in (
+                    "MODEL_FITS_UNVERIFIED", "MODEL_UNRESOLVED", "MODEL_DOES_NOT_FIT"):
+                review = "SOURCE_REVIEW_REQUIRED"
+            rows.append(dict(title=row["title"], source=row["source"], notice_id=row["notice_id"],
+                url=row["source_url"], review=review,
+                next_step=_shortlist_next_step(review, capability)))
+        ensure_active(stopped)
+        return rows
     with LeadStore(path) as store:
         leads = store.browse(now=now, halted=False, limit=100)["leads"]
+    ensure_active(stopped)
     rows = []
     for lead in leads:
         ensure_active(stopped)
         fit = assess_lead(lead, source_hold=None, halted=False)
         rows.append(dict(title=lead["title"], source=lead["source"], notice_id=lead["notice_id"], url=lead["source_url"],
-                         review=fit["state"], next_step=fit["review_tasks"][0]))
+                         review=fit["state"], next_step=_shortlist_next_step(fit["state"], fit)))
     order = ("IMPLEMENTED_TITLE_HINT_ONLY", "NO_IMPLEMENTED_TITLE_HINT", "SOURCE_HELD")
     rows.sort(key=lambda r: order.index(r["review"]))
+    ensure_active(stopped)
     return rows[:15]
 
 

@@ -453,3 +453,58 @@ Skills catalogue empty; linked Vercel Hobby projects and healthy Nexus Supabase
 read-only checked, no provisioning. Formal acceptance 0/42. Next: independently
 observe owner smoke, reconcile the candidate stack, and finish protected owner
 enrollment and offline lifecycle gate review. No additional spending.
+
+## Intelligence handoff and task guidance (E07/E12/E13/E14/E15/E16/E24/E31/E32/E38, 2026-12-15)
+
+The engagement shortlist now routes review work by the source hold and
+modeled feasibility tier before suggesting capability-specific research.
+Unavailable or held sources, historical contractor records, excluded sources,
+adverse models and unresolved assumptions remain distinct; a capability-level
+source hold overrides a contradictory model tier in the published shortlist.
+Unknown states deny instead of generating a task suggestion. Explicit
+halt checks surround ranking/browse, each row and publication. This changes
+research guidance, not commercial dispatch, evidence authenticity or operator
+permission. The existing bounded shortlist schema and ordering are preserved.
+
+Genesis resolves the actual top-ranked archive context with the same exact
+current-observation/profile resolver used by the ranking workspace. It compares
+the selected lead, notice ID, source, URL and capability-assessment context
+before plan creation, rather than selecting a record by title. Existing
+37 named diagnostic checks and proof schema are unchanged; the additional
+identity assertion is part of the same owned synthetic lifecycle. Two
+failure-injection methods exercise a mismatched ranked context before Council
+and a premature Council advancement before Operator. Three engagement tests
+cover real archived fixture ranking with duplicate titles, positive/unknown/
+adverse/held models, contradictory or unknown state, and halt boundaries.
+
+Observed predecessor 3d1d8ee7093ef3816bd46f73d98c3ad36b39eab2:
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49572192959),
+[Python PR](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49572193155)
+and [Python push](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49572172495)
+succeeded. Windows 3598 tests, 3 skipped, 3595 passed; five packaged diagnostics.
+Actual log includes passing autonomous owned-source cycle through real archive,
+work product, duplicate prevention and halt/recovery, full Genesis lifecycle and
+determinism, Council three-attempt persistence, stale-scope denial and pinned
+Operator draft review. Downloaded artifact 16896616832 (14950501 bytes);
+independent SHA-256 9eb2520ca6c49e4e391c99ef0d1d001ad98a6412f7e1baaca2b30129be75b274;
+CRC, all six members, canonical manifest/report digests and executable digest
+checked. Checkout tree 885ebc0f4368ac8415cb039cde56805d19701110 matches head.
+Actual packaged Genesis report records 37 checks, 2 Council attempts, 17
+referenced assumptions, 0 independently verified assumptions, 9 restored
+databases, 0 external requests and no actual commercial authority. No Windows
+executable was launched locally.
+
+Private routing harness: extracted predecessor block git blob
+1ea645e911b77a4a253ebd8538a426275335632a; 5 methods produced 5 failures
+(including two halt subcases) on predecessor. Updated block
+1a0f8adff0d64d9b9e30906f616007a286db0fa8 plus selected-context block
+77fc064432f710e633c3964b7a5ee4b5d4fadf5b: 8/8 focused methods passed
+with mocked storage/ranking/assessment/context boundaries; Python 3.10
+grammar parsed for extracted blocks and harness. These are not native or
+full integration tests. Five new repository integration/regression methods
+are pending successor CI. Full local checkout DNS failed. No new modules,
+dependencies, commercial permissions or spending. Frozen #121/#122/#123 and
+Operative remain unchanged. No independently reviewed release gates accepted
+(0/42). Next: hosted checks, real evidence-request feedback and bounded task
+selection across multiple supported capabilities with stale/ambiguous inputs;
+separately witnessed owner-machine recovery and authentication remain required.

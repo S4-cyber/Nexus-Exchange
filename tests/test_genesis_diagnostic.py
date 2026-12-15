@@ -51,6 +51,38 @@ class GenesisDiagnosticTests(unittest.TestCase):
         self.assertEqual(first["report_sha256"],
             _digest(_json({k:v for k,v in first.items() if k!="report_sha256"})))
 
+    def test_diagnostic_rejects_wrong_ranked_observation_before_council(self):
+        from nexus_exchange.review_ranking import RankingStore
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real = RankingStore.rank_review
+
+        def wrong_context(store, **kwargs):
+            result = real(store, **kwargs)
+            result["rows"][0]["context"] = result["rows"][1]["context"]
+            return result
+
+        with patch.object(RankingStore, "rank_review", wrong_context), \
+             patch.object(RuntimeGuard, "council_action") as council:
+            with self.assertRaisesRegex(RuntimeError, "GENESIS_DIAGNOSTIC_RANKED_CONTEXT"):
+                run_diagnostic(confirmed=True)
+            council.assert_not_called()
+
+    def test_diagnostic_rejects_premature_council_advance_before_operator(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real = RuntimeGuard.council_action
+
+        def premature(guard, operation, plan_id, **kwargs):
+            result = real(guard, operation, plan_id, **kwargs)
+            if operation == "run_once" and result["review"]["status"] == "NEEDS_EVIDENCE":
+                return dict(result, review=dict(result["review"], status="ADVANCE_REVIEW_ONLY"))
+            return result
+
+        with patch.object(RuntimeGuard, "council_action", premature), \
+             patch.object(RuntimeGuard, "operator_action") as operator:
+            with self.assertRaisesRegex(RuntimeError, "GENESIS_DIAGNOSTIC_COUNCIL_MISSING_EVIDENCE"):
+                run_diagnostic(confirmed=True)
+            operator.assert_not_called()
+
     def test_diagnostic_rejects_export_boundary_that_ignores_pins(self):
         from nexus_exchange.runtime_guard import RuntimeGuard
         real=RuntimeGuard.export_scoped_service_files

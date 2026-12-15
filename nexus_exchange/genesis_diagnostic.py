@@ -45,6 +45,15 @@ def _check(condition,code):
         raise RuntimeError("GENESIS_DIAGNOSTIC_"+code)
 
 
+def selected_context(store, first, profile, now, halted):
+    lead = store._current(first["context"], profile, now, halted)
+    ctx = context_for(lead)
+    _check(ctx == first["context"] == first["operator_capability"]["context"]
+        and all(lead[key] == first[key] for key in ("title", "notice_id", "source", "source_url")),
+        "RANKED_CONTEXT")
+    return ctx
+
+
 def _denied(operation,exception):
     try:
         operation()
@@ -134,9 +143,8 @@ def run_diagnostic(*,confirmed=None):
                     and first["operator_capability"]["state"]=="IMPLEMENTED_TITLE_HINT_ONLY"
                     and ranking["implemented_hint_count"]==1
                     and ranking["rows"][-1]["review_tier"]=="SOURCE_REVIEW_REQUIRED")
-                leads=store.browse(now=clock(),profile=profile,halted=guard.is_set())["leads"]
-                lead=next(row for row in leads if row["title"]==_TITLE)
-                ctx=context_for(lead)
+                # Resolve the actual ranked immutable context, never a title match.
+                ctx=selected_context(store,first,profile,clock(),guard.is_set())
                 plan_id=store.save(ctx,scenario,timing,profile=profile,now=clock(),halted=guard.is_set())
                 model=store.evaluate(plan_id,profile=profile,now=clock(),halted=guard.is_set())
                 pass_check("ZERO_EXPOSURE_MODEL",model["cash"]["modeled_cash_exposure"]==Decimal("0")
