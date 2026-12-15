@@ -486,6 +486,54 @@ def restore_backup(source,destination,*,confirmed=None,expected_manifest_sha256=
         raise
 
 
+def verify_restored_state(source, restored, *, confirmed=None, expected_manifest_sha256=None):
+    """Recheck an unused restoration against a separately recorded backup pin.
+
+    Only closed, trusted local directories are supported. No writes, launch,
+    authentication or permission to resume; after startup, bytes may differ.
+    """
+    _confirm(confirmed)
+    pin=_expected_manifest_pin(expected_manifest_sha256)
+    if pin is None:
+        raise ValueError("expected backup manifest SHA-256 required")
+    source=_directory(source)
+    restored=_directory(restored)
+    if source==restored or source in restored.parents or restored in source.parents:
+        raise ValueError("select distinct backup and restored directories")
+    manifest=verify_backup(source,expected_manifest_sha256=pin)
+    names={row["name"] for row in manifest["files"]}
+
+    def check_inventory():
+        seen=set()
+        for entry in restored.iterdir():
+            if entry.name not in names:
+                raise ValueError("restored inventory mismatch; verify before first launch")
+            seen.add(entry.name)
+        if seen!=names:
+            raise ValueError("restored inventory mismatch")
+
+    def check_digest(row):
+        observed,_=_stream(restored/row["name"],_maximum(row["name"]))
+        if observed!={k:row[k] for k in ("bytes","sha256")}:
+            raise ValueError("restored file digest mismatch")
+
+    check_inventory()
+    for row in manifest["files"]:
+        check_digest(row)
+        state=_validate_snapshot(restored/row["name"],row["name"],
+                                 validate_journal=manifest["format"]==REPORT_FORMAT)
+        if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
+            raise ValueError("restored halt state mismatch")
+    if verify_backup(source,expected_manifest_sha256=pin)!=manifest:
+        raise ValueError("backup changed during restored-state verification")
+    for row in manifest["files"]:
+        check_digest(row)
+    check_inventory()
+    return dict(backup_manifest_sha256=pin, verified_restored_files=len(names),
+                runtime_state=manifest["runtime_state"],exact_restored_state_verified=True,
+                **dict.fromkeys(_FLAGS,False))
+
+
 def main():
     parser=argparse.ArgumentParser(description="Offline database backup/recovery; never overwrite or resume")
     sub=parser.add_subparsers(dest="operation",required=True)
@@ -501,12 +549,21 @@ def main():
     cmd=sub.add_parser("verify")
     cmd.add_argument("source")
     cmd.add_argument("--expected-manifest-sha256",help="Require a separately recorded backup manifest digest")
+    cmd=sub.add_parser("verify-restored")
+    cmd.add_argument("source")
+    cmd.add_argument("restored")
+    cmd.add_argument("--confirm-offline",action="store_true")
+    cmd.add_argument("--expected-manifest-sha256",required=True,
+                     help="Separately recorded backup manifest digest")
     args=parser.parse_args()
     if args.operation=="backup":
         result=create_backup(args.source,args.destination,confirmed=args.confirm_offline,build_id=args.build_id)
     elif args.operation=="restore":
         result=restore_backup(args.source,args.destination,confirmed=args.confirm_offline,
                               expected_manifest_sha256=args.expected_manifest_sha256)
+    elif args.operation=="verify-restored":
+        result=verify_restored_state(args.source,args.restored,confirmed=args.confirm_offline,
+                                     expected_manifest_sha256=args.expected_manifest_sha256)
     else:
         result=verify_backup(args.source,expected_manifest_sha256=args.expected_manifest_sha256)
     print(_json(result))

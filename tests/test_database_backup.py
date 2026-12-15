@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from nexus_exchange.database_backup import create_backup,restore_backup,verify_backup,MANIFEST
+from nexus_exchange.database_backup import (create_backup,restore_backup,verify_backup,
+    verify_restored_state,MANIFEST)
 from nexus_exchange.runtime_guard import RuntimeGuard
 from nexus_exchange.owner_profile import ProfileStore, normalize_profile
 from test_owner_profile import profile
@@ -823,6 +824,96 @@ class DatabaseBackupTests(unittest.TestCase):
             main()
             self.assertEqual(json.loads(output.getvalue())["backup_manifest_sha256"],pin)
         self.assertTrue(self.dest.is_dir())
+
+
+    def test_verify_restored_exact_state_before_first_launch(self):
+        for build_id in (None,"a"*40):
+            with self.subTest(build_id=build_id):
+                backup=self.root/("check-backup-"+str(build_id))
+                restored=self.root/("check-restored-"+str(build_id))
+                manifest=create_backup(self.source,backup,confirmed=True,build_id=build_id)
+                pin=manifest["manifest_sha256"]
+                restore_backup(backup,restored,confirmed=True,expected_manifest_sha256=pin)
+                before={p.name:p.read_bytes() for p in restored.iterdir()}
+                result=verify_restored_state(backup,restored,confirmed=True,
+                                             expected_manifest_sha256=pin)
+                self.assertTrue(result["exact_restored_state_verified"])
+                self.assertEqual(result["backup_manifest_sha256"],pin)
+                self.assertEqual(result["verified_restored_files"],len(manifest["files"]))
+                self.assertEqual(result["runtime_state"],manifest["runtime_state"])
+                for flag in ("automatic_resume","external_authority","independently_verified",
+                             "production_ready","publisher_authenticated"):
+                    self.assertIs(result[flag],False)
+                self.assertEqual({p.name:p.read_bytes() for p in restored.iterdir()},before)
+
+    def test_verify_restored_requires_independent_pin_and_offline_confirmation(self):
+        with patch("nexus_exchange.database_backup._directory") as directory:
+            with self.assertRaises(PermissionError):
+                verify_restored_state(self.backup,self.dest,confirmed=False)
+            for pin in (None,True,"","A"*64):
+                with self.subTest(pin=pin),self.assertRaises(ValueError):
+                    verify_restored_state(self.backup,self.dest,confirmed=True,
+                                          expected_manifest_sha256=pin)
+            directory.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        manifest=self.create()
+        pin=manifest["manifest_sha256"]
+        restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        with self.assertRaisesRegex(ValueError,"distinct"):
+            verify_restored_state(self.backup,self.backup,confirmed=True,
+                                  expected_manifest_sha256=pin)
+        with self.assertRaisesRegex(ValueError,"expected backup manifest SHA-256 mismatch"):
+            verify_restored_state(self.backup,self.dest,confirmed=True,
+                                  expected_manifest_sha256="0"*64)
+
+    def test_verify_restored_rejects_extra_missing_and_changed_files_without_cleanup(self):
+        pin=self.create()["manifest_sha256"]
+        restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        extra=self.dest/"runtime.lock"
+        extra.write_bytes(b"owned fixture")
+        with self.assertRaisesRegex(ValueError,"inventory"):
+            verify_restored_state(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        self.assertEqual(extra.read_bytes(),b"owned fixture")
+        extra.unlink()
+        target=self.dest/"owner-profile.sqlite3"
+        original=target.read_bytes()
+        target.unlink()
+        with self.assertRaisesRegex(ValueError,"inventory"):
+            verify_restored_state(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        changed=original+b"owned fixture"
+        target.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError,"digest"):
+            verify_restored_state(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        self.assertEqual(target.read_bytes(),changed)
+
+    def test_verify_restored_rechecks_destination_after_final_source_check(self):
+        pin=self.create()["manifest_sha256"]
+        restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        target=self.dest/"events.sqlite3"
+        changed=target.read_bytes()+b"owned fixture"
+        calls=[]
+        def verify_then_change(*args,**kwargs):
+            result=verify_backup(*args,**kwargs)
+            calls.append(kwargs.get("expected_manifest_sha256"))
+            if len(calls)==2:
+                target.write_bytes(changed)
+            return result
+        with patch("nexus_exchange.database_backup.verify_backup",side_effect=verify_then_change):
+            with self.assertRaisesRegex(ValueError,"digest"):
+                verify_restored_state(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        self.assertEqual(calls,[pin,pin])
+        self.assertEqual(target.read_bytes(),changed)
+
+    def test_verify_restored_cli(self):
+        import io,json,sys
+        from contextlib import redirect_stdout
+        from nexus_exchange.database_backup import main
+        pin=self.create()["manifest_sha256"]
+        restore_backup(self.backup,self.dest,confirmed=True,expected_manifest_sha256=pin)
+        with patch.object(sys,"argv",["backup","verify-restored",str(self.backup),str(self.dest),
+                         "--confirm-offline","--expected-manifest-sha256",pin]),redirect_stdout(io.StringIO()) as output:
+            main()
+            self.assertTrue(json.loads(output.getvalue())["exact_restored_state_verified"])
 
 
 if __name__=="__main__":

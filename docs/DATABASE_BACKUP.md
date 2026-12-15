@@ -550,3 +550,48 @@ introduced, since the existing closed-instance multi-file model is needed.
 Vercel Hobby and healthy Supabase project confirmed; no writes. Skills
 catalogue empty; no Coder, TinyFish, Firecrawl or external model action.
 No additional spend or commercial authority.
+
+## Pre-launch restored-state verification (E18/E19/E31/E38/E40 review candidate, 2026-12-14)
+
+After a successful restore and **before the first application launch**, a separate
+read-only check can compare the restored directory to the exact selected backup:
+
+```text
+python -m nexus_exchange.database_backup verify-restored BACKUP_DIR RESTORED_DIR --confirm-offline --expected-manifest-sha256 RECORDED_DIGEST
+```
+
+Use the separately recorded canonical manifest digest. Both directories must
+be trusted, closed, local and distinct (not nested); confirmation and pin are
+mandatory. The check verifies the source, exact destination inventory, each
+file's bytes and existing format-specific SQLite/semantic checks and shutdown
+state, then reverifies source and destination. Missing, extra (including runtime
+lock and sidecars), altered files or wrong pins reject. The checker never writes,
+cleans up, starts or resumes the application; preserve failed directories for
+review. It is not hostile-filesystem isolation, authentication, proof of all
+external evidence coverage, or independent acceptance. SQLite immutable read
+mode assumes no concurrent modifications (https://www.sqlite.org/uri.html).
+The successful result is scoped to the unused restoration at inspection time.
+
+Predecessor 54e8c55: push 49459935557, PR 49459943088, Windows 49459943075
+all succeeded; Windows 3564 tests, 3 skipped, 3561 passed, four packaged
+smoke checks. Checkout tree d806954e7f4e7ae98e69aeb54881a168bb19a118.
+Unsigned artifact 16842493663, 14942505 bytes, independently downloaded
+SHA256 7f77c61bd08c58e2644ca80bbd78d97204302376753e11420460435ac5b19560.
+Six ZIP members CRC and executable/diagnostic/security report digests matched.
+No owner-machine launch or production signing claimed.
+
+Local checkout DNS failed. Private isolated harness ran six tests before
+implementation (six expected missing-function errors); then all six passed
+(0.046s) with real SQLite files and stand-ins for pinned source verification,
+snapshot validation, path and file-stream helpers. Python 3.10 grammar for
+the new helper passed; isolated candidate blob e2a984f4935c34bd81b338fe0c0a5ef0c7bb910f.
+Five integrated test methods and CLI wiring added, not run locally. Successor
+hosted CI and independent QA required; formal gates 0/42.
+No new dependency or source file. Frozen PRs #121/#122 and Operative untouched.
+Agency adaptation and Operative #116 reviewed read-only; no port. OCDSkit
+00ba6871ca329704cb3a747af64763392561a9cf BSD-3-Clause and Python >=3.11
+manifest reviewed; no adoption. Vercel Hobby and Supabase Nexus healthy visible;
+no deployments or migrations. Current skills catalogue empty. No metered
+tools or additional expenditure. Next: independent owner-machine closed-state
+recovery and halted first-launch acceptance, owner authentication and lifecycle
+pilot; no live actions or automatic archive deletion.
