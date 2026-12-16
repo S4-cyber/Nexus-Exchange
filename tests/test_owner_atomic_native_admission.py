@@ -309,3 +309,32 @@ class NativeAtomicAdmissionTests(TestCase):
                     enrollment._observe_native_atomic_target(path, during_write=True)
             self.assertEqual(journal.read_bytes(), b'fixture')
             self.assertEqual(path.read_bytes(), b'')
+
+    def test_journal_replaced_during_final_sidecar_observation_denies(self):
+        from nexus_exchange import account_vault, owner_authorization_epoch
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            journal = path.with_name(path.name + '-journal')
+            journal.write_bytes(b'original')
+            held = path.with_name('held-original')
+            actual = enrollment._require_absent_atomic_sidecars
+            calls = 0
+            def replace(candidate, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    journal.rename(held)
+                    journal.write_bytes(b'replacement')
+                return actual(candidate, **kwargs)
+            with mock.patch.object(owner_authorization_epoch, '_check_epoch_path'), \
+                    mock.patch.object(account_vault, '_require_windows_acl_volume'), \
+                    mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
+                                      return_value=True), \
+                    mock.patch.object(enrollment, '_require_absent_atomic_sidecars', side_effect=replace):
+                with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                    enrollment._observe_native_atomic_target(path, during_write=True)
+            self.assertEqual(calls, 2)
+            self.assertEqual(held.read_bytes(), b'original')
+            self.assertEqual(journal.read_bytes(), b'replacement')
+            self.assertEqual(path.read_bytes(), b'')

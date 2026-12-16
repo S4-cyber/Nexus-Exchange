@@ -205,6 +205,10 @@ def _observe_native_atomic_target(path, *, during_write=False):
     if (_require_absent_atomic_sidecars(path, allow_rollback_journal=during_write) is not journal_present
             or _storage_descriptor_path_snapshot(str(path)) != before):
         raise PermissionError(_DENIED)
+    # Presence alone is not identity: a different regular journal can replace
+    # the inspected journal during the final sidecar/primary-file observation.
+    if journal_present and _storage_descriptor_path_snapshot(journal) != journal_pin:
+        raise PermissionError(_DENIED)
     return before
 
 
