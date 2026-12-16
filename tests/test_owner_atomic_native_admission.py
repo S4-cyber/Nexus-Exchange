@@ -286,3 +286,26 @@ class NativeAtomicAdmissionTests(TestCase):
             with self.assertRaises(PermissionError):
                 enrollment._require_absent_atomic_sidecars(path, allow_rollback_journal=True)
             self.assertEqual(journal.read_bytes(), b'fixture')
+
+    def test_present_owned_journal_requires_separate_handle_profile(self):
+        from nexus_exchange import account_vault, owner_authorization_epoch
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            journal = path.with_name(path.name + '-journal')
+            journal.write_bytes(b'fixture')
+            with mock.patch.object(owner_authorization_epoch, '_check_epoch_path'), \
+                    mock.patch.object(account_vault, '_require_windows_acl_volume'), \
+                    mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
+                                      return_value=True) as acl:
+                enrollment._observe_native_atomic_target(path, during_write=True)
+                self.assertEqual(acl.call_args_list[-1],
+                                 mock.call(str(journal), _inherited_file_profile=True))
+                acl.side_effect = [True, True, False]
+                with self.assertRaises(PermissionError):
+                    enrollment._observe_native_atomic_target(path, during_write=True)
+                acl.side_effect = [True, True, PermissionError('fixture')]
+                with self.assertRaises(PermissionError):
+                    enrollment._observe_native_atomic_target(path, during_write=True)
+            self.assertEqual(journal.read_bytes(), b'fixture')
+            self.assertEqual(path.read_bytes(), b'')

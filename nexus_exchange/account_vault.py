@@ -354,7 +354,7 @@ class _StorageFileIdInfo(ctypes.Structure):
 _WIDE_STORAGE_STAT_IDS = sys.version_info >= (3, 12)
 
 
-def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False):
+def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inherited_file_profile=False):
     """Read-only diagnostic bound to an open handle; no effective ACL proof.
 
     Match the identity width used by the supported CPython stat implementation.
@@ -363,7 +363,8 @@ def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False):
     only a boolean diagnostic; it never proves effective access or authority.
     """
     denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
-    if (type(_strict_profile) is not bool or os.name != 'nt'
+    if (type(_strict_profile) is not bool or type(_inherited_file_profile) is not bool
+            or (_strict_profile and _inherited_file_profile) or os.name != 'nt'
             or type(path) is not str or '\x00' in path):
         raise PermissionError(denied)
     from .owner_authorization_epoch import _check_windows_storage_name
@@ -451,11 +452,20 @@ def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False):
                         directory=before[-1][-1] == stat.S_IFDIR)
                     if type(profile) is not bool:
                         raise PermissionError(denied)
+                elif _inherited_file_profile:
+                    # Separate, narrow diagnostic for a transaction-created file.
+                    # Never admit this mode for directories or the primary store.
+                    if present and before[-1][-1] == stat.S_IFREG:
+                        profile = _native_profile(
+                            owner, dacl, protected=bool(flags.value & 0x1000),
+                            directory=False, inherited_file=True)
+                    if type(profile) is not bool:
+                        raise PermissionError(denied)
                 if check_identity() != opened_identity:
                     raise PermissionError(denied)
                 if _storage_descriptor_path_snapshot(path) != before:
                     raise PermissionError(denied)
-                if _strict_profile:
+                if _strict_profile or _inherited_file_profile:
                     return profile
                 return (bool(owner.value), present, bool(dacl.value), bool(flags.value & 0x1000))
             finally:
@@ -489,16 +499,18 @@ def _owner_acl_parse_allow_ace(raw):
     return who, flags, mask
 
 
-def _matches_owner_acl_profile(*, owner_sid, process_sid, protected, directory, entries):
+def _matches_owner_acl_profile(*, owner_sid, process_sid, protected, directory, entries, inherited_file=False):
     """Match a deliberately narrow profile; inputs must be trusted observations."""
-    if (protected is not True or type(directory) is not bool
+    if (type(inherited_file) is not bool or type(directory) is not bool
+            or (inherited_file and (protected is not False or directory))
+            or (not inherited_file and protected is not True)
             or not _owner_acl_valid_sid(owner_sid) or not _owner_acl_valid_sid(process_sid)
             or owner_sid != process_sid or owner_sid in (_OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS)
             or type(entries) is not tuple or not 1 <= len(entries) <= 3):
         return False
     allowed = {owner_sid, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS}
     seen = set()
-    required_flags = 3 if directory else 0  # OBJECT_INHERIT | CONTAINER_INHERIT
+    required_flags = 16 if inherited_file else (3 if directory else 0)  # INHERITED_ACE or OI|CI
     for raw in entries:
         parsed = _owner_acl_parse_allow_ace(raw)
         if parsed is None:
@@ -554,14 +566,17 @@ def _require_no_restricting_sids(security, token):
         raise PermissionError(denied) from None
 
 
-def _native_profile(owner, dacl, *, protected, directory):
+def _native_profile(owner, dacl, *, protected, directory, inherited_file=False):
     """Inspect live OS-owned pointers before their caller frees the descriptor.
 
     Private Windows adapter, no security mutation, token duplication or SID
     output. Native query failure denies; a well-formed nonmatching profile is
     False. Never call with untrusted pointer values.
     """
-    if not protected or not owner.value or not dacl.value:
+    if (type(inherited_file) is not bool or type(directory) is not bool
+            or (inherited_file and (protected is not False or directory))
+            or (not inherited_file and protected is not True)
+            or not owner.value or not dacl.value):
         return False
     denied = 'OWNER_STORAGE_ACL_PROFILE_UNAVAILABLE'
 
@@ -663,6 +678,7 @@ def _native_profile(owner, dacl, *, protected, directory):
             raise PermissionError(denied)
         _require_unimpersonated_thread(kernel, security)
         return _matches_owner_acl_profile(owner_sid=owner_sid, process_sid=process_sid,
-                               protected=protected, directory=directory, entries=tuple(entries))
+                               protected=protected, directory=directory, entries=tuple(entries),
+                               inherited_file=inherited_file)
     except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
         raise PermissionError(denied) from None

@@ -33,6 +33,22 @@ class OwnerStorageAclProfileTests(unittest.TestCase):
         self.assertTrue(self.check((ace(_OWNER_ACL_SYSTEM), ace(), ace(_OWNER_ACL_ADMINS))))
         self.assertTrue(self.check(tuple(ace(who, flags=3) for who in (OWNER, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS)), directory=True))
 
+    def test_separate_inherited_file_profile_is_narrow(self):
+        args = dict(protected=False, inherited_file=True)
+        self.assertTrue(self.check((ace(flags=16),), **args))
+        self.assertTrue(self.check(tuple(ace(who, flags=16) for who in
+                                        (OWNER, _OWNER_ACL_SYSTEM, _OWNER_ACL_ADMINS)), **args))
+        for entries in ((ace(),), (ace(flags=17),), (ace(flags=16, mask=1),),
+                        (ace(flags=16, kind=1),), (ace(flags=16), ace(OTHER, flags=16)),
+                        (ace(flags=16), ace(EVERYONE, flags=16)),
+                        (ace(flags=16), ace(flags=16)), (ace(_OWNER_ACL_SYSTEM, flags=16),)):
+            self.assertFalse(self.check(entries, **args))
+        for overrides in (dict(protected=True), dict(directory=True), dict(inherited_file=1),
+                          dict(process_sid=OTHER), dict(inherited_file=False)):
+            self.assertFalse(self.check((ace(flags=16),), **(args | overrides)))
+        self.assertFalse(self.check((ace(flags=16),)))
+        self.assertTrue(self.check((ace(),)))
+
     def test_unknown_trustee_and_wrong_owner_deny(self):
         for who in (OTHER, EVERYONE):
             with self.subTest(who=who):

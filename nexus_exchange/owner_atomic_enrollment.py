@@ -155,6 +155,7 @@ def _require_absent_atomic_sidecars(path, *, allow_rollback_journal=False):
     import os
     import stat
 
+    journal_present = False
     for suffix in ('-journal', '-wal', '-shm'):
         try:
             info = os.lstat(str(path) + suffix)
@@ -165,15 +166,18 @@ def _require_absent_atomic_sidecars(path, *, allow_rollback_journal=False):
         if (allow_rollback_journal is True and suffix == '-journal'
                 and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
                 and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            journal_present = True
             continue
         raise PermissionError(_DENIED)
+    return journal_present
 
 
 def _observe_native_atomic_target(path, *, during_write=False):
     """Require existing strict profiles; allow a journal only in an owned write.
 
-    The journal's shape is checked, not its effective inherited ACL. Never
-    change or delete sidecars or use this observation as continuous protection.
+    A present owned journal must match the separate inherited-file profile.
+    This is a descriptor observation, not effective access proof. Never change
+    or delete sidecars or use this observation as continuous protection.
     """
     import stat
     from .account_vault import (_inspect_windows_storage_handle_dacl,
@@ -189,8 +193,17 @@ def _observe_native_atomic_target(path, *, during_write=False):
             or _inspect_windows_storage_handle_dacl(str(path.parent), _strict_profile=True) is not True
             or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True):
         raise PermissionError(_DENIED)
-    _require_absent_atomic_sidecars(path, allow_rollback_journal=during_write)
-    if _storage_descriptor_path_snapshot(str(path)) != before:
+    journal_present = _require_absent_atomic_sidecars(path, allow_rollback_journal=during_write)
+    if journal_present:
+        journal = str(path) + '-journal'
+        journal_pin = _storage_descriptor_path_snapshot(journal)
+        if (journal_pin[:-1] != before[:-1]
+                or journal_pin[-1][-1] != stat.S_IFREG
+                or _inspect_windows_storage_handle_dacl(journal, _inherited_file_profile=True) is not True
+                or _storage_descriptor_path_snapshot(journal) != journal_pin):
+            raise PermissionError(_DENIED)
+    if (_require_absent_atomic_sidecars(path, allow_rollback_journal=during_write) is not journal_present
+            or _storage_descriptor_path_snapshot(str(path)) != before):
         raise PermissionError(_DENIED)
     return before
 
