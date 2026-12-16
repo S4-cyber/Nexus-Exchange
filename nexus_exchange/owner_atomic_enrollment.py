@@ -86,6 +86,7 @@ def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=Non
             if _checkpoint is not None:
                 from .owner_enrollment_recovery import _require_sealed_checkpoint
                 _require_sealed_checkpoint(path.parent, pinned, _checkpoint)
+            _require_atomic_layout(path.parent)
         db.execute('COMMIT')
         started = False
     except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
@@ -182,6 +183,20 @@ def _require_absent_atomic_sidecars(path, *, allow_rollback_journal=False):
     return journal_present
 
 
+def _require_atomic_layout(root):
+    """Reject observed legacy store names without opening or repairing them."""
+    try:
+        for name in ('owner-authorization.sqlite3', 'owner-passphrase.sqlite3'):
+            for suffix in ('', '-journal', '-wal', '-shm'):
+                try:
+                    (root / (name + suffix)).lstat()
+                except FileNotFoundError:
+                    continue
+                raise PermissionError(_DENIED)
+    except (OSError, ValueError):
+        raise PermissionError(_DENIED) from None
+
+
 def _observe_native_atomic_target(path, *, during_write=False, require_default_owner=False):
     """Require existing strict profiles; allow a journal only in an owned write.
 
@@ -197,6 +212,7 @@ def _observe_native_atomic_target(path, *, during_write=False, require_default_o
 
     if type(require_default_owner) is not bool or (require_default_owner and during_write):
         raise PermissionError(_DENIED)
+    _require_atomic_layout(path.parent)
     _check_epoch_path(path, creating=False)
     _require_windows_acl_volume(path.anchor)
     before = _storage_descriptor_path_snapshot(str(path))
@@ -227,6 +243,7 @@ def _observe_native_atomic_target(path, *, during_write=False, require_default_o
     # the inspected journal during the final sidecar/primary-file observation.
     if journal_present and _storage_descriptor_path_snapshot(journal) != journal_pin:
         raise PermissionError(_DENIED)
+    _require_atomic_layout(path.parent)
     return before
 
 

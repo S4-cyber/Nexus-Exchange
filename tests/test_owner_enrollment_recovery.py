@@ -193,6 +193,40 @@ class EnrollmentRecoveryTests(TestCase):
                     action()
             self.assertEqual(self.contents(), {})
 
+    def test_legacy_artifacts_block_new_checkpoint_before_protection(self):
+        for name in ('owner-authorization.sqlite3', 'owner-passphrase.sqlite3'):
+            for suffix in ('', '-journal', '-wal', '-shm'):
+                with self.subTest(name=name + suffix):
+                    marker = self.root / (name + suffix)
+                    marker.write_bytes(b'preserve legacy artifact')
+                    before = self.contents()
+                    with mock.patch.object(account_vault, '_crypt') as protect:
+                        with self.assertRaises(PermissionError):
+                            self.provision()
+                        protect.assert_not_called()
+                    self.assertEqual(self.contents(), before)
+                    self.assertFalse(self.record.exists())
+                    marker.unlink()
+
+    def test_precommit_legacy_marker_rolls_back_and_preserves_record(self):
+        marker = self.root / 'owner-passphrase.sqlite3-wal'
+        self._assert_precommit_mutation_rolls_back(
+            lambda: marker.write_bytes(b'preserve legacy sidecar'))
+        self.assertEqual(marker.read_bytes(), b'preserve legacy sidecar')
+        self.assertTrue(self.record.is_file())
+
+    def test_legacy_marker_denies_readonly_checkpoint_review(self):
+        with mock.patch.object(account_vault, '_crypt', self.fixture_protection):
+            self.provision()
+            marker = self.root / 'owner-authorization.sqlite3-journal'
+            marker.write_bytes(b'preserve legacy journal')
+            before = self.contents()
+            with self.assertRaises(PermissionError):
+                self.review()
+            self.assertEqual(self.contents(), before)
+            marker.unlink()
+            self.assertIsNone(self.review())
+
     @skipUnless(os.name == 'nt', 'requires native Windows DPAPI')
     def test_windows_dpapi_restart_after_lost_commit_acknowledgement_with_simulated_acls(self):
         original = enrollment._initialize_precreated_native_file
