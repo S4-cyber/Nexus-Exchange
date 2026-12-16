@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -39,16 +41,19 @@ class OwnerAtomicEnrollmentTests(TestCase):
         self.assertEqual(len(self.schema()), 3)
 
     def test_failed_credential_insert_rolls_back_schema_and_epoch(self):
+        denied = []
+
         def authorize(action, arg1, arg2, database, trigger):
             if action == sqlite3.SQLITE_INSERT and arg1 == 'owner_passphrase':
+                denied.append(arg1)
                 return sqlite3.SQLITE_DENY
             return sqlite3.SQLITE_OK
         self.db.set_authorizer(authorize)
-        try:
-            with self.assertRaises(PermissionError):
-                self.initialize()
-        finally:
-            self.db.set_authorizer(None)
+        # Python 3.10 cannot disable an authorizer with None. Keep this
+        # connection-local, INSERT-only fault active until fixture cleanup.
+        with self.assertRaises(PermissionError):
+            self.initialize()
+        self.assertEqual(denied, ['owner_passphrase'])
         self.assertFalse(self.db.in_transaction)
         self.assertEqual(self.schema(), [])
         reopened = sqlite3.connect(self.path)
@@ -108,3 +113,71 @@ class OwnerAtomicEnrollmentTests(TestCase):
                 with self.assertRaises(PermissionError):
                     _initialize_disabled_rows(self.db, subject, salt, verifier)
         self.assertEqual(self.schema(), [])
+
+    def test_competing_writer_cannot_initialize_or_overwrite(self):
+        contender = sqlite3.connect(self.path, isolation_level=None, timeout=0)
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            with self.assertRaises(PermissionError):
+                _initialize_disabled_rows(contender, 'b' * 32, self.salt, self.verifier)
+            self.assertFalse(contender.in_transaction)
+            self.assertTrue(self.db.in_transaction)
+            self.db.execute('ROLLBACK')
+            self.assertEqual(self.schema(), [])
+            self.initialize()
+            with self.assertRaises(PermissionError):
+                _initialize_disabled_rows(contender, 'b' * 32, self.salt, self.verifier)
+            self.assertFalse(contender.in_transaction)
+            self.assertEqual(contender.execute('SELECT * FROM owner_epoch').fetchall(),
+                             [(1, self.subject, 1, 0)])
+            self.assertEqual(contender.execute('SELECT * FROM owner_passphrase').fetchall(),
+                             [(1, self.subject, self.salt, self.verifier, 0)])
+            self.assertEqual(contender.execute('SELECT * FROM owner_login_claim').fetchall(), [])
+        finally:
+            contender.close()
+
+    def _interrupt_child(self, mode):
+        # Owned fixture only. Exit without Python or SQLite connection cleanup.
+        code = """import os, sqlite3, sys
+from nexus_exchange.owner_atomic_enrollment import _initialize_disabled_rows
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+if sys.argv[2] == 'before':
+    def authorize(action, arg1, arg2, database, trigger):
+        if action == sqlite3.SQLITE_INSERT and arg1 == 'owner_passphrase':
+            os._exit(73)
+        return sqlite3.SQLITE_OK
+    db.set_authorizer(authorize)
+_initialize_disabled_rows(db, 'a' * 32, bytes(32), bytes(range(32)))
+if sys.argv[2] == 'after':
+    os._exit(74)
+raise AssertionError('expected interruption not reached')
+"""
+        result = subprocess.run([sys.executable, '-c', code, str(self.path), mode],
+                                cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 73 if mode == 'before' else 74,
+                         result.stderr.decode(errors='replace'))
+
+    def test_process_exit_before_commit_recovers_empty_database(self):
+        self._interrupt_child('before')
+        reopened = sqlite3.connect(self.path)
+        try:
+            self.assertEqual(reopened.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+            self.assertEqual(reopened.execute('SELECT name FROM sqlite_master').fetchall(), [])
+        finally:
+            reopened.close()
+
+    def test_process_exit_after_commit_preserves_disabled_enrollment(self):
+        self._interrupt_child('after')
+        reopened = sqlite3.connect(self.path)
+        try:
+            self.assertEqual(reopened.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+            self.assertEqual(reopened.execute('SELECT * FROM owner_epoch').fetchall(),
+                             [(1, self.subject, 1, 0)])
+            self.assertEqual(reopened.execute('SELECT * FROM owner_passphrase').fetchall(),
+                             [(1, self.subject, self.salt, self.verifier, 0)])
+            self.assertEqual(reopened.execute('SELECT * FROM owner_login_claim').fetchall(), [])
+        finally:
+            reopened.close()
+        with self.assertRaises(PermissionError):
+            self.initialize()
