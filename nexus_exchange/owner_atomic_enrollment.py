@@ -79,3 +79,57 @@ def _initialize_disabled_rows(db, subject, salt, verifier):
             except sqlite3.Error:
                 # Do not report success or retry when rollback itself fails.
                 raise PermissionError(_DENIED) from None
+
+
+def _verify_disabled_enrollment(db, subject, salt, verifier):
+    """Confirm only an exact initial disabled enrollment after uncertain commit.
+
+    Requires a fresh trusted read-only connection to independently identified,
+    protected storage and the original expected inputs. Never use this as an
+    authentication decision, retry signal, or proof against database rollback.
+    No writes, recovery of missing credentials, or secret material returned.
+    """
+    started = False
+    try:
+        _subject(subject)
+        if (type(db) is not sqlite3.Connection or db.in_transaction
+                or type(salt) is not bytes or len(salt) != 32
+                or type(verifier) is not bytes or len(verifier) != 32):
+            raise PermissionError(_DENIED)
+        databases = db.execute('PRAGMA database_list').fetchall()
+        if (len(databases) != 1 or databases[0][:2] != (0, 'main')
+                or not databases[0][2]):
+            raise PermissionError(_DENIED)
+        _configure_owner_connection(db, write=False, denied=_DENIED)
+        db.execute('BEGIN')
+        started = True
+        if (not db.in_transaction
+                or db.execute('PRAGMA main.journal_mode').fetchone()[0]
+                not in ('delete', 'truncate', 'persist', 'wal')
+                or db.execute('PRAGMA query_only').fetchone() != (1,)
+                or db.execute('PRAGMA main.user_version').fetchone() != (0,)
+                or db.execute('PRAGMA main.application_id').fetchone() != (0,)
+                or _bounded_owner_schema(db, limit=4) != [
+                    ('table', 'owner_epoch', _EPOCH_SCHEMA),
+                    ('table', 'owner_login_claim', _LOGIN_SCHEMA),
+                    ('table', 'owner_passphrase', _PASSPHRASE_SCHEMA)]
+                or db.execute('SELECT slot=1 AND subject=? AND revision=1 AND enabled=0 '
+                              'FROM main.owner_epoch LIMIT 2', (subject,)).fetchall() != [(1,)]
+                or db.execute('SELECT slot=1 AND subject=? AND salt=? AND verifier=? AND failures=0 '
+                              'FROM main.owner_passphrase LIMIT 2',
+                              (subject, salt, verifier)).fetchall() != [(1,)]
+                or db.execute('SELECT count(*) FROM (SELECT 1 FROM main.owner_login_claim LIMIT 1)'
+                              ).fetchone() != (0,)):
+            raise PermissionError(_DENIED)
+        db.execute('COMMIT')
+        if db.in_transaction:
+            raise PermissionError(_DENIED)
+        started = False
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+    finally:
+        if started and db.in_transaction:
+            try:
+                db.execute('ROLLBACK')
+            except sqlite3.Error:
+                raise PermissionError(_DENIED) from None
