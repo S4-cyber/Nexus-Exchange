@@ -175,11 +175,12 @@ class OwnerPassphraseStore:
             raise PermissionError(_DENIED)
         try:
             epoch_pin = _observe_owner_store(epoch._path, _check_epoch_path)
+            credential_pin = _observe_owner_store(self._path, _check_credential_path)
             generation, enabled = epoch.current(subject)
             if (enabled is not True
-                    or _observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin):
+                    or _observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin
+                    or _observe_owner_store(self._path, _check_credential_path) != credential_pin):
                 raise PermissionError(_DENIED)
-            credential_pin = _observe_owner_store(self._path, _check_credential_path)
             self.verify(subject, passphrase)
             if (_observe_owner_store(epoch._path, _check_epoch_path) != epoch_pin
                     or _observe_owner_store(self._path, _check_credential_path) != credential_pin

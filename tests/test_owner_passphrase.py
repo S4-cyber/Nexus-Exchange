@@ -141,17 +141,18 @@ class OwnerPassphraseTests(TestCase):
     def test_verify_for_epoch_initial_role_read_replacement_denies_before_verification(self):
         epoch, role_path = self.enabled_epoch()
         current = epoch.current
+        for path in (role_path, self.path):
+            def replace_after_read(subject):
+                result = current(subject)
+                self.replace_identical_store(path)
+                return result
 
-        def replace_after_read(subject):
-            result = current(subject)
-            self.replace_identical_store(role_path)
-            return result
-
-        with patch.object(epoch, 'current', side_effect=replace_after_read), \
-                patch.object(self.store, 'verify') as verify:
-            with self.assertRaises(PermissionError):
-                self.store.verify_for_epoch(epoch, self.subject, self.password)
-            verify.assert_not_called()
+            with self.subTest(path=path.name), \
+                    patch.object(epoch, 'current', side_effect=replace_after_read), \
+                    patch.object(self.store, 'verify') as verify:
+                with self.assertRaises(PermissionError):
+                    self.store.verify_for_epoch(epoch, self.subject, self.password)
+                verify.assert_not_called()
 
     def test_verify_for_epoch_replacement_after_secret_check_denies(self):
         epoch, role_path = self.enabled_epoch()
