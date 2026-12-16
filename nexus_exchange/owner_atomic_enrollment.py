@@ -37,10 +37,17 @@ def _initialize_disabled_rows(db, subject, salt, verifier):
                 or not databases[0][2]):
             raise PermissionError(_DENIED)
         _configure_owner_connection(db, write=True, denied=_DENIED)
+        # FULL can lose the final committed transaction after a power loss in
+        # rollback-journal DELETE mode. EXTRA also requests a directory sync.
+        # This connection-local setting does not prove OS/storage durability.
+        db.execute('PRAGMA main.synchronous=EXTRA')
+        if db.execute('PRAGMA main.synchronous').fetchone() != (3,):
+            raise PermissionError(_DENIED)
         db.execute('BEGIN IMMEDIATE')
         started = True
         if (db.execute('PRAGMA main.journal_mode').fetchone()[0]
                 not in ('delete', 'truncate', 'persist', 'wal')
+                or db.execute('PRAGMA main.synchronous').fetchone() != (3,)
                 or _bounded_owner_schema(db, limit=1)
                 or db.execute('PRAGMA main.user_version').fetchone() != (0,)
                 or db.execute('PRAGMA main.application_id').fetchone() != (0,)):
