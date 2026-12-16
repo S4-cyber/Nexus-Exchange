@@ -91,6 +91,13 @@ class OwnerPassphraseStore:
             if _observe_owner_store(self._path, _check_credential_path) != observed:
                 raise PermissionError(_DENIED)
             db.commit()
+            # Close before the last observation: a replacement during commit
+            # or connection teardown must not return a successful result.
+            # A denied write may already have committed; never auto-retry.
+            db.close()
+            db = None
+            if _observe_owner_store(self._path, _check_credential_path) != observed:
+                raise PermissionError(_DENIED)
         except (OSError, sqlite3.Error, ValueError, MemoryError):
             raise PermissionError(_DENIED) from None
         finally:

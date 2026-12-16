@@ -777,3 +777,47 @@ cross-file commits; do not treat the two existing stores as atomic. Vercel
 and Supabase read-only; skills catalogue empty. No new dependency, cloud
 resource or spend. Formal acceptance 0/42. Next: protected native enrollment
 and recovery design, consolidated offline candidate and independent acceptance.
+
+## Owner store close-boundary continuity (E16/E31/E36/E38, 2026-12-15)
+
+Both role and passphrase transaction primitives now close the successful SQLite
+connection before the final observed storage-identity comparison. An observed
+replacement or disappearance during commit/teardown denies the return. Failed
+transaction bodies still close in the finally block. A denied write can already
+have committed: do not infer rollback, automatically repeat a change, or
+restore earlier role state. This is not a handle-bound or atomic admission
+guarantee; in-place rollback, transient replacements and changes after the last
+sample remain outside this observation. No role, login or dispatch privileges
+added. Three integrated regression methods use a real SQLite connection subclass
+and byte-identical replacement after close. Private reconstructed transaction
+harness (real SQLite and temporary files, stand-in path and configuration
+helpers): predecessor three expected failures; successor 5/5 tests passed,
+including unchanged stores and body-error rollback; Python 3.10 grammar checked.
+Full checkout DNS-blocked; successor full hosted regression pending.
+
+Exact predecessor [a945792](https://github.com/S4-cyber/Nexus-Exchange/commit/a945792975b93a13b01dbf466700a07fdf5d3220)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49669771536)
+and [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49669771615).
+Logs: 3630 collected; Windows 3627 passed/3 skipped; Python 3.10 and 3.13 each
+3533 passed/97 skipped. Five desktop smoke steps, packaged executable self-test,
+source security and upload passed. Checkout fb80f3502093f3e055e1cf4e2b995d2921439603
+compares with zero changed files; logged manifest tree 9c51df023c958b2c61fe054e740507c76df4fb9e.
+[Unsigned portable artifact](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49669771536/artifacts/16941425953),
+14,952,947 bytes, GitHub metadata and upload log ZIP SHA-256
+d2f9481c5493d08583b14a073c1b6cf9e3d0d4070341659b3ce3490c018977d1.
+No independent byte verification. Frozen #123 is nine commits behind
+predecessor, zero ahead, 19 changed paths. Frozen #121/#123 unchanged.
+
+Next release-critical design: prefer a single protected SQLite authority store
+for future atomic role/credential/claim changes, rather than relying on
+multi-file WAL atomicity (https://www.sqlite.org/atomiccommit.html and
+https://www.sqlite.org/wal.html). Require independent owner reauthentication,
+explicit disabled-only migration, source preservation, crash injection and
+native ACL/recovery evidence before switching; no automatic migration,
+rollback, re-enrollment or role enablement. This is a design direction, not
+an implemented migration. Operative #116/adaptation read-only, no port.
+Mem0 pinned 8096993d69396bf97311249206915cadb2eb998f manifest and Apache-2.0
+license inspected again; provider, vector storage and telemetry dependencies
+still not admitted. Vercel/Supabase read-only, skills catalogue empty,
+no new dependency, paid provisioning or external commercial actions.
+Formal acceptance remains 0/42.
