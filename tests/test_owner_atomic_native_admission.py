@@ -22,7 +22,8 @@ class NativeAtomicAdmissionTests(TestCase):
             path.touch()
             with mock.patch.object(enrollment, '_observe_native_atomic_target', return_value=('pin',)) as observe:
                 self.assertIsNone(self.initialize(root))
-                self.assertEqual(observe.call_count, 3)
+                self.assertEqual(observe.call_count, 4)
+                self.assertEqual(observe.call_args_list[2], mock.call(path, during_write=True))
                 before = path.read_bytes()
                 with self.assertRaises(PermissionError):
                     self.initialize(root)
@@ -50,7 +51,7 @@ class NativeAtomicAdmissionTests(TestCase):
             with self.subTest(phase=phase), TemporaryDirectory() as root:
                 path = Path(root) / 'owner-atomic.sqlite3'
                 path.touch()
-                observations = [('pin',), ('changed',)] if phase == 'before' else [('pin',), ('pin',), ('changed',)]
+                observations = [('pin',), ('changed',)] if phase == 'before' else [('pin',)] * 3 + [('changed',)]
                 with mock.patch.object(enrollment, '_observe_native_atomic_target', side_effect=observations):
                     with self.assertRaises(PermissionError):
                         self.initialize(root)
@@ -242,3 +243,46 @@ class NativeAtomicAdmissionTests(TestCase):
                             self.reconcile(root)
                         self.assertEqual(path.read_bytes(), body)
                     connect.assert_not_called()
+
+
+    def test_changed_precommit_observation_rolls_back(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            with mock.patch.object(enrollment, '_observe_native_atomic_target',
+                                   side_effect=[('pin',), ('pin',), ('changed',)]) as observe:
+                with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                    self.initialize(root)
+                self.assertEqual(observe.call_args_list[-1], mock.call(path, during_write=True))
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute('SELECT name FROM sqlite_master').fetchall(), [])
+            for suffix in ('-journal', '-wal', '-shm'):
+                self.assertFalse(path.with_name(path.name + suffix).exists())
+
+    def test_owned_write_only_admits_regular_single_link_rollback_journal(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            journal = path.with_name(path.name + '-journal')
+            journal.write_bytes(b'fixture')
+            with self.assertRaises(PermissionError):
+                enrollment._require_absent_atomic_sidecars(path)
+            enrollment._require_absent_atomic_sidecars(path, allow_rollback_journal=True)
+            for suffix in ('-wal', '-shm'):
+                sidecar = path.with_name(path.name + suffix)
+                sidecar.write_bytes(b'fixture')
+                with self.assertRaises(PermissionError):
+                    enrollment._require_absent_atomic_sidecars(path, allow_rollback_journal=True)
+                self.assertEqual(sidecar.read_bytes(), b'fixture')
+                sidecar.unlink()
+            journal.unlink()
+            journal.mkdir()
+            with self.assertRaises(PermissionError):
+                enrollment._require_absent_atomic_sidecars(path, allow_rollback_journal=True)
+            journal.rmdir()
+            journal.write_bytes(b'fixture')
+            hard = path.with_name('journal-hardlink')
+            hard.hardlink_to(journal)
+            with self.assertRaises(PermissionError):
+                enrollment._require_absent_atomic_sidecars(path, allow_rollback_journal=True)
+            self.assertEqual(journal.read_bytes(), b'fixture')

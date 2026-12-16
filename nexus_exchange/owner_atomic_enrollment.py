@@ -17,13 +17,15 @@ from .owner_passphrase import _SCHEMA as _PASSPHRASE_SCHEMA
 _DENIED = 'OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE'
 
 
-def _initialize_disabled_rows(db, subject, salt, verifier):
+def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=None):
     """Create all three tables and disabled rows in one owned transaction.
 
     Only an empty, persistent main database is admitted. No attached or temp
     databases, active transaction, migration, enablement, or automatic retry.
     This is transaction atomicity, not ACL, path identity or rollback protection.
     On a commit error the caller must independently inspect the durable outcome.
+    The optional private native target binds an extra precommit observation to
+    the trusted wrapper's existing pin; it does not prove SQLite handle identity.
     """
     started = False
     try:
@@ -68,6 +70,12 @@ def _initialize_disabled_rows(db, subject, salt, verifier):
                 != [(1, subject, salt, verifier, 0)]
                 or db.execute('SELECT 1 FROM main.owner_login_claim LIMIT 1').fetchone() is not None):
             raise PermissionError(_DENIED)
+        if _native_target is not None:
+            path, pinned = _native_target
+            if (not db.in_transaction
+                    or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)
+                    or _observe_native_atomic_target(path, during_write=True) != pinned):
+                raise PermissionError(_DENIED)
         db.execute('COMMIT')
         started = False
     except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
@@ -142,22 +150,31 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
                 raise PermissionError(_DENIED) from None
 
 
-def _require_absent_atomic_sidecars(path):
-    """Only an explicit missing-file result establishes sidecar absence."""
+def _require_absent_atomic_sidecars(path, *, allow_rollback_journal=False):
+    """Only confirmed absence, except a regular journal during an owned write."""
     import os
+    import stat
 
     for suffix in ('-journal', '-wal', '-shm'):
         try:
-            os.lstat(str(path) + suffix)
+            info = os.lstat(str(path) + suffix)
         except FileNotFoundError:
             continue
         except OSError:
             raise PermissionError(_DENIED) from None
+        if (allow_rollback_journal is True and suffix == '-journal'
+                and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            continue
         raise PermissionError(_DENIED)
 
 
-def _observe_native_atomic_target(path):
-    """Require an existing strict-profile file and directory; never alter ACLs."""
+def _observe_native_atomic_target(path, *, during_write=False):
+    """Require existing strict profiles; allow a journal only in an owned write.
+
+    The journal's shape is checked, not its effective inherited ACL. Never
+    change or delete sidecars or use this observation as continuous protection.
+    """
     import stat
     from .account_vault import (_inspect_windows_storage_handle_dacl,
                                 _require_windows_acl_volume,
@@ -172,7 +189,7 @@ def _observe_native_atomic_target(path):
             or _inspect_windows_storage_handle_dacl(str(path.parent), _strict_profile=True) is not True
             or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True):
         raise PermissionError(_DENIED)
-    _require_absent_atomic_sidecars(path)
+    _require_absent_atomic_sidecars(path, allow_rollback_journal=during_write)
     if _storage_descriptor_path_snapshot(str(path)) != before:
         raise PermissionError(_DENIED)
     return before
@@ -208,7 +225,7 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
         if (_observe_native_atomic_target(path) != pinned
                 or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)):
             raise PermissionError(_DENIED)
-        _initialize_disabled_rows(db, subject, salt, verifier)
+        _initialize_disabled_rows(db, subject, salt, verifier, _native_target=(path, pinned))
         db.close()
         db = None
         if _observe_native_atomic_target(path) != pinned:
