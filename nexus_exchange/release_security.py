@@ -17,9 +17,9 @@ import stat
 import sys
 import unicodedata
 
+from .preview_security import MAX_SOURCE_BYTES, MAX_SOURCE_FILES, MAX_TOTAL_SOURCE_BYTES
+
 FORMAT="nexus-release-security-inventory-v1"
-MAX_SOURCE_BYTES=512*1024
-MAX_SOURCE_FILES=256
 MAX_DIST=128
 MAX_REPORT_BYTES=256*1024
 ADAPTERS={"sam_search","ted_search","fts_search","canada_search","usaspending_search",
@@ -200,7 +200,14 @@ def scan_tree(root):
     paths=[root/"desktop.py"]+sorted(package.glob("*.py"))
     if not 2<=len(paths)<=MAX_SOURCE_FILES:
         raise ValueError("application source inventory outside bounds")
-    rows=[scan_source(p.relative_to(root).as_posix(),_source(p)) for p in paths]
+    rows=[]
+    total_source_bytes=0
+    for p in paths:
+        raw=_source(p)
+        total_source_bytes+=len(raw)
+        if total_source_bytes>MAX_TOTAL_SOURCE_BYTES:
+            raise ValueError("aggregate source size exceeds audit bound")
+        rows.append(scan_source(p.relative_to(root).as_posix(),raw))
     payload=dict(format="nexus-source-tripwires-v1",source_files=len(rows),
         files=rows,findings_count=sum(len(row["findings"]) for row in rows),
         scope="APPLICATION_PYTHON_SOURCE_ONLY",**dict.fromkeys(_FLAGS,False))
