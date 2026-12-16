@@ -42,6 +42,23 @@ def _binding(root, subject, database_pin, record_pin):
     return _VERSION + sha256(observed).digest()
 
 
+def _require_sealed_checkpoint(root, database_pin, expected):
+    """Check the previously verified ciphertext within the owned transaction.
+
+    Do not decrypt or re-observe the database as an ordinary read while its
+    rollback journal is active. This is an observation, not a storage lock.
+    """
+    if type(expected) is not tuple or len(expected) != 2:
+        raise PermissionError(_DENIED)
+    record_pin, sealed = expected
+    record = root / _RECORD
+    if (_record_pin(record, database_pin) != record_pin
+            or not compare_digest(account_vault._record_bytes(account_vault._read_record(record)),
+                                  account_vault._record_bytes(sealed))
+            or _record_pin(record, database_pin) != record_pin):
+        raise PermissionError(_DENIED)
+
+
 def _read_checkpoint(root, subject, *, preparing=False):
     _subject(subject)
     if not root.is_absolute() or '..' in root.parts or root == root.parent:
@@ -79,7 +96,8 @@ def _provision_recoverable_native_owner(directory, subject, passphrase):
         expected = (plan, record_pin, sealed)
         if _read_checkpoint(plan.directory, subject, preparing=True) != expected:
             raise PermissionError(_DENIED)
-        enrollment._provision_disabled_native_owner(plan, passphrase)
+        enrollment._provision_disabled_native_owner(plan, passphrase,
+                                                     _checkpoint=(record_pin, sealed))
         if _read_checkpoint(plan.directory, subject) != expected:
             raise PermissionError(_DENIED)
     except _ERRORS:

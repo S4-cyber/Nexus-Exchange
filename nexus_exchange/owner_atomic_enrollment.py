@@ -20,7 +20,8 @@ from .owner_passphrase import _SCHEMA as _PASSPHRASE_SCHEMA
 _DENIED = 'OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE'
 
 
-def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=None):
+def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=None,
+                              _checkpoint=None):
     """Create all three tables and disabled rows in one owned transaction.
 
     Only an empty, persistent main database is admitted. No attached or temp
@@ -29,10 +30,13 @@ def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=Non
     On a commit error the caller must independently inspect the durable outcome.
     The optional private native target binds an extra precommit observation to
     the trusted wrapper's existing pin; it does not prove SQLite handle identity.
+    A recoverable enrollment also checks its sealed checkpoint before commit.
     """
     started = False
     try:
         _subject(subject)
+        if _checkpoint is not None and _native_target is None:
+            raise PermissionError(_DENIED)
         if (type(db) is not sqlite3.Connection or db.in_transaction
                 or type(salt) is not bytes or len(salt) != 32
                 or type(verifier) is not bytes or len(verifier) != 32):
@@ -79,6 +83,9 @@ def _initialize_disabled_rows(db, subject, salt, verifier, *, _native_target=Non
                     or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)
                     or _observe_native_atomic_target(path, during_write=True) != pinned):
                 raise PermissionError(_DENIED)
+            if _checkpoint is not None:
+                from .owner_enrollment_recovery import _require_sealed_checkpoint
+                _require_sealed_checkpoint(path.parent, pinned, _checkpoint)
         db.execute('COMMIT')
         started = False
     except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
@@ -223,7 +230,8 @@ def _observe_native_atomic_target(path, *, during_write=False, require_default_o
     return before
 
 
-def _initialize_precreated_native_file(directory, subject, salt, verifier, *, _expected_pin=None):
+def _initialize_precreated_native_file(directory, subject, salt, verifier, *, _expected_pin=None,
+                                       _checkpoint=None):
     """Offline admission for an independently provisioned empty protected file.
 
     Trusted owner coordinator only. Requires exclusive access and independently
@@ -252,7 +260,8 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier, *, _e
         if (_observe_native_atomic_target(path, require_default_owner=True) != pinned
                 or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)):
             raise PermissionError(_DENIED)
-        _initialize_disabled_rows(db, subject, salt, verifier, _native_target=(path, pinned))
+        _initialize_disabled_rows(db, subject, salt, verifier, _native_target=(path, pinned),
+                                  **({'_checkpoint': _checkpoint} if _checkpoint is not None else {}))
         db.close()
         db = None
         if _observe_native_atomic_target(path) != pinned:
@@ -388,7 +397,7 @@ def _review_disabled_native_owner(plan, passphrase):
         raise PermissionError(_DENIED) from None
 
 
-def _provision_disabled_native_owner(plan, passphrase):
+def _provision_disabled_native_owner(plan, passphrase, *, _checkpoint=None):
     """Perform one offline write and confirm the initial state on a fresh reader.
 
     Trusted provisioning code only. A denial can follow a durable commit.
@@ -400,7 +409,8 @@ def _provision_disabled_native_owner(plan, passphrase):
         # Each wrapper must compare its first observation to the original
         # plan, including across derivation and the writer-to-reader gap.
         _initialize_precreated_native_file(plan.directory, plan.subject, plan.salt,
-                                           verifier, _expected_pin=plan.pin)
+                                           verifier, _expected_pin=plan.pin,
+                                           **({'_checkpoint': _checkpoint} if _checkpoint is not None else {}))
         _reconcile_precreated_native_file(plan.directory, plan.subject, plan.salt,
                                           verifier, _expected_pin=plan.pin)
     except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
