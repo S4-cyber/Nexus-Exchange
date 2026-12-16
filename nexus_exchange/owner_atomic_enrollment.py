@@ -208,3 +208,52 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
                 db.close()
             except sqlite3.Error:
                 raise PermissionError(_DENIED) from None
+
+
+def _reconcile_precreated_native_file(directory, subject, salt, verifier):
+    """Inspect exact initial disabled enrollment, never repair or authorize.
+
+    Requires independently authenticated owner, original expected inputs and
+    exclusive protected storage. Reject ambiguous or journal-dependent states;
+    do not delete sidecars, create files, or retry. Observations do not prove
+    continuous handle binding or rollback resistance.
+    """
+    from pathlib import Path
+
+    db = None
+    try:
+        _subject(subject)
+        if (type(salt) is not bytes or len(salt) != 32
+                or type(verifier) is not bytes or len(verifier) != 32):
+            raise PermissionError(_DENIED)
+        root = Path(directory)
+        if not root.is_absolute() or '..' in root.parts or root == root.parent:
+            raise PermissionError(_DENIED)
+        path = root / 'owner-atomic.sqlite3'
+        pinned = _observe_native_atomic_target(path)
+        # WAL read-only connections may still create sidecars. Reject WAL
+        # header versions before SQLite opens the file. No immutable bypass.
+        with path.open('rb') as stream:
+            header = stream.read(100)
+        if (len(header) != 100 or header[:16] != b'SQLite format 3\x00'
+                or header[18:20] != b'\x01\x01'
+                or _observe_native_atomic_target(path) != pinned):
+            raise PermissionError(_DENIED)
+        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True,
+                             isolation_level=None, timeout=2)
+        if (_observe_native_atomic_target(path) != pinned
+                or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)):
+            raise PermissionError(_DENIED)
+        _verify_disabled_enrollment(db, subject, salt, verifier)
+        db.close()
+        db = None
+        if _observe_native_atomic_target(path) != pinned:
+            raise PermissionError(_DENIED)
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except sqlite3.Error:
+                raise PermissionError(_DENIED) from None

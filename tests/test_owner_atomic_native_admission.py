@@ -82,3 +82,70 @@ class NativeAtomicAdmissionTests(TestCase):
                 acl.return_value = False
                 with self.assertRaises(PermissionError):
                     enrollment._observe_native_atomic_target(path)
+
+
+    def reconcile(self, root):
+        return enrollment._reconcile_precreated_native_file(
+            root, self.subject, self.salt, self.verifier)
+
+    def test_reconcile_success_and_denied_identity(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            with mock.patch.object(enrollment, '_observe_native_atomic_target', return_value=('pin',)):
+                self.initialize(root)
+                before = path.read_bytes()
+                self.assertIsNone(self.reconcile(root))
+            for phase in (1, 2, 3):
+                with self.subTest(phase=phase):
+                    observations = [('pin',)] * phase + [('changed',)]
+                    with mock.patch.object(enrollment, '_observe_native_atomic_target', side_effect=observations):
+                        with self.assertRaises(PermissionError):
+                            self.reconcile(root)
+                    self.assertEqual(path.read_bytes(), before)
+            for suffix in ('-journal', '-wal', '-shm'):
+                self.assertFalse(path.with_name(path.name + suffix).exists())
+
+    def test_reconcile_rejects_missing_empty_and_wal_before_connect(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            with mock.patch.object(enrollment, '_observe_native_atomic_target', return_value=('pin',)):
+                path.touch()
+                self.initialize(root)
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual(db.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+                wal_body = path.read_bytes()
+                self.assertEqual(wal_body[18:20], b'\x02\x02')
+                path.unlink()
+                with mock.patch.object(enrollment.sqlite3, 'connect') as connect:
+                    for body in (None, b'', wal_body):
+                        if body is not None:
+                            path.write_bytes(body)
+                        with self.assertRaises(PermissionError):
+                            self.reconcile(root)
+                        if body is None:
+                            self.assertFalse(path.exists())
+                        else:
+                            self.assertEqual(path.read_bytes(), body)
+                    connect.assert_not_called()
+
+    def test_reconcile_readonly_connection_and_changed_rows(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            with mock.patch.object(enrollment, '_observe_native_atomic_target', return_value=('pin',)):
+                self.initialize(root)
+                actual = enrollment._verify_disabled_enrollment
+                def verify(db, *args):
+                    with self.assertRaises(sqlite3.OperationalError):
+                        db.execute('UPDATE owner_epoch SET enabled=1')
+                    actual(db, *args)
+                with mock.patch.object(enrollment, '_verify_disabled_enrollment', side_effect=verify):
+                    self.reconcile(root)
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute('UPDATE owner_epoch SET enabled=1')
+                    db.commit()
+                before = path.read_bytes()
+                with self.assertRaises(PermissionError):
+                    self.reconcile(root)
+                self.assertEqual(path.read_bytes(), before)
