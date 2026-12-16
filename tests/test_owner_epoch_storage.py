@@ -158,9 +158,12 @@ class OwnerStoreTransactionObservationTests(TestCase):
                     run()
             with closing(sqlite3.connect(path)) as db:
                 rows = db.execute('SELECT value FROM fixture').fetchall()
-            self.assertEqual(rows, [(1,)] if mode != 'epoch-read' and drift_at is None and not sidecar else [])
+            # The fourth observation follows commit and close. Denial at that
+            # boundary cannot undo a committed write; earlier denials roll back.
+            committed = drift_at in (None, 4) and not sidecar
+            self.assertEqual(rows, [(1,)] if mode != 'epoch-read' and committed else [])
             self.assertEqual(bool(entered), drift_at != 2)
-            self.assertEqual(len(observations), drift_at or (2 if sidecar else 3))
+            self.assertEqual(len(observations), drift_at or (2 if sidecar else 4))
 
     def test_stable_observations_preserve_read_and_write(self):
         for mode in ('epoch-read', 'epoch-write', 'credential-write'):
@@ -176,6 +179,11 @@ class OwnerStoreTransactionObservationTests(TestCase):
         for mode in ('epoch-read', 'epoch-write', 'credential-write'):
             with self.subTest(mode=mode):
                 self.exercise(mode, drift_at=3)
+
+    def test_changed_identity_after_close_denies_without_undoing_commit(self):
+        for mode in ('epoch-read', 'epoch-write', 'credential-write'):
+            with self.subTest(mode=mode):
+                self.exercise(mode, drift_at=4)
 
     def test_new_unsafe_sidecar_denies_and_rolls_back(self):
         for mode in ('epoch-read', 'epoch-write', 'credential-write'):
