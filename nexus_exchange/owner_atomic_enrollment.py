@@ -140,3 +140,71 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
                 db.execute('ROLLBACK')
             except sqlite3.Error:
                 raise PermissionError(_DENIED) from None
+
+
+def _observe_native_atomic_target(path):
+    """Require an existing strict-profile file and directory; never alter ACLs."""
+    import os
+    import stat
+    from .account_vault import (_inspect_windows_storage_handle_dacl,
+                                _require_windows_acl_volume,
+                                _storage_descriptor_path_snapshot)
+    from .owner_authorization_epoch import _check_epoch_path
+
+    _check_epoch_path(path, creating=False)
+    _require_windows_acl_volume(path.anchor)
+    before = _storage_descriptor_path_snapshot(str(path))
+    if (before[-1][-1] != stat.S_IFREG
+            or before[-2][-1] != stat.S_IFDIR
+            or _inspect_windows_storage_handle_dacl(str(path.parent), _strict_profile=True) is not True
+            or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True
+            or any(os.path.lexists(str(path) + suffix)
+                   for suffix in ('-journal', '-wal', '-shm'))
+            or _storage_descriptor_path_snapshot(str(path)) != before):
+        raise PermissionError(_DENIED)
+    return before
+
+
+def _initialize_precreated_native_file(directory, subject, salt, verifier):
+    """Offline admission for an independently provisioned empty protected file.
+
+    Trusted owner coordinator only. Requires exclusive access and independently
+    established owner identity. Does not create files, directories or ACLs,
+    migrate stores, repair failures, authenticate a user or grant authority.
+    Path/ACL observations are not continuous handle binding or rollback proof.
+    A denied result after commit may leave a complete disabled enrollment.
+    Never automatically retry or delete the target.
+    """
+    from pathlib import Path
+
+    db = None
+    try:
+        _subject(subject)
+        if (type(salt) is not bytes or len(salt) != 32
+                or type(verifier) is not bytes or len(verifier) != 32):
+            raise PermissionError(_DENIED)
+        root = Path(directory)
+        if not root.is_absolute() or '..' in root.parts or root == root.parent:
+            raise PermissionError(_DENIED)
+        path = root / 'owner-atomic.sqlite3'
+        pinned = _observe_native_atomic_target(path)
+        if path.lstat().st_size != 0:
+            raise PermissionError(_DENIED)
+        db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
+                             isolation_level=None, timeout=2)
+        if (_observe_native_atomic_target(path) != pinned
+                or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)):
+            raise PermissionError(_DENIED)
+        _initialize_disabled_rows(db, subject, salt, verifier)
+        db.close()
+        db = None
+        if _observe_native_atomic_target(path) != pinned:
+            raise PermissionError(_DENIED)
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except sqlite3.Error:
+                raise PermissionError(_DENIED) from None
