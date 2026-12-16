@@ -338,3 +338,19 @@ class NativeAtomicAdmissionTests(TestCase):
             self.assertEqual(held.read_bytes(), b'original')
             self.assertEqual(journal.read_bytes(), b'replacement')
             self.assertEqual(path.read_bytes(), b'')
+
+    def test_owned_write_requires_present_rollback_journal(self):
+        from nexus_exchange import account_vault, owner_authorization_epoch
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            with mock.patch.object(owner_authorization_epoch, '_check_epoch_path'), \
+                    mock.patch.object(account_vault, '_require_windows_acl_volume'), \
+                    mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
+                                      return_value=True) as acl:
+                pin = enrollment._observe_native_atomic_target(path)
+                with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                    enrollment._observe_native_atomic_target(path, during_write=True)
+                self.assertEqual(acl.call_count, 4)
+                self.assertEqual(enrollment._observe_native_atomic_target(path), pin)
+            self.assertEqual(path.read_bytes(), b'')

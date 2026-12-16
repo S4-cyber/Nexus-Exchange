@@ -14,7 +14,13 @@ from nexus_exchange import account_vault, owner_atomic_enrollment as enrollment
 
 @unittest.skipUnless(os.name == 'nt', 'native Windows protected enrollment fixture')
 class NativeProtectedEnrollmentFixture(unittest.TestCase):
-    def test_real_protected_storage_and_sqlite_journal(self):
+    def test_real_protected_storage_matching_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=True)
+
+    def test_real_protected_storage_mismatched_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=False)
+
+    def _exercise_protected_storage(self, *, expect_matching_owner):
         # Independent token query: the default owner can be a group rather than
         # TokenUser (e.g. elevated CI). Do not change token owner or privileges.
         kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
@@ -54,6 +60,9 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
             self.assertTrue(close(token))
         if user in ('S-1-5-18', 'S-1-5-32-544'):
             self.skipTest('ordinary owner token unavailable')
+        if (default_owner == user) is not expect_matching_owner:
+            self.skipTest('matching default owner unavailable' if expect_matching_owner
+                          else 'mismatched default owner unavailable')
 
         class Attributes(ctypes.Structure):
             _fields_ = [('length', dword), ('descriptor', ptr), ('inherit', boolean)]

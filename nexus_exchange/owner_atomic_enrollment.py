@@ -194,6 +194,10 @@ def _observe_native_atomic_target(path, *, during_write=False):
             or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True):
         raise PermissionError(_DENIED)
     journal_present = _require_absent_atomic_sidecars(path, allow_rollback_journal=during_write)
+    # A completed row-creation transaction in DELETE mode must have a
+    # journal to inspect. An absent journal is not a successful security check.
+    if during_write is True and not journal_present:
+        raise PermissionError(_DENIED)
     if journal_present:
         journal = str(path) + '-journal'
         journal_pin = _storage_descriptor_path_snapshot(journal)
