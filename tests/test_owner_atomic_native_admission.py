@@ -354,3 +354,42 @@ class NativeAtomicAdmissionTests(TestCase):
                 self.assertEqual(acl.call_count, 4)
                 self.assertEqual(enrollment._observe_native_atomic_target(path), pin)
             self.assertEqual(path.read_bytes(), b'')
+
+
+    def test_incompatible_default_owner_denies_before_sqlite_open(self):
+        from nexus_exchange import account_vault, owner_authorization_epoch
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            def inspect(candidate, **kwargs):
+                return not kwargs.get('_require_default_owner', False)
+            with mock.patch.object(owner_authorization_epoch, '_check_epoch_path'), \
+                    mock.patch.object(account_vault, '_require_windows_acl_volume'), \
+                    mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
+                                      side_effect=inspect) as acl, \
+                    mock.patch.object(enrollment.sqlite3, 'connect') as connect:
+                with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                    self.initialize(root)
+                acl.assert_called_once_with(str(path.parent), _strict_profile=True,
+                                            _require_default_owner=True)
+                connect.assert_not_called()
+            self.assertEqual(path.read_bytes(), b'')
+
+    def test_default_owner_rechecked_before_initial_rows(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            checks = []
+            def observe(candidate, *, require_default_owner=False):
+                if require_default_owner:
+                    checks.append(candidate)
+                    if len(checks) == 2:
+                        raise PermissionError('fixture')
+                return ('pin',)
+            with mock.patch.object(enrollment, '_observe_native_atomic_target', side_effect=observe), \
+                    mock.patch.object(enrollment, '_initialize_disabled_rows') as rows:
+                with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                    self.initialize(root)
+                rows.assert_not_called()
+            self.assertEqual(checks, [path, path])
+            self.assertEqual(path.read_bytes(), b'')

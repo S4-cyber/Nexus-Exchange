@@ -94,17 +94,38 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
             self.assertIs(account_vault._inspect_windows_storage_handle_dacl(
                 str(path), _strict_profile=True), True)
             subject, salt, verifier = 'a' * 32, bytes(32), bytes(range(32))
-            # Wrap, do not replace, the native inspection. Both outcomes must
-            # have reached the real inherited journal profile, not an earlier denial.
+            # Wrap, do not replace, native inspection. A matching token must
+            # reach the real journal profile; a mismatched token must deny
+            # before SQLite opens the initial file.
             with mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
                                    wraps=account_vault._inspect_windows_storage_handle_dacl) as inspect:
                 if default_owner == user:
                     enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
                 else:
-                    with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
-                        enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
-                self.assertIn(mock.call(str(path) + '-journal', _inherited_file_profile=True),
+                    with mock.patch.object(enrollment.sqlite3, 'connect', wraps=sqlite3.connect) as connect:
+                        with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE
+            for suffix in ('-journal', '-wal', '-shm'):
+                self.assertFalse(path.with_name(path.name + suffix).exists())
+            if default_owner == user:
+                before = path.read_bytes()
+                enrollment._reconcile_precreated_native_file(root, subject, salt, verifier)
+                self.assertEqual(path.read_bytes(), before)
+                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+                    self.assertEqual(db.execute('SELECT revision, enabled FROM owner_epoch').fetchone(), (1, 0))
+            else:
+                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+                    self.assertEqual(db.execute('SELECT name FROM sqlite_master').fetchall(), [])
+):
+                            enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
+                        connect.assert_not_called()
+                self.assertIn(mock.call(str(root), _strict_profile=True, _require_default_owner=True),
                               inspect.call_args_list)
+                journal_call = mock.call(str(path) + '-journal', _inherited_file_profile=True)
+                if default_owner == user:
+                    self.assertIn(journal_call, inspect.call_args_list)
+                else:
+                    self.assertNotIn(journal_call, inspect.call_args_list)
+                    self.assertEqual(path.read_bytes(), b'')
             for suffix in ('-journal', '-wal', '-shm'):
                 self.assertFalse(path.with_name(path.name + suffix).exists())
             if default_owner == user:

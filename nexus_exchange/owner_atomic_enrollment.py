@@ -172,7 +172,7 @@ def _require_absent_atomic_sidecars(path, *, allow_rollback_journal=False):
     return journal_present
 
 
-def _observe_native_atomic_target(path, *, during_write=False):
+def _observe_native_atomic_target(path, *, during_write=False, require_default_owner=False):
     """Require existing strict profiles; allow a journal only in an owned write.
 
     A present owned journal must match the separate inherited-file profile.
@@ -185,12 +185,16 @@ def _observe_native_atomic_target(path, *, during_write=False):
                                 _storage_descriptor_path_snapshot)
     from .owner_authorization_epoch import _check_epoch_path
 
+    if type(require_default_owner) is not bool or (require_default_owner and during_write):
+        raise PermissionError(_DENIED)
     _check_epoch_path(path, creating=False)
     _require_windows_acl_volume(path.anchor)
     before = _storage_descriptor_path_snapshot(str(path))
     if (before[-1][-1] != stat.S_IFREG
             or before[-2][-1] != stat.S_IFDIR
-            or _inspect_windows_storage_handle_dacl(str(path.parent), _strict_profile=True) is not True
+            or _inspect_windows_storage_handle_dacl(
+                str(path.parent), _strict_profile=True,
+                **({'_require_default_owner': True} if require_default_owner else {})) is not True
             or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True):
         raise PermissionError(_DENIED)
     journal_present = _require_absent_atomic_sidecars(path, allow_rollback_journal=during_write)
@@ -238,12 +242,12 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
         if not root.is_absolute() or '..' in root.parts or root == root.parent:
             raise PermissionError(_DENIED)
         path = root / 'owner-atomic.sqlite3'
-        pinned = _observe_native_atomic_target(path)
+        pinned = _observe_native_atomic_target(path, require_default_owner=True)
         if path.lstat().st_size != 0:
             raise PermissionError(_DENIED)
         db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                              isolation_level=None, timeout=2)
-        if (_observe_native_atomic_target(path) != pinned
+        if (_observe_native_atomic_target(path, require_default_owner=True) != pinned
                 or db.execute('PRAGMA main.journal_mode').fetchone() != ('delete',)):
             raise PermissionError(_DENIED)
         _initialize_disabled_rows(db, subject, salt, verifier, _native_target=(path, pinned))

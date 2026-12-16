@@ -354,7 +354,8 @@ class _StorageFileIdInfo(ctypes.Structure):
 _WIDE_STORAGE_STAT_IDS = sys.version_info >= (3, 12)
 
 
-def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inherited_file_profile=False):
+def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inherited_file_profile=False,
+                                         _require_default_owner=False):
     """Read-only diagnostic bound to an open handle; no effective ACL proof.
 
     Match the identity width used by the supported CPython stat implementation.
@@ -364,6 +365,8 @@ def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inheri
     """
     denied = 'OWNER_STORAGE_DESCRIPTOR_UNAVAILABLE'
     if (type(_strict_profile) is not bool or type(_inherited_file_profile) is not bool
+            or type(_require_default_owner) is not bool
+            or (_require_default_owner and not _strict_profile)
             or (_strict_profile and _inherited_file_profile) or os.name != 'nt'
             or type(path) is not str or '\x00' in path):
         raise PermissionError(denied)
@@ -375,6 +378,8 @@ def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inheri
     _require_windows_fixed_drive(parsed.anchor)
     path = str(parsed)
     before = _storage_descriptor_path_snapshot(path)
+    if _require_default_owner and before[-1][-1] != stat.S_IFDIR:
+        raise PermissionError(denied)
     descriptor, owner, dacl = (ctypes.c_void_p() for _ in range(3))
     pointer = ctypes.POINTER(ctypes.c_void_p)
     try:
@@ -449,7 +454,8 @@ def _inspect_windows_storage_handle_dacl(path, *, _strict_profile=False, _inheri
                 if _strict_profile:
                     profile = _native_profile(
                         owner, dacl, protected=present and bool(flags.value & 0x1000),
-                        directory=before[-1][-1] == stat.S_IFDIR)
+                        directory=before[-1][-1] == stat.S_IFDIR,
+                        **({'require_default_owner': True} if _require_default_owner else {}))
                     if type(profile) is not bool:
                         raise PermissionError(denied)
                 elif _inherited_file_profile:
@@ -566,7 +572,8 @@ def _require_no_restricting_sids(security, token):
         raise PermissionError(denied) from None
 
 
-def _native_profile(owner, dacl, *, protected, directory, inherited_file=False):
+def _native_profile(owner, dacl, *, protected, directory, inherited_file=False,
+                    require_default_owner=False):
     """Inspect live OS-owned pointers before their caller frees the descriptor.
 
     Private Windows adapter, no security mutation, token duplication or SID
@@ -574,6 +581,8 @@ def _native_profile(owner, dacl, *, protected, directory, inherited_file=False):
     False. Never call with untrusted pointer values.
     """
     if (type(inherited_file) is not bool or type(directory) is not bool
+            or type(require_default_owner) is not bool
+            or (require_default_owner and (inherited_file or not directory))
             or (inherited_file and (protected is not False or directory))
             or (not inherited_file and protected is not True)
             or not owner.value or not dacl.value):
@@ -641,6 +650,26 @@ def _native_profile(owner, dacl, *, protected, directory, inherited_file=False):
             user = TokenUser.from_buffer(buffer)
             start = ctypes.addressof(buffer)
             process_sid = sid_bytes(user.sid, bounds=(start + ctypes.sizeof(TokenUser), start + used.value))
+            if require_default_owner:
+                # TokenOwner (4) identifies the owner of newly created objects.
+                # Check before SQLite creates an enrollment journal; do not
+                # change token state or reveal either SID.
+                needed = dword()
+                ctypes.set_last_error(0)
+                if (token_info(token, 4, None, 0, ctypes.byref(needed))
+                        or ctypes.get_last_error() != 122
+                        or not ctypes.sizeof(ptr) <= needed.value <= 65536):
+                    raise PermissionError(denied)
+                owner_buffer = ctypes.create_string_buffer(needed.value)
+                used = dword()
+                if (not token_info(token, 4, owner_buffer, len(owner_buffer), ctypes.byref(used))
+                        or not ctypes.sizeof(ptr) <= used.value <= len(owner_buffer)):
+                    raise PermissionError(denied)
+                start = ctypes.addressof(owner_buffer)
+                default_sid = sid_bytes(ptr.from_buffer(owner_buffer).value,
+                                        bounds=(start + ctypes.sizeof(ptr), start + used.value))
+                if default_sid != process_sid:
+                    return False
         finally:
             if not close(token):
                 raise PermissionError(denied)
