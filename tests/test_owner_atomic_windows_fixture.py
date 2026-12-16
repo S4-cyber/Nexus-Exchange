@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from nexus_exchange import account_vault, owner_atomic_enrollment as enrollment
+from nexus_exchange import owner_enrollment_recovery as recovery
 
 
 @unittest.skipUnless(os.name == 'nt', 'native Windows protected enrollment fixture')
@@ -26,7 +27,13 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
     def test_passphrase_provisioning_mismatched_default_owner(self):
         self._exercise_protected_storage(expect_matching_owner=False, provision=True)
 
-    def _exercise_protected_storage(self, *, expect_matching_owner, provision=False):
+    def test_checkpoint_recovery_matching_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=True, checkpoint=True)
+
+    def test_checkpoint_recovery_mismatched_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=False, checkpoint=True)
+
+    def _exercise_protected_storage(self, *, expect_matching_owner, provision=False, checkpoint=False):
         # Independent token query: the default owner can be a group rather than
         # TokenUser (e.g. elevated CI). Do not change token owner or privileges.
         kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
@@ -103,6 +110,9 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
             phrase = 'synthetic Windows provisioning fixture'
 
             def initialize():
+                if checkpoint:
+                    recovery._provision_recoverable_native_owner(root, subject, phrase)
+                    return None, None
                 if provision:
                     plan = enrollment._prepare_native_enrollment(root, subject)
                     enrollment._provision_disabled_native_owner(plan, phrase)
@@ -134,10 +144,18 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
                 self.assertFalse(path.with_name(path.name + suffix).exists())
             if default_owner == user:
                 before = path.read_bytes()
-                enrollment._reconcile_precreated_native_file(root, subject, salt, verifier)
+                if checkpoint:
+                    stored = root / 'owner-atomic.plan.dpapi'
+                    original = stored.read_bytes()
+                    self.assertTrue(original)
+                    self.assertIsNone(recovery._review_recoverable_native_owner(root, subject, phrase))
+                    self.assertEqual(stored.read_bytes(), original)
+                else:
+                    enrollment._reconcile_precreated_native_file(root, subject, salt, verifier)
                 self.assertEqual(path.read_bytes(), before)
                 with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
                     self.assertEqual(db.execute('SELECT revision, enabled FROM owner_epoch').fetchone(), (1, 0))
             else:
+                self.assertFalse((root / 'owner-atomic.plan.dpapi').exists())
                 with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
                     self.assertEqual(db.execute('SELECT name FROM sqlite_master').fetchall(), [])

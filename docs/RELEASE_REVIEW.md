@@ -286,3 +286,46 @@ with 127 passing and 4 native Windows skips using a source subset verified
 against Git blob IDs. Full successor CI and positive native passphrase
 provisioning still require separate evidence. Formal release acceptance
 remains 0 of 42, pending independent review and owner install and recovery.
+
+## 2026-12-16 | Interrupted enrollment review (E19, E31, E36, E38, E40)
+
+### Evidence for 04f1529
+
+On [04f1529](https://github.com/S4-cyber/Nexus-Exchange/commit/04f1529c985edefc6a4fd1ae4476fe5a75c42113),
+the owner reported that both matching-owner fixtures passed in a detached
+Windows checkout, including passphrase provisioning. The two mismatched
+cases skipped there and passed in the [Windows build](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49877878527).
+All four outcomes were therefore observed across two environments. The
+fixtures use temporary storage. They do not enroll a real owner.
+
+Windows passed 3,681 tests with five skips. [Python 3.10 and 3.13](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49877878607)
+each passed 3,585 with 101 skips. The downloaded [unsigned preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49877878527/artifacts/17037382541)
+passed the six-member ZIP audit and strict v3 bundle verification. Its ZIP
+SHA-256 was `d083b4f0acd3ccb5c431ef338a7bbcc3e0f1ca8a6ed6e1024d6d28ea0b26bb0c`.
+These results predate the new checkpoint path.
+
+### Trusted offline recovery candidate
+
+- A separately authenticated coordinator with exclusive access may prepare a
+  disabled enrollment in a dedicated protected directory. The database must
+  already exist and be empty. The checkpoint path must be unused.
+- The coordinator exclusively creates `owner-atomic.plan.dpapi`, protects
+  the salt and a binding to the subject and observed files through the existing
+  Windows vault primitive, flushes and syncs the file, closes it and verifies
+  it before writing SQLite. The checkpoint contains no passphrase or verifier.
+- If the operation ends without confirmation, preserve the original database
+  and checkpoint. A separate review reads both files without initializing,
+  repairing, re-enrolling or enabling the owner. Use the same Windows identity,
+  independently established subject and original directory spelling. Changed
+  file identities or a different interpreter representation of those identities
+  can prevent recovery. Do not regenerate missing records or silently retry.
+- Review confirms only the exact initial disabled state. A partial file,
+  unavailable protection, or inconclusive observation requires manual review.
+  File observations and sync calls cannot prove uninterrupted protection,
+  power-loss durability or resistance to privileged rollback.
+
+The new coordinator is private and has no desktop login or Governor activation
+path. The Windows restart test exercises actual DPAPI and SQLite in separate
+processes with simulated ACL observations. The native checkpoint fixtures
+exercise actual Windows permission checks on temporary storage. Report their
+results separately. Formal acceptance remains 0 of 42.

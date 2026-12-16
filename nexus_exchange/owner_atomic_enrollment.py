@@ -366,6 +366,28 @@ def _prepare_native_enrollment(directory, subject):
         raise PermissionError(_DENIED) from None
 
 
+def _plan_verifier(plan, passphrase):
+    if (type(plan) is not _NativeEnrollmentPlan or type(plan.pin) is not tuple
+            or not plan.pin or type(plan.salt) is not bytes or len(plan.salt) != 32):
+        raise PermissionError(_DENIED)
+    return owner_passphrase._derive(owner_passphrase._inputs(plan.subject, passphrase), plan.salt)
+
+
+def _review_disabled_native_owner(plan, passphrase):
+    """One read-only review after an uncertain commit. Never use for login.
+
+    The caller must independently authenticate the owner, retain the original
+    plan privately and hold exclusive access to the protected storage.
+    No retry, repair, credential export, activation or action authorization.
+    """
+    try:
+        verifier = _plan_verifier(plan, passphrase)
+        _reconcile_precreated_native_file(plan.directory, plan.subject, plan.salt,
+                                          verifier, _expected_pin=plan.pin)
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+
+
 def _provision_disabled_native_owner(plan, passphrase):
     """Perform one offline write and confirm the initial state on a fresh reader.
 
@@ -374,11 +396,7 @@ def _provision_disabled_native_owner(plan, passphrase):
     Never retry, replace, activate, issue a login or use this for sign-in.
     """
     try:
-        if (type(plan) is not _NativeEnrollmentPlan or type(plan.pin) is not tuple
-                or not plan.pin or type(plan.salt) is not bytes or len(plan.salt) != 32):
-            raise PermissionError(_DENIED)
-        secret = owner_passphrase._inputs(plan.subject, passphrase)
-        verifier = owner_passphrase._derive(secret, plan.salt)
+        verifier = _plan_verifier(plan, passphrase)
         # Each wrapper must compare its first observation to the original
         # plan, including across derivation and the writer-to-reader gap.
         _initialize_precreated_native_file(plan.directory, plan.subject, plan.salt,

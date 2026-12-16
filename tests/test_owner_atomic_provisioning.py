@@ -130,9 +130,7 @@ class AtomicProvisioningTests(TestCase):
             with self.assertRaises(PermissionError):
                 enrollment._provision_disabled_native_owner(plan, self.phrase)
         before = self.path.read_bytes()
-        verifier = owner_passphrase._derive(self.phrase.encode(), plan.salt)
-        enrollment._reconcile_precreated_native_file(self.root, self.subject, plan.salt,
-                                                      verifier, _expected_pin=plan.pin)
+        self.assertIsNone(enrollment._review_disabled_native_owner(plan, self.phrase))
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_uncertain_writer_result_requires_separate_read_only_reconciliation(self):
@@ -155,7 +153,51 @@ class AtomicProvisioningTests(TestCase):
                 enrollment._provision_disabled_native_owner(plan, self.phrase)
         self.assertEqual(attempts, ['write'])
         before = self.path.read_bytes()
-        verifier = owner_passphrase._derive(self.phrase.encode(), plan.salt)
-        enrollment._reconcile_precreated_native_file(self.root, self.subject, plan.salt,
-                                                      verifier, _expected_pin=plan.pin)
+        self.assertIsNone(enrollment._review_disabled_native_owner(plan, self.phrase))
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_independent_review_rejects_wrong_phrase_and_identical_copy(self):
+        plan = self.prepare()
+        enrollment._provision_disabled_native_owner(plan, self.phrase)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+            enrollment._review_disabled_native_owner(plan, self.phrase + ' wrong')
+        self.assertEqual(self.path.read_bytes(), before)
+        self.path.rename(self.root / 'original')
+        self.path.write_bytes(before)
+        with self.assertRaises(PermissionError):
+            enrollment._review_disabled_native_owner(plan, self.phrase)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_independent_review_fails_once_without_entering_writer(self):
+        plan = self.prepare()
+        enrollment._provision_disabled_native_owner(plan, self.phrase)
+        before = self.path.read_bytes()
+        modes = []
+
+        def fail_reader(database, **kwargs):
+            modes.append(database.partition('?')[2])
+            raise sqlite3.OperationalError('synthetic interrupted reader')
+
+        with mock.patch.object(sqlite3, 'connect', fail_reader):
+            with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                enrollment._review_disabled_native_owner(plan, self.phrase)
+        self.assertEqual(modes, ['mode=ro'])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_invalid_plan_never_opens_sqlite_or_derives_a_verifier(self):
+        from dataclasses import replace
+
+        plan = self.prepare()
+        def unexpected(*args, **kwargs):
+            self.fail('invalid plan reached derivation or SQLite')
+
+        with mock.patch.object(owner_passphrase, '_derive', unexpected), \
+                mock.patch.object(sqlite3, 'connect', unexpected):
+            for bad in (None, replace(plan, pin=()), replace(plan, salt=b''),
+                        replace(plan, pin=list(plan.pin)), replace(plan, subject='')):
+                for entry in (enrollment._provision_disabled_native_owner,
+                              enrollment._review_disabled_native_owner):
+                    with self.subTest(method=entry.__name__), self.assertRaisesRegex(
+                            PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                        entry(bad, self.phrase)
