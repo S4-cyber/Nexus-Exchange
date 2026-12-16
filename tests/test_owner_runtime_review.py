@@ -305,3 +305,41 @@ class OwnerRuntimeReviewTests(TestCase):
         self.assertFalse(self.guard._owner_review_busy)
         with self.assertRaises(PermissionError):
             self.confirm(token)
+
+    def test_atomic_checkpoint_appearing_inside_authentication_denies_without_claim(self):
+        self.provision()
+        self.guard.resume()
+        checkpoint = self.root / 'owner-atomic.plan.dpapi'
+
+        def introduce_checkpoint():
+            checkpoint.write_bytes(b'synthetic recovery record')
+            return self.identity()
+
+        with self.assertRaises(PermissionError):
+            self.guard.start_owner_review(introduce_checkpoint)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        self.assertFalse(self.epoch.login_is_claimed(
+            self.subject, expected=2, login=self.login))
+        self.assertEqual(checkpoint.read_bytes(), b'synthetic recovery record')
+
+    def test_atomic_checkpoint_appearing_at_confirmation_return_invalidates_session(self):
+        self.start()
+        token = self.guard.prepare_owner_review(self.scope)
+        coordinator = self.guard._owner_review
+        confirm = coordinator.confirm
+        checkpoint = self.root / 'owner-atomic.plan.dpapi'
+
+        def introduce_checkpoint(*args, **kwargs):
+            result = confirm(*args, **kwargs)
+            checkpoint.write_bytes(b'synthetic recovery record')
+            return result
+
+        with patch.object(coordinator, 'confirm', side_effect=introduce_checkpoint):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+        self.assertEqual(checkpoint.read_bytes(), b'synthetic recovery record')
+        with self.assertRaises(PermissionError):
+            self.confirm(token)

@@ -33,7 +33,22 @@ class OwnerRuntimeReview:
         finally:
             self._owner_review_busy = False
 
+    def _require_legacy_review_layout(self):
+        """Refuse ambiguous legacy/atomic storage; never migrate or repair."""
+        try:
+            for name in ('owner-atomic.sqlite3', 'owner-atomic.sqlite3-journal',
+                         'owner-atomic.sqlite3-wal', 'owner-atomic.sqlite3-shm',
+                         'owner-atomic.plan.dpapi'):
+                try:
+                    (self._directory / name).lstat()
+                except FileNotFoundError:
+                    continue
+                raise PermissionError(_DENIED)
+        except (OSError, ValueError):
+            raise PermissionError(_DENIED) from None
+
     def _check_owner_review(self, coordinator):
+        self._require_legacy_review_layout()
         if self._owner_review is not coordinator or self._faulted or self.is_set():
             raise PermissionError(_DENIED)
 
@@ -61,6 +76,7 @@ class OwnerRuntimeReview:
         with self._owner_review_operation():
             self._owner_review = None
             try:
+                self._require_legacy_review_layout()
                 path = self._directory / OWNER_AUTHORIZATION_DB
                 epoch = OwnerAuthorizationEpoch(path)
 
@@ -73,9 +89,11 @@ class OwnerRuntimeReview:
                 storage_pin = observe()
 
                 def observed_identity():
+                    self._require_legacy_review_layout()
                     if observe() != storage_pin:
                         raise PermissionError(_DENIED)
                     value = identity()
+                    self._require_legacy_review_layout()
                     if observe() != storage_pin:
                         raise PermissionError(_DENIED)
                     return value
@@ -119,6 +137,7 @@ class OwnerRuntimeReview:
                     raise PermissionError(_DENIED)
                 self._check_owner_review(marker)
                 def observed_identity():
+                    self._require_legacy_review_layout()
                     if self._owner_review_store_snapshot() != storage_pin:
                         raise PermissionError(_DENIED)
                     return identity
@@ -135,6 +154,7 @@ class OwnerRuntimeReview:
             if coordinator is None:
                 raise PermissionError(_DENIED)
             try:
+                self._check_owner_review(coordinator)
                 result = operation(coordinator)
                 self._check_owner_review(coordinator)
                 coordinator.require_current()

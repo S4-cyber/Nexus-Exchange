@@ -266,3 +266,34 @@ class OwnerRuntimePassphraseTests(TestCase):
                 self.assertIsNone(self.runtime._owner_review)
                 self.assertFalse(self.runtime._owner_review_busy)
         self.assertFalse(self.start()['external_authority'])
+
+    def test_atomic_artifacts_deny_legacy_login_before_passphrase_derivation(self):
+        self.provision()
+        for name in ('owner-atomic.sqlite3', 'owner-atomic.sqlite3-journal',
+                     'owner-atomic.sqlite3-wal', 'owner-atomic.sqlite3-shm',
+                     'owner-atomic.plan.dpapi'):
+            with self.subTest(name=name):
+                artifact = self.root / name
+                artifact.write_bytes(b'synthetic atomic layout marker')
+                with patch.object(owner_passphrase, '_derive') as derive:
+                    with self.assertRaises(PermissionError):
+                        self.start()
+                    derive.assert_not_called()
+                self.assertIsNone(self.runtime._owner_review)
+                self.assertFalse(self.runtime._owner_review_busy)
+                self.assertEqual(artifact.read_bytes(), b'synthetic atomic layout marker')
+                artifact.unlink()
+        self.assertFalse(self.start()['dispatch_enabled'])
+
+    def test_ambiguous_atomic_marker_blocks_preview_and_preserves_artifact(self):
+        self.provision()
+        self.start()
+        token = self.runtime.prepare_owner_review(self.scope)
+        marker = self.root / 'owner-atomic.plan.dpapi'
+        marker.mkdir()
+        with self.assertRaises(PermissionError):
+            self.runtime.confirm_owner_review(token, scope=self.scope, confirmed=True)
+        self.assertTrue(marker.is_dir())
+        self.assertIsNone(self.runtime._owner_review)
+        self.assertFalse(self.runtime._owner_review_busy)
+        self.runtime.logout_owner_review()
