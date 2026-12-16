@@ -88,6 +88,8 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
     protected storage and the original expected inputs. Never use this as an
     authentication decision, retry signal, or proof against database rollback.
     No writes, recovery of missing credentials, or secret material returned.
+    A same-connection data version comparison detects observed concurrent
+    commits, not changes after the final observation or file replacement.
     """
     started = False
     try:
@@ -101,6 +103,10 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
                 or not databases[0][2]):
             raise PermissionError(_DENIED)
         _configure_owner_connection(db, write=False, denied=_DENIED)
+        version = db.execute('PRAGMA main.data_version').fetchone()
+        if (type(version) is not tuple or len(version) != 1
+                or type(version[0]) is not int or version[0] < 0):
+            raise PermissionError(_DENIED)
         db.execute('BEGIN')
         started = True
         if (not db.in_transaction
@@ -122,7 +128,8 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
                               ).fetchone() != (0,)):
             raise PermissionError(_DENIED)
         db.execute('COMMIT')
-        if db.in_transaction:
+        if (db.in_transaction
+                or db.execute('PRAGMA main.data_version').fetchone() != version):
             raise PermissionError(_DENIED)
         started = False
     except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
