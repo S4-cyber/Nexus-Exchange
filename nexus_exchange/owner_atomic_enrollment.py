@@ -223,6 +223,30 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
                 raise PermissionError(_DENIED) from None
 
 
+def _require_bounded_initial_header(path):
+    """Admit only a small, complete rollback-format initial database header."""
+    import os
+
+    with path.open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if not 512 <= size <= 1024 * 1024:
+            raise PermissionError(_DENIED)
+        header = stream.read(100)
+        if os.fstat(stream.fileno()).st_size != size:
+            raise PermissionError(_DENIED)
+    if (len(header) != 100 or header[:16] != b'SQLite format 3\x00'
+            or header[18:20] != b'\x01\x01'):
+        raise PermissionError(_DENIED)
+    page_size = int.from_bytes(header[16:18], 'big')
+    if page_size == 1:
+        page_size = 65536
+    pages = int.from_bytes(header[28:32], 'big')
+    if (not 512 <= page_size <= 65536 or page_size & (page_size - 1)
+            or not pages or pages * page_size != size
+            or header[24:28] != header[92:96]):
+        raise PermissionError(_DENIED)
+
+
 def _reconcile_precreated_native_file(directory, subject, salt, verifier):
     """Inspect exact initial disabled enrollment, never repair or authorize.
 
@@ -246,11 +270,8 @@ def _reconcile_precreated_native_file(directory, subject, salt, verifier):
         pinned = _observe_native_atomic_target(path)
         # WAL read-only connections may still create sidecars. Reject WAL
         # header versions before SQLite opens the file. No immutable bypass.
-        with path.open('rb') as stream:
-            header = stream.read(100)
-        if (len(header) != 100 or header[:16] != b'SQLite format 3\x00'
-                or header[18:20] != b'\x01\x01'
-                or _observe_native_atomic_target(path) != pinned):
+        _require_bounded_initial_header(path)
+        if _observe_native_atomic_target(path) != pinned:
             raise PermissionError(_DENIED)
         db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True,
                              isolation_level=None, timeout=2)

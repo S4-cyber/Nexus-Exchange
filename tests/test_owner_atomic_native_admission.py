@@ -201,3 +201,44 @@ class NativeAtomicAdmissionTests(TestCase):
                         entrypoint(root)
                 connect.assert_not_called()
             self.assertEqual(path.read_bytes(), b'')
+
+
+    def test_initial_header_bounds_and_page_sizes(self):
+        for size in (512, 4096, 65536):
+            with self.subTest(size=size), TemporaryDirectory() as root:
+                path = Path(root) / 'owner-atomic.sqlite3'
+                with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                    db.execute(f'PRAGMA page_size={size}')
+                    enrollment._initialize_disabled_rows(
+                        db, self.subject, self.salt, self.verifier)
+                before = path.read_bytes()
+                enrollment._require_bounded_initial_header(path)
+                self.assertEqual(path.read_bytes(), before)
+                mutations = (
+                    before + b'\0',
+                    before[:-1],
+                    before[:28] + b'\0' * 4 + before[32:],
+                    before[:92] + bytes([before[92] ^ 1]) + before[93:],
+                    before[:16] + b'\x00\x03' + before[18:],
+                    before + b'\0' * (1024 * 1024),
+                )
+                for body in mutations:
+                    path.write_bytes(body)
+                    with self.assertRaises(PermissionError):
+                        enrollment._require_bounded_initial_header(path)
+                    self.assertEqual(path.read_bytes(), body)
+
+    def test_reconcile_rejects_incomplete_initial_file_before_sqlite(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            with mock.patch.object(enrollment, '_observe_native_atomic_target', return_value=('pin',)):
+                self.initialize(root)
+                before = path.read_bytes()
+                with mock.patch.object(enrollment.sqlite3, 'connect') as connect:
+                    for body in (before[:-1], before + b'\0', before + b'\0' * (1024 * 1024)):
+                        path.write_bytes(body)
+                        with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                            self.reconcile(root)
+                        self.assertEqual(path.read_bytes(), body)
+                    connect.assert_not_called()
