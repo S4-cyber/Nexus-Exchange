@@ -223,3 +223,66 @@ Native Windows archive identity regression restored on [f6736e6](https://github.
 ### Exact checkout scope (optional, recommended for release review)
 
 In addition to the archive and manifest SHA-256 pins, supply all five independently obtained CI identifiers: `--expected-tree`, `--expected-run-id`, `--expected-run-attempt`, `--expected-checkout-commit`, and `--expected-event` (for example `pull_request`). Obtain the checkout commit from the CI job, not merely the PR head; compare its tree against the reviewed head independently. The receipt field `exact_checkout_pins_checked` is true only when all five pins match and the expected packaged smoke declarations are present. It does not prove smoke execution, publisher authenticity, independent security review, or release acceptance. Existing no-scope and three-pin invocations continue to work.
+
+## 2026-12-16 | Owner provisioning and Windows archive verification
+
+The [review head e9f5dbd](https://github.com/S4-cyber/Nexus-Exchange/commit/e9f5dbd5570b01449deb216d82e33e05be9eb83d)
+and its PR checkout `5eeaa89275b00208cda309cd8d74265772687499` share tree
+`85f2a2d6a02ec68d928f0e37dbaf84ec7ea94e59`. The matching-default-owner
+fixture passed on an owner-reported Windows run. The mismatched-owner fixture
+passed on [hosted Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49874977267).
+Each environment skipped the other case. These results cover the original
+temporary-file fixture only. Hosted Windows passed 3,669 tests with 4 skipped.
+[Python 3.10 and 3.13](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49874976521)
+each passed 3,574 tests with 99 skipped.
+
+### E19, E31, E36, E38 | Disabled first enrollment
+
+The private offline coordinator prepares a fresh 32-byte salt and records the
+identity of an empty precreated file and its parents. It uses the existing
+passphrase policy and scrypt derivation, writes the initial disabled rows in
+one transaction and checks those rows on a fresh read-only connection. Both
+opens must match the original file observation. A failed write or confirmation
+can leave a complete disabled record. Do not retry or remove the file.
+An independently authenticated coordinator must preserve the original plan
+privately before writing and use the original subject, salt, independently
+rederived verifier and `_expected_pin=plan.pin` for separate read-only review.
+
+The plan holds no passphrase or verifier. It cannot establish identity or
+authorize an action. Dedicated protected storage and exclusive access are
+caller prerequisites. Durable plan retention across crashes, trusted OS
+provisioning, activation, runtime integration, and authenticated Governor
+admission remain outstanding. The existing runtime stores are unchanged.
+
+### E37, E38, E40 | Verify a recovery preview before extraction
+
+The standalone verifier previously rejected current v3 bundles. It now
+checks the declared smoke sequence for each supported version even when
+optional checkout pins are omitted. Pass `--require-recovery-smoke` for
+current Windows builds. This requires the v3 recovery step between the
+fixture process check and Genesis. A valid v2 archive can still be audited
+without that flag. Check actual execution separately in the workflow log.
+
+The corrected verifier checked all six members of the
+[unsigned e9f5dbd archive](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49874977267/artifacts/17036276855)
+using the following independently obtained pins. Run this example only for
+that artifact, from the updated source checkout.
+
+```powershell
+python -m tools.preview_zip_audit .\NexusExchange-Windows-x64-preview.zip `
+  --zip-sha256 b0b42ce8d6ae3a774fac945360b18d825282510b30020846150d305200adf802 `
+  --manifest-sha256 af3152b00c5233287810119e9d14e6ec05d71c1f3f44e7ae064d2d0be358b0f7 `
+  --expected-tree 85f2a2d6a02ec68d928f0e37dbaf84ec7ea94e59 `
+  --expected-run-id 49874977267 --expected-run-attempt 1 `
+  --expected-checkout-commit 5eeaa89275b00208cda309cd8d74265772687499 `
+  --expected-event pull_request --require-recovery-smoke
+```
+
+Verified executable SHA-256 was
+`54193b86ba97a71011b17af7eed5e4b283fa3f6bf61b162aaf9352107c50425d`.
+The audit ran without extraction or execution. The earlier artifact predates
+the new provisioning coordinator. Local Python 3.13 ran 131 focused tests
+with 127 passing and 4 native Windows skips using a source subset verified
+against Git blob IDs. Full successor CI and positive native passphrase
+provisioning still require separate evidence. Formal release acceptance
+remains 0 of 42, pending independent review and owner install and recovery.

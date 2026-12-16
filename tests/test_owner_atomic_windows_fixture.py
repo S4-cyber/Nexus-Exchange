@@ -20,7 +20,13 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
     def test_real_protected_storage_mismatched_default_owner(self):
         self._exercise_protected_storage(expect_matching_owner=False)
 
-    def _exercise_protected_storage(self, *, expect_matching_owner):
+    def test_passphrase_provisioning_matching_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=True, provision=True)
+
+    def test_passphrase_provisioning_mismatched_default_owner(self):
+        self._exercise_protected_storage(expect_matching_owner=False, provision=True)
+
+    def _exercise_protected_storage(self, *, expect_matching_owner, provision=False):
         # Independent token query: the default owner can be a group rather than
         # TokenUser (e.g. elevated CI). Do not change token owner or privileges.
         kernel = ctypes.WinDLL('kernel32.dll', winmode=0x800, use_last_error=True)
@@ -94,17 +100,27 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
             self.assertIs(account_vault._inspect_windows_storage_handle_dacl(
                 str(path), _strict_profile=True), True)
             subject, salt, verifier = 'a' * 32, bytes(32), bytes(range(32))
+            phrase = 'synthetic Windows provisioning fixture'
+
+            def initialize():
+                if provision:
+                    plan = enrollment._prepare_native_enrollment(root, subject)
+                    enrollment._provision_disabled_native_owner(plan, phrase)
+                    return plan.salt, enrollment.owner_passphrase._derive(phrase.encode(), plan.salt)
+                enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
+                return salt, verifier
+
             # Wrap, do not replace, native inspection. A matching token must
             # reach the real journal profile; a mismatched token must deny
             # before SQLite opens the initial file.
             with mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl',
                                    wraps=account_vault._inspect_windows_storage_handle_dacl) as inspect:
                 if default_owner == user:
-                    enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
+                    salt, verifier = initialize()
                 else:
                     with mock.patch.object(enrollment.sqlite3, 'connect', wraps=sqlite3.connect) as connect:
                         with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
-                            enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
+                            initialize()
                         connect.assert_not_called()
                 self.assertIn(mock.call(str(root), _strict_profile=True, _require_default_owner=True),
                               inspect.call_args_list)

@@ -249,6 +249,27 @@ class PreviewBundleTests(unittest.TestCase):
             verify_bundle(self.path,require_security_reports=True,strict_directory=True)
         extra.rmdir()
 
+    def test_packaged_recovery_writer_round_trips_through_standalone_zip_audit(self):
+        from zipfile import ZipFile, ZIP_DEFLATED
+        from tools.preview_zip_audit import audit_zip
+
+        self.security_files()
+        manifest = self.write(require_security_reports=True, recovery_smoke=True)
+        with TemporaryDirectory() as out:
+            path = Path(out) / "preview.zip"
+            with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+                for member in self.path.iterdir():
+                    archive.write(member, member.name)
+            receipt = audit_zip(path, zip_sha256=sha256(path.read_bytes()).hexdigest(),
+                manifest_sha256=manifest["manifest_sha256"], expected_tree="b"*40,
+                expected_run_id=123, expected_run_attempt=1,
+                expected_checkout_commit="a"*40, expected_event="pull_request")
+            self.assertIs(receipt["exact_checkout_pins_checked"], True)
+            self.assertIs(receipt["recovery_smoke_declared"], True)
+            self.assertEqual(receipt["verified_members"], 6)
+            self.assertIs(receipt["release_accepted"], False)
+            self.assertIs(receipt["external_authority"], False)
+
     def test_dedicated_recovery_bundle_and_strict_policy(self):
         self.security_files()
         value=self.write(require_security_reports=True,recovery_smoke=True)

@@ -1,4 +1,4 @@
-"""Audit an unsigned v2 preview ZIP against independently obtained CI pins.
+"""Audit an unsigned v2 or v3 preview ZIP against independently obtained CI pins.
 
 No extraction, execution, network access, signature or release authority.
 This is a byte-consistency check, not a replacement for preview_bundle's
@@ -150,28 +150,45 @@ def _expected_checkout(expected, expected_checkout_commit, expected_event):
     return expected_checkout_commit, expected_event
 
 
-def _check_checkout(build, manifest, expected_checkout):
+def _check_checkout(build, expected_checkout):
     if expected_checkout is None:
         return False
     if (build['checkout_commit'], build['event']) != expected_checkout:
         raise ValueError('preview checkout scope mismatch')
-    if manifest.get('packaged_smoke_steps') != [
-            'self-test', 'gui-self-test', 'fixture-process-self-test', 'genesis-self-test']:
-        raise ValueError('preview packaged smoke declarations mismatch')
     return True
+
+
+def _check_smoke_declarations(manifest, require_recovery_smoke):
+    """Verify the producer's versioned sequence even without checkout pins."""
+    version = manifest.get('format')
+    if version not in ('nexus-windows-preview-bundle-v2', 'nexus-windows-preview-bundle-v3'):
+        raise ValueError('unsupported preview format')
+    recovery = version == 'nexus-windows-preview-bundle-v3'
+    if require_recovery_smoke and not recovery:
+        raise ValueError('dedicated recovery declaration required')
+    steps = ['self-test', 'gui-self-test', 'fixture-process-self-test']
+    if recovery:
+        steps.append('recovery-self-test')
+    steps.append('genesis-self-test')
+    if manifest.get('packaged_smoke_steps') != steps:
+        raise ValueError('preview packaged smoke declarations mismatch')
+    return recovery
 
 
 def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
               expected_run_id=None, expected_run_attempt=None,
-              expected_checkout_commit=None, expected_event=None):
+              expected_checkout_commit=None, expected_event=None, require_recovery_smoke=False):
     """Check trusted digest pins and, optionally, an entire expected CI scope.
 
     Obtain scope pins independently of the downloaded archive. A tree pin
     permits a PR merge checkout only when its reviewed source tree matches.
     Supply both checkout commit and event in addition to the three existing pins
-    to check exact CI scope and the declared packaged smoke sequence. This
+    to check exact CI scope. The declared smoke sequence must match the
+    manifest version. Only v3 declares the dedicated recovery check. This
     does not establish actual smoke execution, publisher identity or release acceptance.
     """
+    if type(require_recovery_smoke) is not bool:
+        raise ValueError('explicit recovery policy required')
     _hex(zip_sha256, 64)
     _hex(manifest_sha256, 64)
     expected = (expected_tree, expected_run_id, expected_run_attempt)
@@ -241,7 +258,6 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
                     metadata[name] = bytes(retained)
         manifest = _decode(metadata['PREVIEW.json'], 'manifest_sha256')
         if (manifest['manifest_sha256'] != manifest_sha256
-                or manifest.get('format') != 'nexus-windows-preview-bundle-v2'
                 or manifest.get('kind') != 'UNSIGNED_PORTABLE_PREVIEW'
                 or manifest.get('platform') != 'windows-x64'
                 or any(manifest.get(k) is not False for k in ('signed', 'publisher_authenticated',
@@ -250,7 +266,8 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
         build = _build_identity(manifest.get('build'))
         if check_build and (build['checkout_tree'], build['run_id'], build['run_attempt']) != expected:
             raise ValueError('preview build scope mismatch')
-        exact_checkout_checked = _check_checkout(build, manifest, expected_checkout)
+        exact_checkout_checked = _check_checkout(build, expected_checkout)
+        recovery = _check_smoke_declarations(manifest, require_recovery_smoke)
         exe = refs['NexusExchange.exe']
         if (manifest.get('executable') != dict(name='NexusExchange.exe', **exe)
                 or metadata['SHA256.txt'] != (exe['sha256'] + '\n').encode('ascii')):
@@ -273,6 +290,7 @@ def audit_zip(path, *, zip_sha256, manifest_sha256, expected_tree=None,
     return dict(zip_sha256=zip_sha256, manifest_sha256=manifest_sha256,
                 executable_sha256=exe['sha256'], build=build, build_pins_checked=check_build,
                 exact_checkout_pins_checked=exact_checkout_checked,
+                recovery_smoke_declared=recovery,
                 verified_members=len(NAMES), release_accepted=False, external_authority=False)
 
 
@@ -286,6 +304,8 @@ def main():
     parser.add_argument('--expected-run-attempt', type=int)
     parser.add_argument('--expected-checkout-commit')
     parser.add_argument('--expected-event')
+    parser.add_argument('--require-recovery-smoke', action='store_true',
+                        help='Require the v3 packaged recovery check declaration')
     args = parser.parse_args()
     try:
         receipt = audit_zip(args.archive, zip_sha256=args.zip_sha256,
@@ -293,7 +313,8 @@ def main():
                             expected_run_id=args.expected_run_id,
                             expected_run_attempt=args.expected_run_attempt,
                             expected_checkout_commit=args.expected_checkout_commit,
-                            expected_event=args.expected_event)
+                            expected_event=args.expected_event,
+                            require_recovery_smoke=args.require_recovery_smoke)
     except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, RecursionError, MemoryError):
         parser.exit(1, 'Preview archive audit failed.\n')
     print(json.dumps(receipt, sort_keys=True))

@@ -1,13 +1,16 @@
 """Offline candidate for single-file, disabled-only first enrollment.
 
-Not a migration, authentication mechanism, or runtime authority store. The
-trusted caller must independently establish owner identity, exclusive access,
-OS-protected local storage, and generate the salt and verifier. This primitive
-accepts an already-open private connection; it never opens or selects a path.
-Existing production stores and runtime admission are intentionally unchanged.
+The trusted caller must independently establish owner identity, exclusive
+access and OS-protected local storage. The native coordinator binds a fresh
+salt and the existing passphrase policy to one precreated empty file. Existing
+runtime stores and admission remain separate. No migration or role activation.
 """
 import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from secrets import token_bytes
 
+from . import owner_passphrase
 from .owner_authorization_epoch import (
     _SCHEMA as _EPOCH_SCHEMA, _LOGIN_SCHEMA, _bounded_owner_schema,
     _configure_owner_connection, _subject,
@@ -220,7 +223,7 @@ def _observe_native_atomic_target(path, *, during_write=False, require_default_o
     return before
 
 
-def _initialize_precreated_native_file(directory, subject, salt, verifier):
+def _initialize_precreated_native_file(directory, subject, salt, verifier, *, _expected_pin=None):
     """Offline admission for an independently provisioned empty protected file.
 
     Trusted owner coordinator only. Requires exclusive access and independently
@@ -230,8 +233,6 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
     A denied result after commit may leave a complete disabled enrollment.
     Never automatically retry or delete the target.
     """
-    from pathlib import Path
-
     db = None
     try:
         _subject(subject)
@@ -243,7 +244,8 @@ def _initialize_precreated_native_file(directory, subject, salt, verifier):
             raise PermissionError(_DENIED)
         path = root / 'owner-atomic.sqlite3'
         pinned = _observe_native_atomic_target(path, require_default_owner=True)
-        if path.lstat().st_size != 0:
+        if ((_expected_pin is not None and pinned != _expected_pin)
+                or path.lstat().st_size != 0):
             raise PermissionError(_DENIED)
         db = sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                              isolation_level=None, timeout=2)
@@ -289,7 +291,7 @@ def _require_bounded_initial_header(path):
         raise PermissionError(_DENIED)
 
 
-def _reconcile_precreated_native_file(directory, subject, salt, verifier):
+def _reconcile_precreated_native_file(directory, subject, salt, verifier, *, _expected_pin=None):
     """Inspect exact initial disabled enrollment, never repair or authorize.
 
     Requires independently authenticated owner, original expected inputs and
@@ -297,8 +299,6 @@ def _reconcile_precreated_native_file(directory, subject, salt, verifier):
     do not delete sidecars, create files, or retry. Observations do not prove
     continuous handle binding or rollback resistance.
     """
-    from pathlib import Path
-
     db = None
     try:
         _subject(subject)
@@ -310,6 +310,8 @@ def _reconcile_precreated_native_file(directory, subject, salt, verifier):
             raise PermissionError(_DENIED)
         path = root / 'owner-atomic.sqlite3'
         pinned = _observe_native_atomic_target(path)
+        if _expected_pin is not None and pinned != _expected_pin:
+            raise PermissionError(_DENIED)
         # WAL read-only connections may still create sidecars. Reject WAL
         # header versions before SQLite opens the file. No immutable bypass.
         _require_bounded_initial_header(path)
@@ -333,3 +335,55 @@ def _reconcile_precreated_native_file(directory, subject, salt, verifier):
                 db.close()
             except sqlite3.Error:
                 raise PermissionError(_DENIED) from None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _NativeEnrollmentPlan:
+    """Private pre-write observations. Never use a plan as proof of identity."""
+    directory: Path
+    subject: str
+    pin: tuple
+    salt: bytes
+
+
+def _prepare_native_enrollment(directory, subject):
+    """Observe a dedicated, protected empty target before collecting a phrase.
+
+    The trusted offline caller must retain the original plan independently
+    for any subsequent reconciliation. No passphrase or verifier in the plan.
+    """
+    try:
+        _subject(subject)
+        root = Path(directory)
+        if not root.is_absolute() or '..' in root.parts or root == root.parent:
+            raise PermissionError(_DENIED)
+        path = root / 'owner-atomic.sqlite3'
+        pin = _observe_native_atomic_target(path, require_default_owner=True)
+        if path.lstat().st_size != 0:
+            raise PermissionError(_DENIED)
+        return _NativeEnrollmentPlan(root, subject, pin, token_bytes(32))
+    except (OSError, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+
+
+def _provision_disabled_native_owner(plan, passphrase):
+    """Perform one offline write and confirm the initial state on a fresh reader.
+
+    Trusted provisioning code only. A denial can follow a durable commit.
+    Preserve the file and original plan for independent read-only review.
+    Never retry, replace, activate, issue a login or use this for sign-in.
+    """
+    try:
+        if (type(plan) is not _NativeEnrollmentPlan or type(plan.pin) is not tuple
+                or not plan.pin or type(plan.salt) is not bytes or len(plan.salt) != 32):
+            raise PermissionError(_DENIED)
+        secret = owner_passphrase._inputs(plan.subject, passphrase)
+        verifier = owner_passphrase._derive(secret, plan.salt)
+        # Each wrapper must compare its first observation to the original
+        # plan, including across derivation and the writer-to-reader gap.
+        _initialize_precreated_native_file(plan.directory, plan.subject, plan.salt,
+                                           verifier, _expected_pin=plan.pin)
+        _reconcile_precreated_native_file(plan.directory, plan.subject, plan.salt,
+                                          verifier, _expected_pin=plan.pin)
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None

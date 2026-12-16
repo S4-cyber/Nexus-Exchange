@@ -77,6 +77,43 @@ class PreviewZipAuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'archive digest mismatch'):
             self.audit('0'*64)
 
+    def test_only_v3_can_satisfy_required_recovery_declaration(self):
+        pin = self.write_zip()
+        self.assertIs(self.audit(pin)['recovery_smoke_declared'], False)
+        with self.assertRaisesRegex(ValueError, 'dedicated recovery'):
+            audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                      require_recovery_smoke=True)
+        manifest = json.loads(self.members['PREVIEW.json'])
+        del manifest['manifest_sha256']
+        manifest['format'] = 'nexus-windows-preview-bundle-v3'
+        manifest['packaged_smoke_steps'].insert(-1, 'recovery-self-test')
+        self.members['PREVIEW.json'] = report(manifest, 'manifest_sha256')
+        self.manifest_pin = json.loads(self.members['PREVIEW.json'])['manifest_sha256']
+        pin = self.write_zip()
+        result = audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                           require_recovery_smoke=True)
+        self.assertIs(result['recovery_smoke_declared'], True)
+        self.assertIs(result['exact_checkout_pins_checked'], False)
+        for bad in (1, None, 'true'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                audit_zip(self.path, zip_sha256=pin, manifest_sha256=self.manifest_pin,
+                          require_recovery_smoke=bad)
+
+    def test_wrong_version_or_resealed_smoke_sequence_denies_without_checkout_pins(self):
+        original = json.loads(self.members['PREVIEW.json'])
+        del original['manifest_sha256']
+        old = original['packaged_smoke_steps']
+        new = old[:-1] + ['recovery-self-test', old[-1]]
+        for version, steps in ((2, new), (3, old), (3, None), (3, new[::-1]),
+                               (3, new + ['recovery-self-test']), (4, new)):
+            with self.subTest(version=version, steps=steps):
+                manifest = dict(original, format=f'nexus-windows-preview-bundle-v{version}',
+                                packaged_smoke_steps=steps)
+                self.members['PREVIEW.json'] = report(manifest, 'manifest_sha256')
+                self.manifest_pin = json.loads(self.members['PREVIEW.json'])['manifest_sha256']
+                with self.assertRaises(ValueError):
+                    self.audit(self.write_zip())
+
     def test_wrong_manifest_pin_denies(self):
         pin = self.write_zip()
         with self.assertRaises(ValueError):
