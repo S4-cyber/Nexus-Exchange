@@ -149,3 +149,55 @@ class NativeAtomicAdmissionTests(TestCase):
                 with self.assertRaises(PermissionError):
                     self.reconcile(root)
                 self.assertEqual(path.read_bytes(), before)
+
+
+    def test_sidecar_observation_distinguishes_absence_from_io_failure(self):
+        import errno
+        import os
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            enrollment._require_absent_atomic_sidecars(path)
+            actual = os.lstat
+            for suffix in ('-journal', '-wal', '-shm'):
+                sidecar = path.with_name(path.name + suffix)
+                sidecar.write_bytes(b'fixture')
+                with self.assertRaises(PermissionError):
+                    enrollment._require_absent_atomic_sidecars(path)
+                self.assertEqual(sidecar.read_bytes(), b'fixture')
+                sidecar.unlink()
+                for error in (PermissionError(errno.EACCES, 'denied'),
+                              OSError(errno.EIO, 'io failure'),
+                              NotADirectoryError(errno.ENOTDIR, 'not directory')):
+                    with self.subTest(suffix=suffix, error=type(error).__name__):
+                        def fail(candidate, *args, **kwargs):
+                            if os.fspath(candidate) == str(path) + suffix:
+                                raise error
+                            return actual(candidate, *args, **kwargs)
+                        with mock.patch.object(os, 'lstat', side_effect=fail):
+                            with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                                enrollment._require_absent_atomic_sidecars(path)
+            self.assertEqual(path.read_bytes(), b'')
+
+    def test_sidecar_observation_failure_denies_both_native_entrypoints(self):
+        import errno
+        import os
+        from nexus_exchange import account_vault, owner_authorization_epoch
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'owner-atomic.sqlite3'
+            path.touch()
+            actual = os.lstat
+            def fail(candidate, *args, **kwargs):
+                if os.fspath(candidate) == str(path) + '-wal':
+                    raise OSError(errno.EIO, 'io failure')
+                return actual(candidate, *args, **kwargs)
+            with mock.patch.object(owner_authorization_epoch, '_check_epoch_path'), \
+                    mock.patch.object(account_vault, '_require_windows_acl_volume'), \
+                    mock.patch.object(account_vault, '_inspect_windows_storage_handle_dacl', return_value=True), \
+                    mock.patch.object(os, 'lstat', side_effect=fail), \
+                    mock.patch.object(enrollment.sqlite3, 'connect') as connect:
+                for entrypoint in (self.initialize, self.reconcile):
+                    with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
+                        entrypoint(root)
+                connect.assert_not_called()
+            self.assertEqual(path.read_bytes(), b'')

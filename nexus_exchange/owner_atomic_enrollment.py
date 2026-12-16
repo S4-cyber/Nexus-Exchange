@@ -142,9 +142,22 @@ def _verify_disabled_enrollment(db, subject, salt, verifier):
                 raise PermissionError(_DENIED) from None
 
 
+def _require_absent_atomic_sidecars(path):
+    """Only an explicit missing-file result establishes sidecar absence."""
+    import os
+
+    for suffix in ('-journal', '-wal', '-shm'):
+        try:
+            os.lstat(str(path) + suffix)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise PermissionError(_DENIED) from None
+        raise PermissionError(_DENIED)
+
+
 def _observe_native_atomic_target(path):
     """Require an existing strict-profile file and directory; never alter ACLs."""
-    import os
     import stat
     from .account_vault import (_inspect_windows_storage_handle_dacl,
                                 _require_windows_acl_volume,
@@ -157,10 +170,10 @@ def _observe_native_atomic_target(path):
     if (before[-1][-1] != stat.S_IFREG
             or before[-2][-1] != stat.S_IFDIR
             or _inspect_windows_storage_handle_dacl(str(path.parent), _strict_profile=True) is not True
-            or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True
-            or any(os.path.lexists(str(path) + suffix)
-                   for suffix in ('-journal', '-wal', '-shm'))
-            or _storage_descriptor_path_snapshot(str(path)) != before):
+            or _inspect_windows_storage_handle_dacl(str(path), _strict_profile=True) is not True):
+        raise PermissionError(_DENIED)
+    _require_absent_atomic_sidecars(path)
+    if _storage_descriptor_path_snapshot(str(path)) != before:
         raise PermissionError(_DENIED)
     return before
 
