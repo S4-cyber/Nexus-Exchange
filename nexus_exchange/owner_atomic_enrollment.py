@@ -1,0 +1,74 @@
+"""Offline candidate for single-file, disabled-only first enrollment.
+
+Not a migration, authentication mechanism, or runtime authority store. The
+trusted caller must independently establish owner identity, exclusive access,
+OS-protected local storage, and generate the salt and verifier. This primitive
+accepts an already-open private connection; it never opens or selects a path.
+Existing production stores and runtime admission are intentionally unchanged.
+"""
+import sqlite3
+
+from .owner_authorization_epoch import (
+    _SCHEMA as _EPOCH_SCHEMA, _LOGIN_SCHEMA, _bounded_owner_schema,
+    _configure_owner_connection, _subject,
+)
+from .owner_passphrase import _SCHEMA as _PASSPHRASE_SCHEMA
+
+_DENIED = 'OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE'
+
+
+def _initialize_disabled_rows(db, subject, salt, verifier):
+    """Create all three tables and disabled rows in one owned transaction.
+
+    Only an empty, persistent main database is admitted. No attached or temp
+    databases, active transaction, migration, enablement, or automatic retry.
+    This is transaction atomicity, not ACL, path identity or rollback protection.
+    On a commit error the caller must independently inspect the durable outcome.
+    """
+    started = False
+    try:
+        _subject(subject)
+        if (type(db) is not sqlite3.Connection or db.in_transaction
+                or type(salt) is not bytes or len(salt) != 32
+                or type(verifier) is not bytes or len(verifier) != 32):
+            raise PermissionError(_DENIED)
+        databases = db.execute('PRAGMA database_list').fetchall()
+        if (len(databases) != 1 or databases[0][:2] != (0, 'main')
+                or not databases[0][2]):
+            raise PermissionError(_DENIED)
+        _configure_owner_connection(db, write=True, denied=_DENIED)
+        db.execute('BEGIN IMMEDIATE')
+        started = True
+        if (db.execute('PRAGMA main.journal_mode').fetchone()[0]
+                not in ('delete', 'truncate', 'persist', 'wal')
+                or _bounded_owner_schema(db, limit=1)
+                or db.execute('PRAGMA main.user_version').fetchone() != (0,)
+                or db.execute('PRAGMA main.application_id').fetchone() != (0,)):
+            raise PermissionError(_DENIED)
+        for schema in (_EPOCH_SCHEMA, _LOGIN_SCHEMA, _PASSPHRASE_SCHEMA):
+            db.execute(schema)
+        epoch = db.execute('INSERT INTO main.owner_epoch VALUES (1, ?, 1, 0)', (subject,))
+        credential = db.execute('INSERT INTO main.owner_passphrase VALUES (1, ?, ?, ?, 0)',
+                                (subject, salt, verifier))
+        if (epoch.rowcount != 1 or credential.rowcount != 1
+                or _bounded_owner_schema(db, limit=4) != [
+                    ('table', 'owner_epoch', _EPOCH_SCHEMA),
+                    ('table', 'owner_login_claim', _LOGIN_SCHEMA),
+                    ('table', 'owner_passphrase', _PASSPHRASE_SCHEMA)]
+                or db.execute('SELECT * FROM main.owner_epoch LIMIT 2').fetchall()
+                != [(1, subject, 1, 0)]
+                or db.execute('SELECT * FROM main.owner_passphrase LIMIT 2').fetchall()
+                != [(1, subject, salt, verifier, 0)]
+                or db.execute('SELECT 1 FROM main.owner_login_claim LIMIT 1').fetchone() is not None):
+            raise PermissionError(_DENIED)
+        db.execute('COMMIT')
+        started = False
+    except (OSError, sqlite3.Error, ValueError, TypeError, MemoryError):
+        raise PermissionError(_DENIED) from None
+    finally:
+        if started and db.in_transaction:
+            try:
+                db.execute('ROLLBACK')
+            except sqlite3.Error:
+                # Do not report success or retry when rollback itself fails.
+                raise PermissionError(_DENIED) from None
