@@ -103,19 +103,7 @@ class NativeProtectedEnrollmentFixture(unittest.TestCase):
                     enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
                 else:
                     with mock.patch.object(enrollment.sqlite3, 'connect', wraps=sqlite3.connect) as connect:
-                        with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE
-            for suffix in ('-journal', '-wal', '-shm'):
-                self.assertFalse(path.with_name(path.name + suffix).exists())
-            if default_owner == user:
-                before = path.read_bytes()
-                enrollment._reconcile_precreated_native_file(root, subject, salt, verifier)
-                self.assertEqual(path.read_bytes(), before)
-                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-                    self.assertEqual(db.execute('SELECT revision, enabled FROM owner_epoch').fetchone(), (1, 0))
-            else:
-                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-                    self.assertEqual(db.execute('SELECT name FROM sqlite_master').fetchall(), [])
-):
+                        with self.assertRaisesRegex(PermissionError, '^OWNER_ATOMIC_ENROLLMENT_UNAVAILABLE$'):
                             enrollment._initialize_precreated_native_file(root, subject, salt, verifier)
                         connect.assert_not_called()
                 self.assertIn(mock.call(str(root), _strict_profile=True, _require_default_owner=True),
