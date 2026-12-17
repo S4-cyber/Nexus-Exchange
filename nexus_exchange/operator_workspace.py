@@ -306,8 +306,12 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
             if key is None or tree.selection()!=(key,) or records[key]['supplier_scope_pinned'] is not True:
                 raise ValueError('select a saved scoped draft')
             record=workspace.history(key)
-            return open_correspondence_window(window,correspondence_for_selection(workspace,record['draft'],fields()))
-        except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc: error(exc)
+            controller=correspondence_for_selection(workspace,record['draft'],fields())
+            return open_correspondence_window(window,controller,smoke=smoke)
+        except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc:
+            if smoke:
+                raise
+            error(exc)
     ttk.Button(buttons,text='Local correspondence',command=correspondence).pack(side='left',padx=4)
     from .quote_workspace import mount_quote_review
     def selected_quote_draft():
@@ -338,14 +342,16 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
             raise RuntimeError('Operator GUI historical listing failed')
         if tuple(label.cget('text') for label in overview.values)!=history_values(result):
             raise RuntimeError('Operator GUI history overview differs from displayed rows')
-        reviewed=acknowledge(smoke_confirm=True)
-        if reviewed is None or reviewed['state']!='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY' or reviewed['send_enabled']:
+        acknowledged=acknowledge(smoke_confirm=True)
+        if (acknowledged is None or acknowledged['state']!='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY'
+                or acknowledged['send_enabled']):
             raise RuntimeError('Operator GUI acknowledgment boundary failed')
-        child=open_correspondence_window(window,correspondence_for_selection(workspace,reviewed['draft'],fields()),smoke=True)
-        child.destroy()
+        correspondence().destroy()
+        # Editing the form clears the compose preview. Both views must load
+        # the selected saved draft through the actual button callback.
         for value in values.values():
             value.set('')
-        refresh(key)
-        child=open_correspondence_window(window,correspondence_for_selection(workspace,reviewed['draft'],fields()),smoke=True)
-        child.destroy()
+        if reviewed is not None or any(fields().values()) or refresh(key) is None or displayed!=key:
+            raise RuntimeError('Operator GUI blank form history selection failed')
+        correspondence().destroy()
     return window

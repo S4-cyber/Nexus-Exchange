@@ -482,3 +482,20 @@ Genesis matched the local report in full. The ZIP SHA-256 was
 `252201ed27de8741a82f842062fc385f438a7da580f88913608025ee2e40af70`.
 This evidence predates the evidence comparison changes. Formal acceptance
 remains 0/42.
+
+### Operator GUI regression in the read-only reopening drill
+
+[Windows run 50089051313](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50089051313)
+on `6fbae79418d0a2a4a7ed0ecf6eab94c4b53a7e9b` passed 3,734 unit tests with
+six skips, then failed in the source GUI test. Clearing the supplier fields
+correctly clears the draft preview. The test had reused that variable for
+the acknowledged record, so the second open attempted to read a cleared
+preview. The later temporary-directory cleanup error followed this exception.
+
+The drill now keeps the acknowledgement separate, checks that the preview
+is cleared and the saved draft is selected, and opens both views through
+the same Local correspondence callback. That callback reads the saved draft
+again each time. A local test harness using actual Tcl variable traces and
+stand-in graphical widgets reproduced the failure, then completed the two
+opens with readback. Native source and packaged GUI verification remain
+required.
