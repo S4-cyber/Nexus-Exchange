@@ -1,5 +1,40 @@
 # Owned Genesis lifecycle integration candidate (E10/E13–E18/E21/E22/E24–E32/E35/E38–E40)
 
+## Current verification on the development branch, 2026-12-17
+
+From an importable checkout run `python -m nexus_exchange.genesis_diagnostic`
+to print the deterministic report. Use `python desktop.py --genesis-self-test`
+for an exit code. The diagnostic launches one fixed child through Python's
+spawn mechanism. Call it from a module with a guarded main entry point.
+The packaged Windows smoke also compares the report digest to the source run.
+
+Genesis v2 has 41 ordered checks. Four exercise a saved Council plan between
+its terminal review and completion of the restored workflow.
+
+| Check | Required observation |
+|---|---|
+| ADVISORY_CONSENT_REQUIRED | Reject a declined preview and its reuse. A fresh confirmation can reserve attempt one. |
+| ADVISORY_FRESH_REVIEW | Join the fixed child, verify the receipt and bind all 17 referenced fields to a new inspection one fixture second later. The references still need verification. |
+| DURABLE_ADVISORY_AUDIT | Restore the advisory database and compare the entire stored attempt history with the original completion. |
+| RESTORED_ADVISORY_NO_REPLAY | After explicit resume, refuse another preview and report one historical review with no next attempt. |
+
+The report includes the restored review digest and attempt count. A raw
+response, PID, random preview ID or user path must never enter the report.
+An inconsistent supervisor completion leaves the durable launch marker
+in place. The application withholds the result and stays halted after
+restart. Preserve the data for investigation. Never delete the marker.
+
+The bundle verifier in this revision requires the v2 diagnostic. For the
+frozen [PR #124](https://github.com/S4-cyber/Nexus-Exchange/pull/124)
+preview use the verifier at its own revision, `e1c4d41`, which expects v1
+and 37 checks. The outer Windows preview manifest remains v3.
+
+This exercises a fixed synthetic worker. It provides no evidence of real
+model quality, OS containment, authenticated consent or live authority.
+The no-network test covers the host Python process only.
+
+## Original candidate history
+
 Base PR #72: 4b661b19825fb0335bb8c66fca26c6b26c9a106b. Both Python push
 and PR tests passed (637 tests). Prior #71 full Windows preview succeeded.
 PR #72 Windows packaging pending at preflight.

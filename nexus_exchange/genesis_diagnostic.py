@@ -9,9 +9,13 @@ from hashlib import sha256
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from . import sam_search
+from .advisory_attempts import AdvisoryAttemptStore, DB_NAME as ADVISORY_DB
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 from .cash_feasibility import COSTS
+from .council_workspace import validate_advisory_completion
 from .database_backup import create_backup, restore_backup, verify_backup
 from .checklist_store import context_for
 from .csv_workspace import CsvWorkspace
@@ -28,12 +32,12 @@ from .service_handoff import review_scope
 from .runtime_guard import RuntimeGuard
 from .scenario_evidence import ScenarioEvidenceStore, ASSUMPTION_FIELDS
 
-FORMAT="nexus-owned-genesis-diagnostic-v1"
+FORMAT="nexus-owned-genesis-diagnostic-v2"
 _START=datetime(2026,11,24,12,tzinfo=timezone.utc)
 _RAW=b"name,id,category\nBeta,002,Research\nAlpha,001,Design\n"
 _EXPECTED=b'"id","name","category"\r\n"001","Alpha","Design"\r\n"002","Beta","Research"\r\n'
 _TITLE="Owned synthetic CSV sorting work sample"
-_FLAGS=("actual_opportunity_verified","requirements_verified","buyer_accepted",
+_FLAGS=("model_executed","actual_opportunity_verified","requirements_verified","buyer_accepted",
         "contract_awarded","invoice_issued","payment_received","revenue_realized",
         "funds_available","zero_capital_verified","independently_verified",
         "execution_eligible","external_authority","reinvestment_authorized",
@@ -64,6 +68,53 @@ def _denied(operation,exception):
 
 def _false(record,keys):
     _check(all(record.get(k) is False for k in keys),"AUTHORITY")
+
+
+def _advisory_review(guard, plan_id, snapshot, now, pass_check):
+    """Exercise the same consent and collection path as the synthetic desktop review."""
+    try:
+        refused=guard.prepare_advisory_process(plan_id)
+        _denied(lambda:guard.start_prepared_advisory_process(
+            plan_id,refused["preview_id"],confirmed=False),PermissionError)
+        _denied(lambda:guard.start_prepared_advisory_process(
+            plan_id,refused["preview_id"],confirmed=True),PermissionError)
+        preview=guard.prepare_advisory_process(plan_id)
+        _false(preview,("external_authority","dispatch_enabled"))
+        pass_check("ADVISORY_CONSENT_REQUIRED",preview["synthetic_only"] is True
+                   and preview["next_attempt"]==1 and preview["plan_id"]==plan_id
+                   and preview["snapshot_sha256"]==snapshot["snapshot_sha256"]
+                   and preview["preview_id"]!=refused["preview_id"])
+        ticket=guard.start_prepared_advisory_process(plan_id,preview["preview_id"],confirmed=True)
+        _check(guard.advisory_process_pending() and guard.status()["advisory_cleanup_unconfirmed"]
+               and ticket["attempt"]==1 and ticket["plan_id"]==plan_id,"ADVISORY_RESERVATION")
+        # Advance only the synthetic clock. A replay of the launch snapshot
+        # must differ from an inspection made after the supervisor joins.
+        now[0]+=timedelta(seconds=1)
+        deadline=monotonic()+20
+        while True:
+            result=guard.poll_advisory_process()
+            if result is not None:
+                break
+            _check(monotonic()<deadline,"ADVISORY_TIMEOUT")
+            sleep(0.01)
+    finally:
+        if guard.advisory_process_pending():
+            guard.set()
+            guard.drain_advisory_process()
+    validate_advisory_completion(result,ticket)
+    current=guard.council_action("inspect",plan_id)
+    row=result["attempts"][0]
+    review=result["review"]
+    pass_check("ADVISORY_FRESH_REVIEW",not guard.status()["advisory_cleanup_unconfirmed"]
+               and row["model_sha256"]==FIXTURE_MODEL_SHA256
+               and row["snapshot_sha256"]==preview["snapshot_sha256"]
+               and row["snapshot_sha256"]!=current["snapshot_sha256"]
+               and review["current_snapshot_sha256"]==current["snapshot_sha256"]
+               and review["current_evaluated_at"]==current["evaluated_at"]
+               and {item["field"] for item in review["advice"]}==set(ASSUMPTION_FIELDS)
+               and all(item["reason"]=="REFERENCES_REQUIRE_VERIFICATION"
+                       for item in review["advice"]))
+    return {key:value for key,value in result.items() if key!="review"}
 
 
 def _check_recipient_file(guard, plan_id, scope, candidate, path, *, matches):
@@ -192,6 +243,7 @@ def run_diagnostic(*,confirmed=None):
             _false(reviewed,("commercial_facts_verified","execution_eligible","external_authority","release_eligible"))
             _denied(lambda:guard.council_action("run_once",plan_id),PermissionError)
             pass_check("COUNCIL_TERMINAL_NO_REPLAY")
+            advisory=_advisory_review(guard,plan_id,reviewed["snapshot"],now,pass_check)
 
             # Exercise exact draft -> recipient -> local evidence thread before
             # the fixture opportunity expires. No contact source is fetched.
@@ -334,7 +386,19 @@ def run_diagnostic(*,confirmed=None):
             pass_check("RESTART_REQUIRES_RESUME",reopened.is_set())
             _denied(lambda:reopened.simulated_invoice_action("find",plan_id),PermissionError)
             _denied(lambda:reopened.operator_action("thread_history",plan_id,**scope),PermissionError)
+            _denied(lambda:reopened.prepare_advisory_process(plan_id),PermissionError)
             reopened.resume()
+            with AdvisoryAttemptStore(restored/ADVISORY_DB,existing_only=True) as ledger:
+                restored_advisory=ledger.status(plan_id,halted=reopened.is_set())
+            pass_check("DURABLE_ADVISORY_AUDIT",restored_advisory==advisory
+                       and ADVISORY_DB in {row["name"] for row in manifest["files"]})
+            _denied(lambda:reopened.prepare_advisory_process(plan_id),PermissionError)
+            budget=reopened.council_action("advisory_status",plan_id)
+            _false(budget,("current_decision","execution_eligible","external_authority","dispatch_enabled",
+                           "independently_verified","commercial_facts_verified","release_eligible"))
+            pass_check("RESTORED_ADVISORY_NO_REPLAY",budget["historical_only"] is True
+                       and budget["state"]=="REVIEWED" and budget["attempts_used"]==1
+                       and budget["next_attempt"] is None and not reopened.advisory_process_pending())
             recovered_thread=reopened.operator_action("thread_history",plan_id,**scope)
             recovered_draft=reopened.operator_action("history",plan_id,draft_id=draft_id)
             recipients=reopened.operator_action("recipient_history",plan_id,draft_id=draft_id,limit=100)
@@ -384,6 +448,8 @@ def run_diagnostic(*,confirmed=None):
                 capability_catalog_sha256=ranking["capability_catalog_sha256"],
                 council_attempts=history["attempts_used"],
                 council_report_sha256=reviewed["report_sha256"],
+                advisory_attempts=restored_advisory["attempts_used"],
+                advisory_review_sha256=restored_advisory["attempts"][0]["review_sha256"],
                 assumption_references=reviewed["snapshot"]["referenced"],
                 restored_database_count=recovery["restored_files"],
                 correspondence_thread_id=recovered_thread["thread_id"],

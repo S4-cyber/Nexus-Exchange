@@ -658,7 +658,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             raise PermissionError("no reserved advisory process")
         if not wait and not job.done():
             return None
-        from .advisory_process import ProcessDenied
+        from .advisory_process import ProcessDenied, _require_fixture_completion
         cleanup_confirmed=False
         try:
             original,reserved,entries_json,history_pin=self._advisory_reservation
@@ -678,6 +678,9 @@ class RuntimeGuard(OwnerRuntimeReview):
             # A future becoming done is not enough: join its supervisor before
             # checking fresh scope or passing the ledger's worker_drained flag.
             self._advisory_executor.shutdown(wait=True,cancel_futures=True)
+            # Keep the durable marker if the supervisor cannot confirm a
+            # successful, synthetic-only exit, even with valid reply bytes.
+            _require_fixture_completion(report,reserved["request"])
             launch_marker.clear(self.events.db,token)
             cleanup_confirmed=True
             if self.is_set():

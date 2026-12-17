@@ -18,6 +18,13 @@ class GenesisDiagnosticTests(unittest.TestCase):
         self.assertEqual(first["fixture_transport_calls"],1)
         self.assertEqual(first["external_requests"],0)
         self.assertEqual(first["council_attempts"],2)
+        self.assertEqual(first["format"],"nexus-owned-genesis-diagnostic-v2")
+        self.assertEqual(first["advisory_attempts"],1)
+        self.assertRegex(first["advisory_review_sha256"],r"^[0-9a-f]{64}$")
+        self.assertIs(first["model_executed"],False)
+        self.assertEqual([step for step in first["checks"] if "ADVISORY" in step],
+                         ["ADVISORY_CONSENT_REQUIRED","ADVISORY_FRESH_REVIEW",
+                          "DURABLE_ADVISORY_AUDIT","RESTORED_ADVISORY_NO_REPLAY"])
         self.assertEqual(first["assumption_references"],17)
         self.assertEqual(first["independently_verified_assumptions"],0)
         self.assertEqual(first["correspondence_event_count"],1)
@@ -50,6 +57,81 @@ class GenesisDiagnosticTests(unittest.TestCase):
             self.assertIs(first[flag],False)
         self.assertEqual(first["report_sha256"],
             _digest(_json({k:v for k,v in first.items() if k!="report_sha256"})))
+
+    def test_unconfirmed_advisory_must_be_refused_before_operator(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real=RuntimeGuard.start_prepared_advisory_process
+
+        def bypass(guard,plan_id,preview_id,*,confirmed=None):
+            if confirmed is False:
+                return {}
+            return real(guard,plan_id,preview_id,confirmed=confirmed)
+
+        with patch.object(RuntimeGuard,"start_prepared_advisory_process",bypass), \
+             patch.object(RuntimeGuard,"operator_action") as operator:
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
+            operator.assert_not_called()
+
+    def test_resealed_original_snapshot_cannot_replace_fresh_advisory_review(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        from nexus_exchange.local_advisory import _digest as review_digest
+        real=RuntimeGuard.poll_advisory_process
+
+        def stale(guard):
+            result=real(guard)
+            if result is not None:
+                row=result["attempts"][0]
+                result["review"]["current_snapshot_sha256"]=row["snapshot_sha256"]
+                row["review_sha256"]=review_digest(result["review"])
+            return result
+
+        with patch.object(RuntimeGuard,"poll_advisory_process",stale), \
+             patch.object(RuntimeGuard,"operator_action") as operator:
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_ADVISORY_FRESH_REVIEW"):
+                run_diagnostic(confirmed=True)
+            operator.assert_not_called()
+
+    def test_restored_advisory_review_must_match_completed_attempt(self):
+        from nexus_exchange.advisory_attempts import AdvisoryAttemptStore
+        real=AdvisoryAttemptStore.status
+
+        def changed(store,plan,*,halted=None):
+            result=real(store,plan,halted=halted)
+            if result["state"]=="REVIEWED":
+                result["attempts"][0]["review_sha256"]="0"*64
+            return result
+
+        with patch.object(AdvisoryAttemptStore,"status",changed):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_DURABLE_ADVISORY_AUDIT"):
+                run_diagnostic(confirmed=True)
+
+    def test_restored_advisory_status_cannot_claim_verification_or_release(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real=RuntimeGuard.council_action
+        for flag in ("independently_verified","commercial_facts_verified","release_eligible"):
+            def changed(guard,action,plan_id,**kwargs):
+                result=real(guard,action,plan_id,**kwargs)
+                if action=="advisory_status" and result["state"]=="REVIEWED":
+                    result[flag]=True
+                return result
+
+            with self.subTest(flag=flag),patch.object(RuntimeGuard,"council_action",changed):
+                with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_AUTHORITY"):
+                    run_diagnostic(confirmed=True)
+
+    def test_restored_terminal_review_cannot_offer_another_preview(self):
+        from nexus_exchange.runtime_guard import RuntimeGuard
+        real=RuntimeGuard.prepare_advisory_process
+
+        def reopen(guard,plan_id,**kwargs):
+            if guard.council_action("advisory_status",plan_id)["state"]=="REVIEWED":
+                return {}
+            return real(guard,plan_id,**kwargs)
+
+        with patch.object(RuntimeGuard,"prepare_advisory_process",reopen):
+            with self.assertRaisesRegex(RuntimeError,"GENESIS_DIAGNOSTIC_NEGATIVE_CONTROL_FAILED"):
+                run_diagnostic(confirmed=True)
 
     def test_diagnostic_rejects_wrong_ranked_observation_before_council(self):
         from nexus_exchange.review_ranking import RankingStore

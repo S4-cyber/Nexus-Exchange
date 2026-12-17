@@ -29,6 +29,16 @@ class AdvisoryFixtureIntegrationTests(unittest.TestCase):
                                                           if k!="report_sha256"}))
         self.assertEqual({p.pid for p in multiprocessing.active_children()},children)
 
+    def test_standalone_review_requires_confirmed_child_completion(self):
+        from nexus_exchange.advisory_process import _supervise
+
+        def unconfirmed(*args,**kwargs):
+            return dict(_supervise(*args,**kwargs),child_process_completed=False)
+
+        with patch("nexus_exchange.advisory_process._supervise",unconfirmed):
+            with self.assertRaisesRegex(ProcessDenied,"WORKER_COMPLETION_UNCONFIRMED"):
+                run_advisory_fixture(snapshot(),approved=True,halt_check=lambda:False,clock=lambda:NOW)
+
     def test_no_consent_or_bad_snapshot_never_spawns(self):
         with patch("nexus_exchange.advisory_process.multiprocessing.get_context") as ctx:
             for approved in (None,False,1):

@@ -27,7 +27,7 @@ GENESIS="GENESIS.json"
 MANIFEST="PREVIEW.json"
 _EVENTS=("push","pull_request","workflow_dispatch")
 _SMOKES=("self-test","gui-self-test","fixture-process-self-test","genesis-self-test")
-_DIAGNOSTIC_FLAGS=("actual_opportunity_verified","requirements_verified","buyer_accepted",
+_DIAGNOSTIC_FLAGS=("model_executed","actual_opportunity_verified","requirements_verified","buyer_accepted",
     "contract_awarded","invoice_issued","payment_received","revenue_realized",
     "funds_available","zero_capital_verified","independently_verified",
     "execution_eligible","external_authority","reinvestment_authorized",
@@ -42,6 +42,8 @@ _REQUIRED_CHECKS=(
     "COUNCIL_MISSING_EVIDENCE",
     "COUNCIL_REVIEW_ONLY",
     "COUNCIL_TERMINAL_NO_REPLAY",
+    "ADVISORY_CONSENT_REQUIRED",
+    "ADVISORY_FRESH_REVIEW",
     "CORRESPONDENCE_SCOPE_PINNED",
     "CORRESPONDENCE_REPLAY_DENIED",
     "ARTIFACT_EXACT_QA",
@@ -60,6 +62,8 @@ _REQUIRED_CHECKS=(
     "CORRESPONDENCE_BACKUP_INVENTORY",
     "VERIFIED_BACKUP_RESTORE",
     "RESTART_REQUIRES_RESUME",
+    "DURABLE_ADVISORY_AUDIT",
+    "RESTORED_ADVISORY_NO_REPLAY",
     "DURABLE_CORRESPONDENCE_HISTORY",
     "RESTORED_CORRESPONDENCE_HISTORICAL_ONLY",
     "DURABLE_COUNCIL_AUDIT",
@@ -71,7 +75,7 @@ _REQUIRED_CHECKS=(
     "PROTECTED_RESERVE_MODEL",
     "FINAL_LEDGER_STABLE",
 )
-_DIAGNOSTIC_IDS=("source_page_sha256","plan_id","capability_catalog_sha256",
+_DIAGNOSTIC_IDS=("source_page_sha256","plan_id","capability_catalog_sha256","advisory_review_sha256",
     "council_report_sha256","correspondence_thread_id","correspondence_head_sha256",
     "artifact_sha256","qa_report_sha256","obligation_id","obligation_head_sha256",
     "scout_review_scope_sha256","scout_review_sha256","invoice_id",
@@ -184,7 +188,7 @@ def _directory(value):
 def _diagnostic(raw):
     data=_decode(raw)
     expected={"external_requests":0,"fixture_transport_calls":1,"council_attempts":2,
-        "correspondence_event_count":1,
+        "correspondence_event_count":1,"advisory_attempts":1,
         "assumption_references":17,"independently_verified_assumptions":0,
         "modeled_pre_payment_exposure_cents":0,"modeled_probability_adjusted_net_cents":12000,
         "hypothetical_gross_cents":20000,"hypothetical_received_cents":20000,
@@ -196,7 +200,7 @@ def _diagnostic(raw):
     claimed=data.get("report_sha256")
     _hex(claimed,64)
     if (_digest(_json({k:v for k,v in data.items() if k!="report_sha256"}).encode("ascii"))!=claimed
-            or data.get("format")!="nexus-owned-genesis-diagnostic-v1"
+            or data.get("format")!="nexus-owned-genesis-diagnostic-v2"
             or data.get("mode")!="OWNED_OFFLINE_FIXTURE_ONLY"
             or any(data.get(k) is not False for k in _DIAGNOSTIC_FLAGS)):
         raise ValueError("invalid owned Genesis diagnostic identity or authority")
@@ -205,6 +209,8 @@ def _diagnostic(raw):
         raise ValueError("incomplete or unexpected Genesis diagnostic sequence")
     for key in _DIAGNOSTIC_IDS:
         _hex(data.get(key),64)
+    if data["advisory_review_sha256"]=="0"*64:
+        raise ValueError("invalid advisory review digest")
     if data["correspondence_thread_id"]==data["correspondence_head_sha256"]:
         raise ValueError("invalid correspondence history identity")
     restored=data.get("restored_database_count")

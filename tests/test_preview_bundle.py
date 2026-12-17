@@ -13,9 +13,9 @@ from nexus_exchange.preview_bundle import (
 def report(**changes):
     # This fixture tests metadata validation; the real diagnostic has its
     # own integration suite and runs in CI during bundle creation.
-    result=dict(format="nexus-owned-genesis-diagnostic-v1",mode="OWNED_OFFLINE_FIXTURE_ONLY",
+    result=dict(format="nexus-owned-genesis-diagnostic-v2",mode="OWNED_OFFLINE_FIXTURE_ONLY",
         checks=list(_REQUIRED_CHECKS),external_requests=0,fixture_transport_calls=1,
-        restored_database_count=12,correspondence_event_count=1,
+        restored_database_count=12,correspondence_event_count=1,advisory_attempts=1,
         **{key:sha256(key.encode("ascii")).hexdigest() for key in _DIAGNOSTIC_IDS},
         council_attempts=2,assumption_references=17,independently_verified_assumptions=0,
         modeled_pre_payment_exposure_cents=0,modeled_probability_adjusted_net_cents=12000,
@@ -54,7 +54,16 @@ class PreviewBundleTests(unittest.TestCase):
             with self.subTest(altered=altered),self.assertRaises(ValueError):
                 verify_genesis_self_test(altered)
 
-    def test_exact_v1_schema(self):
+    def test_packaged_advisory_proof_cannot_be_omitted_or_relabelled(self):
+        without_advisory=[s for s in _REQUIRED_CHECKS if "ADVISORY" not in s]
+        for changes in (dict(format="nexus-owned-genesis-diagnostic-v1"),
+                        dict(checks=without_advisory),dict(advisory_attempts=True),
+                        dict(advisory_attempts=2),dict(model_executed=True),
+                        dict(advisory_review_sha256="invalid"),dict(advisory_review_sha256="0"*64)):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                verify_genesis_self_test(report(**changes))
+
+    def test_exact_v2_schema(self):
         data=report()
         self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
         for changes in (dict(production_ready=True),dict(send_enabled=True),dict(extra=False),

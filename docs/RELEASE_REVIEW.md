@@ -499,3 +499,60 @@ again each time. A local test harness using actual Tcl variable traces and
 stand-in graphical widgets reproduced the failure, then completed the two
 opens with readback. Native source and packaged GUI verification remain
 required.
+
+## 2026-12-17 — Advisory review through restore (E15–E17, E31–E32, E38–E40)
+
+### Verified frozen baseline
+
+[PR #124](https://github.com/S4-cyber/Nexus-Exchange/pull/124) targets main
+at source revision `e1c4d41ef671bccbae24fbaaebac440dc4c9381d`. The
+[Windows job](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50096223171)
+tested checkout `76916f19e2405ffebf76ecd509171586d8de7ae5`, whose tree
+`40898c7752eee2df7092bee5b63ae7e2c00c543a` matches the candidate.
+Windows passed 3,734 tests with 6 skips.
+[Python 3.10 and 3.13](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50096222835)
+each passed 3,636 with 104 skips. The push workflow also passed.
+
+The downloaded [unsigned Windows preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50096223171/artifacts/17136648277)
+matched SHA-256 `57f255cf7973955778b1fa74d5a50ed62f0709ad7291cd6ed9e994653335edeb`.
+Verified all six archive members, run and checkout identifiers, the strict
+v3 manifest with recovery smoke, all 258 source entries allowing Windows
+line endings, and an independent matching 37-check Genesis run.
+
+### Advisory branch reconciliation and successor
+
+Compared both five-commit histories from `80ac719` to the frozen tree.
+For [#109](https://github.com/S4-cyber/Nexus-Exchange/pull/109) at
+`3a23cd7`, 10 of 25 changed paths matched byte for byte. For
+[#110](https://github.com/S4-cyber/Nexus-Exchange/pull/110) at
+`825d1f9`, 12 of 26 matched. All original named functions and classes in
+the differing advisory, runtime and backup modules remain present. The
+three original scope integration tests and six original child process tests
+passed directly against the integrated implementation.
+
+The desktop retains the halted recovery control, recovered counts,
+reservation and resume drill, and standalone child smoke. It also tests a
+confirmed review and shutdown through the actual workspace. The current
+workflow covers the four added review targets. The current ledger rejects
+unexpected triggers before writing. The rollback test now injects a second
+write failure directly, with separate coverage for trigger refusal.
+This review covers the advisory paths only. It does not certify every
+divergent file or authorize merging either older branch.
+
+On [PR #120](https://github.com/S4-cyber/Nexus-Exchange/pull/120) the
+[new Genesis checks](GENESIS_INTEGRATED_DIAGNOSTIC.md) require a synthetic
+review tied to the same saved plan, followed by exact restoration and
+refusal of replay. Both entry points require a consistent worker receipt.
+A test with a genuine child reply and a contradictory model execution flag
+reproduced premature completion. The runtime now checks the receipt and
+reconstructs its entire review from the reserved request and reply after
+the supervisor joins, before clearing the durable launch marker. Independent
+review also prompted negative controls for conflicting nested digests,
+unexpected authority, restored status flags and a zero review digest.
+The focused suite passed 112 tests on Python 3.13. Full successor CI and
+independent acceptance must be recorded separately from the frozen build.
+
+The release roadmap remains at **0 of 42 independently accepted**. Next
+evidence includes consolidated independent review, trusted owner login
+and approval, contained model evaluation, and owner-machine installation,
+recovery and rollback. No production permission, activation or added cost.

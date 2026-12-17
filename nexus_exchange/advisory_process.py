@@ -14,7 +14,7 @@ from .local_advisory import (
     _permit, build_request, review_response,
 )
 
-from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256, verify_fixed_fixture_transcript
 MAX_PARENT_MS = 15000
 DEFAULT_PARENT_MS = 12000
 _FLAGS = ("network_enabled", "model_executed", "dispatch_enabled",
@@ -188,6 +188,39 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
                 response=reply, **dict.fromkeys(_FLAGS, False))
 
 
+def _require_fixture_completion(report, request):
+    """Require an unambiguous exit from the fixed, default-budget supervisor.
+
+    This is the supervisor's lifecycle receipt. The owner separately validates
+    the raw response against the reserved request and the current Council scope.
+    """
+    fields = {"format", "worker_pid", "worker_exit_code", "child_process_completed",
+              "parent_elapsed_ms", "response", "review", *_FLAGS}
+    if (type(report) is not dict or set(report) != fields
+            or report["format"] != "nexus-advisory-fixture-process-v1"
+            or type(report["worker_pid"]) is not int
+            or report["worker_pid"] <= 0 or report["worker_pid"] == os.getpid()
+            or report["child_process_completed"] is not True
+            or type(report["worker_exit_code"]) is not int or report["worker_exit_code"] != 0
+            or type(report["parent_elapsed_ms"]) is not int
+            or not 0 <= report["parent_elapsed_ms"] <= DEFAULT_PARENT_MS
+            or type(report["response"]) is not bytes
+            or not 1 <= len(report["response"]) <= MAX_RESPONSE_BYTES
+            or type(report["review"]) is not dict
+            or request["model_sha256"] != FIXTURE_MODEL_SHA256
+            or any(report[key] is not False for key in _FLAGS)):
+        raise ProcessDenied("WORKER_COMPLETION_UNCONFIRMED")
+    # A successful exit alone cannot reconcile contradictory supervisor
+    # evidence. Reconstruct the entire review before releasing the marker.
+    try:
+        verify_fixed_fixture_transcript(report["response"], request)
+        expected = _parse_advice(report["response"], request)
+        if _json(expected) != _json(report["review"]):
+            raise ValueError("inconsistent fixture review")
+    except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ProcessDenied("WORKER_COMPLETION_UNCONFIRMED") from None
+
+
 def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None):
     """One explicitly consented synthetic process; no persistent reservation.
 
@@ -201,6 +234,7 @@ def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None
     request = build_request(snapshot, FIXTURE_MODEL_SHA256, 1, now=clock(), approved=approved, halted=False)
     result = _supervise(request, halt_check=halt_check, timeout_ms=DEFAULT_PARENT_MS)
     _check_halt(halt_check)
+    _require_fixture_completion(result, request)
     checked = review_response(result.pop("response"), request, snapshot, now=clock(),
                               approved=approved, halted=False)
     if _json(checked) != _json(result["review"]):

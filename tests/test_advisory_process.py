@@ -71,6 +71,29 @@ class AdvisoryProcessTests(unittest.TestCase):
         for key in ("network_enabled", "model_executed", "dispatch_enabled", "external_authority", "independently_verified"):
             self.assertIs(result[key], False)
 
+    def test_only_a_complete_fixed_worker_receipt_can_confirm_exit(self):
+        from nexus_exchange.advisory_process import _require_fixture_completion
+        result=self.supervise()
+        _require_fixture_completion(result,request())
+        for key in result:
+            with self.subTest(missing=key),self.assertRaises(ProcessDenied):
+                _require_fixture_completion({k:v for k,v in result.items() if k!=key},request())
+        for changes in (dict(worker_pid=True),dict(worker_pid=os.getpid()),dict(worker_pid=0),
+                        dict(worker_exit_code=False),dict(worker_exit_code=1),
+                        dict(child_process_completed=1),dict(child_process_completed=False),
+                        dict(parent_elapsed_ms=True),dict(parent_elapsed_ms=-1),
+                        dict(parent_elapsed_ms=12001),dict(format="other"),dict(extra=False),
+                        dict(network_enabled=0),dict(model_executed=True),dict(dispatch_enabled=True),
+                        dict(external_authority=True),dict(execution_eligible=True),
+                        dict(independently_verified=True),dict(response=b""),dict(review=None),
+                        dict(response=result["response"]+b" "),
+                        dict(review=dict(result["review"],request_sha256="c"*64)),
+                        dict(review=dict(result["review"],model_sha256="b"*64)),
+                        dict(review=dict(result["review"],external_authority=True))):
+            with self.subTest(changes=changes),self.assertRaisesRegex(
+                    ProcessDenied,"WORKER_COMPLETION_UNCONFIRMED"):
+                _require_fixture_completion(dict(result,**changes),request())
+
     def test_deadline_terminates_stalled_child(self):
         start = time.monotonic()
         with self.assertRaises(ProcessDenied) as err:
