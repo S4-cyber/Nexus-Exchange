@@ -38,3 +38,5 @@ Unknown modules are assigned by name hash and always participate. Review
 the slowest module timings after several Windows runs before updating the
 tenths-of-a-second estimates. Compare the longest parallel job plus build
 time against an equivalent single-worker run, including setup time.
+
+See [development search and local model comparison](FREE_DEVELOPMENT.md) for the focused test finder and synthetic decision checks.

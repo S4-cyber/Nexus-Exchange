@@ -29,6 +29,7 @@ class DesktopArchiveTests(unittest.TestCase):
                     count_exact=True, distinct_release_count=1, additional_observation_count=0,
                     reference_coverage_verified=False, backup_verified=False,
                     removal_authorized=False))
+                self.assertEqual(report["rows"][0]["research_queue"][0]["task"], "VERIFY_ORIGINAL")
                 filtered = archive_report(path, now=now, query="absent")
                 self.assertEqual(filtered["rows"], [])
                 self.assertEqual(filtered["capacity"], report["capacity"])
@@ -36,6 +37,7 @@ class DesktopArchiveTests(unittest.TestCase):
                 later = archive_report(path, now=now+timedelta(days=9))
                 self.assertFalse(later["rows"][0]["eligible_for_review"])
                 self.assertIn("STALE_OBSERVATION", later["rows"][0]["reasons"])
+                self.assertIn(later["rows"][0]["research_queue"][0]["task"], ("CHECK_CLOSURE", "REFRESH_NOTICE"))
                 output = Path(directory) / "report.json"
                 export_report(output, report)
                 self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
