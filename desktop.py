@@ -2940,7 +2940,7 @@ if __name__ == "__main__":
         run_recovery_self_test()
         sys.exit(0)
     if "--genesis-self-test" in sys.argv:
-        from nexus_exchange.genesis_diagnostic import run_diagnostic
+        from nexus_exchange.genesis_diagnostic import run_desktop_diagnostic
         from nexus_exchange.preview_bundle import verify_genesis_self_test
         args=sys.argv[1:]
         prefix="--genesis-expected-sha256="
@@ -2950,7 +2950,7 @@ if __name__ == "__main__":
         elif args!=["--genesis-self-test"]:
             sys.exit(1)
         try:
-            verify_genesis_self_test(run_diagnostic(confirmed=True),expected_sha=expected)
+            verify_genesis_self_test(run_desktop_diagnostic(confirmed=True),expected_sha=expected)
         except ValueError:
             sys.exit(1)
         sys.exit(0)

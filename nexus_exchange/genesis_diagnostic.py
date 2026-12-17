@@ -133,7 +133,83 @@ def _check_recipient_file(guard, plan_id, scope, candidate, path, *, matches):
            "RECIPIENT_EVIDENCE")
 
 
+def _exercise_restored_review(guard, epoch, subject, phrase, plan_id, draft, candidate, evidence, reply):
+    """Exercise the private owner path only on an already provisioned synthetic restore."""
+    from .operator_recipients import render_correspondence
+
+    ids = dict(plan_id=plan_id, draft_id=draft["draft_id"], recipient_id=candidate["recipient_id"])
+    selected = dict(**ids, evidence_path=evidence, selected=True)
+    expected = (render_correspondence(draft, candidate, halted=guard.is_set())
+                + "\n\nSelected file matches the saved evidence bytes.\n"
+                + candidate["evidence_reference"]
+                + "\nRecipient identity and permission to contact remain unverified.")
+
+    def historical(record):
+        _false(record, ("recipient_verified", "contact_permission_verified", "independently_verified",
+                        "execution_eligible", "send_enabled", "dispatch_enabled", "external_authority"))
+        _check(record["byte_match"] is True and record["historical_only"] is True, "OWNER_HISTORY")
+
+    def login():
+        session = guard._start_owner_review_with_passphrase(subject, phrase)
+        _false(session, ("external_authority", "dispatch_enabled"))
+        _check(session["local_review_session"] is True, "OWNER_SESSION")
+
+    def preview():
+        login()
+        record = guard._prepare_evidence_rfq_review(**selected)
+        historical(record)
+        _check(record["text"] == expected, "OWNER_PREVIEW")
+        return record["token"]
+
+    def confirm(token):
+        return guard._confirm_evidence_rfq_review(token, **selected, confirmed=True)
+
+    _denied(lambda: guard._prepare_evidence_rfq_review(**selected), PermissionError)
+    token = preview()
+    result = confirm(token)
+    historical(result)
+    _check(result["review_matched"] is True, "OWNER_MATCH")
+    _denied(lambda: confirm(token), PermissionError)
+    _check(guard._owner_review is None, "OWNER_REPLAY")
+
+    unconfirmed = preview()
+    _denied(lambda: guard._confirm_evidence_rfq_review(unconfirmed, **selected), PermissionError)
+    _check(guard._owner_review is None, "OWNER_CONFIRMATION")
+    _denied(lambda: confirm(unconfirmed), PermissionError)
+
+    login()
+    _denied(lambda: guard._prepare_evidence_rfq_review(
+        **ids, evidence_path=reply, selected=True), PermissionError)
+    _check(guard._owner_review is None, "OWNER_WRONG_EVIDENCE")
+
+    interrupted = preview()
+    guard.set()
+    _check(guard.is_set(), "OWNER_HALT")
+    _denied(lambda: confirm(interrupted), PermissionError)
+    guard.resume()
+    _denied(lambda: confirm(interrupted), PermissionError)
+    _check(guard._owner_review is None, "OWNER_RESUMED")
+    revoked = preview()
+    epoch.change(subject, expected=2, enabled=False)
+    _denied(lambda: confirm(revoked), PermissionError)
+    _check(guard._owner_review is None and epoch.current(subject) == (3, False), "OWNER_REVOKED")
+    return result["review_matched"]
+
+
+def run_desktop_diagnostic(*, confirmed=None):
+    """Require the extra restored-owner exercise before returning the portable v2 proof."""
+    report, reviewed = _run_diagnostic(confirmed=confirmed, desktop=True)
+    _check(reviewed is True, "OWNER_DRILL")
+    return report
+
+
 def run_diagnostic(*,confirmed=None):
+    """Run only the portable lifecycle without creating synthetic owner credentials."""
+    report, _ = _run_diagnostic(confirmed=confirmed, desktop=False)
+    return report
+
+
+def _run_diagnostic(*, confirmed, desktop):
     """Run the fixed local lifecycle, then delete all synthetic working files.
 
     Confirmation is exclusively for this owned temporary simulation.
@@ -150,6 +226,7 @@ def run_diagnostic(*,confirmed=None):
     first_day=issue+timedelta(days=10)
     final_day=due+timedelta(days=5)
     counts={"fixture_transport_calls":0,"external_requests":0}
+    reviewed_owner = None
     checks=[]
     def pass_check(name,condition=True):
         _check(condition,name)
@@ -442,6 +519,28 @@ def run_diagnostic(*,confirmed=None):
             _false(allocation,("payment_received","revenue_realized","funds_available",
                                "reinvestment_authorized","external_authority","zero_capital_verified"))
             pass_check("FINAL_LEDGER_STABLE",finance.refresh()==final and output.read_bytes()==_EXPECTED)
+            if desktop:
+                # Only the owned scratch restore can receive this disposable legacy
+                # fixture. No owner identity or credential is supplied by the caller.
+                from secrets import token_hex
+                from .owner_authorization_epoch import OwnerAuthorizationEpoch
+                from .owner_passphrase import _initialize_disabled_owner
+                from .owner_runtime_review import OWNER_AUTHORIZATION_DB
+
+                stores = tuple(restored / name for name in
+                               ("operator.sqlite3", "operator-recipients.sqlite3", "operator-threads.sqlite3"))
+                before = tuple(path.read_bytes() for path in stores)
+                subject, phrase = token_hex(16), token_hex(24)
+                _initialize_disabled_owner(restored, subject, phrase)
+                epoch = OwnerAuthorizationEpoch(restored / OWNER_AUTHORIZATION_DB)
+                epoch.change(subject, expected=1, enabled=True)
+                try:
+                    reviewed_owner = _exercise_restored_review(
+                        reopened, epoch, subject, phrase, plan_id, rfq["draft"], candidate, evidence, reply)
+                finally:
+                    if epoch.current(subject) == (2, True):
+                        epoch.change(subject, expected=2, enabled=False)
+                _check(before == tuple(path.read_bytes() for path in stores), "OWNER_HISTORY_CHANGED")
             payload=dict(format=FORMAT,mode="OWNED_OFFLINE_FIXTURE_ONLY",checks=checks,
                 fixture_transport_calls=counts["fixture_transport_calls"],external_requests=counts["external_requests"],
                 source_page_sha256=report["page_sha256"][0],plan_id=plan_id,
@@ -469,7 +568,7 @@ def run_diagnostic(*,confirmed=None):
                 hypothetical_reinvestment_cents=allocation["modeled_reinvestment_cents"],
                 **dict.fromkeys(_FLAGS,False))
     # Return only after the isolated temporary directory was cleaned up.
-    return dict(payload,report_sha256=_digest(_json(payload)))
+    return dict(payload,report_sha256=_digest(_json(payload))), reviewed_owner
 
 
 if __name__=="__main__":

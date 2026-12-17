@@ -64,3 +64,47 @@ belongs to the specific successor commit. Formal release acceptance stays 0/42.
 
 Next, demonstrate the same review with independently validated desktop identity
 and protected enrollment on Windows. Keep it disconnected from external actions.
+
+## 2026-12-17 — Restored owner review in the desktop self-test
+
+GRI-8 / GRI-10 · E16, E17, E25, E36, E38–E40 · H06–H08 · candidate only
+
+Run `python desktop.py --genesis-self-test` in a source checkout. The Windows
+preview workflow runs this same stage against the packaged executable with the
+expected source digest. It now completes the following extra checks after the
+simulated ledger settles in the restored workspace.
+
+1. Create a fresh disposable legacy passphrase and role store inside the owned
+   temporary restore. The login uses real local passphrase verification. The
+   caller cannot select a directory, identity, passphrase or evidence file.
+2. Refuse review without login. Compare the complete historical quotation and
+   evidence reference with the expected text. Allow one explicit local match,
+   reject replay, omit confirmation on a new preview and reject its reuse.
+   Reject the simulated reply when substituted for the selected evidence.
+3. Halt with another preview pending. Reject confirmation both during halt and
+   after resume. Revoke the final session between preview and confirmation.
+   Require denial and a disabled role. Check that all three correspondence
+   databases retain identical bytes. Remove the temporary workspace on exit.
+
+The portable Genesis v2 report still has 41 checks. It carries no login data
+or new owner assertion. Require the desktop stage's successful exit **and**
+the reviewed source revision when attributing this drill to a build. Earlier
+v3 archives can have the same Genesis digest without running these controls.
+This simulation provides no human authentication, protected enrollment,
+recipient verification, contact permission, dispatch or release approval.
+
+On the private checkout based on [9c76c02](https://github.com/S4-cyber/Nexus-Exchange/commit/9c76c02f6f717b830b83719e35daafaa2f1bd810),
+the four first tests failed for the absent entry point. Further tests exposed
+missing resume coverage and two gaps identified by independent review in
+login flags and omitted confirmation. All six focused tests passed after
+correction. Python 3.13.5 ran 3,770 tests in 127.985 seconds, with 3,666
+passing and 104 skipped. All four headless desktop stages passed. The source
+tripwires reported zero findings across 258 files. The 18 original tests in
+the four advisory test files from [#109](https://github.com/S4-cyber/Nexus-Exchange/commit/3a23cd7719dbad0814c5d338f45ef200a635c635)
+and [#110](https://github.com/S4-cyber/Nexus-Exchange/commit/825d1f991ac673221da8fea2851b2e74fda13976)
+also passed against current code and fixture helpers. This checks behavior
+without replacing newer modules or certifying either entire branch.
+
+Formal acceptance remains 0/42. Check the exact successor Windows job,
+source parity and archive pins separately. Trusted desktop identity, protected
+owner recovery and independent installed validation remain open.
