@@ -60,7 +60,9 @@ jobs:
             exit 1
           fi
           digest="$(python3 -c 'from tools.reasoning_eval import PINS; import os; print(PINS[os.environ["MODEL"]])')"
-          echo "$digest  $OLLAMA_MODELS/manifests/registry.ollama.ai/library/qwen3/${MODEL#*:}" | sha256sum --strict --check -
+          # Ollama 0.40.23 writes a compatibility copy with extra layers under manifests/.
+          # Check the original content-addressed manifest. Inventory checks also bind the tag.
+          echo "$digest  $OLLAMA_MODELS/blobs/sha256-$digest" | sha256sum --strict --check -
           timeout 540 python3 -B -m tools.reasoning_eval --ollama "$MODEL" | tee "$dir/scores"
           {
             echo "### $MODEL • first research task on synthetic data"
