@@ -68,7 +68,7 @@ class OwnerRuntimeReview:
 
         coordinator = OwnerReviewCoordinator(epoch, identity, runtime)
         self._owner_review = coordinator
-        self._owner_review_is_rfq = False
+        self._owner_review_kind = None
         coordinator.start()
         self._check_owner_review(coordinator)
         coordinator.require_current()
@@ -157,29 +157,48 @@ class OwnerRuntimeReview:
         if (type(action) is not governor.Action
                 or action not in (governor.Action.DRAFT, governor.Action.SIMULATE)):
             raise PermissionError(_DENIED)
+        self._require_offline_policy(action)
+
+    def _require_offline_policy(self, action):
         decision = governor.decide(action, halted=self.is_set())
         if (type(decision) is not governor.Decision or decision.allowed is not True
                 or decision.external_authority is not False or decision.reason != 'OFFLINE_ONLY'):
             raise PermissionError(_DENIED)
 
-    def _saved_rfq_snapshot(self, ids):
+    def _saved_rfq_snapshot(self, ids, coordinator, evidence_path=None):
         """Read existing history and bind the exact local rendering, never a send."""
+        from .evidence import fingerprint
         from .operator_recipients import render_correspondence
         from .operator_scenarios import OperatorScenario
         try:
             scenario = OperatorScenario(self._directory, halt_check=self.is_set)
             draft, recipient = scenario._thread_scope(*ids)
             text = render_correspondence(draft, recipient, halted=self.is_set())
+            domain = b'nexus-saved-rfq-review-v1\0'
+            if evidence_path is not None:
+                reference = recipient['evidence_reference']
+                self._require_offline_policy(governor.Action.RESEARCH_LOCAL)
+                # Rendering may outlive the login. Recheck before opening the
+                # selected document, including on the final readback.
+                coordinator.require_current()
+                self._check_owner_review(coordinator)
+                observed = fingerprint(evidence_path, halted=self.is_set(), halt_check=self.is_set)
+                self._require_offline_policy(governor.Action.RESEARCH_LOCAL)
+                if observed != reference or scenario._thread_scope(*ids) != (draft, recipient):
+                    raise PermissionError(_DENIED)
+                text += ('\n\nSelected file matches the saved evidence bytes.\n'
+                         + reference + '\nRecipient identity and permission to contact remain unverified.')
+                domain = b'nexus-evidence-rfq-review-v1\0'
             # The full recipient ID also commits to evidence, draft and plan.
-            task = sha256(b'nexus-saved-rfq-review-v1\0'
-                          + draft['draft_id'].encode('ascii')).hexdigest()[:32]
+            task = sha256(domain + draft['draft_id'].encode('ascii')).hexdigest()[:32]
             scope = ReviewScope(governor.Action.DRAFT, task, recipient['recipient_id'],
                                 sha256(text.encode('utf-8')).hexdigest())
             return scope, text
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, OverflowError):
             raise PermissionError(_DENIED) from None
 
-    def _owner_review_call(self, *, preparing, scope=None, rfq=None, token=None, confirmed=None):
+    def _owner_review_call(self, *, preparing, scope=None, rfq=None, token=None, confirmed=None,
+                           selection=None):
         with self._owner_review_operation():
             coordinator = self._owner_review
             if coordinator is None:
@@ -187,8 +206,14 @@ class OwnerRuntimeReview:
             try:
                 self._check_owner_review(coordinator)
                 saved = rfq is not None
-                if not preparing and (self._owner_review_is_rfq != saved or confirmed is not True):
+                kind = 'evidence' if selection is not None else ('saved' if saved else 'generic')
+                if not preparing and (self._owner_review_kind != kind or confirmed is not True):
                     raise PermissionError(_DENIED)
+                evidence_path = None
+                if selection is not None:
+                    evidence_path, selected = selection
+                    if not saved or selected is not True or evidence_path is None:
+                        raise PermissionError(_DENIED)
                 if not saved and type(scope) is not ReviewScope:
                     raise PermissionError(_DENIED)
                 action = governor.Action.DRAFT if saved else scope.action
@@ -196,23 +221,27 @@ class OwnerRuntimeReview:
                 if saved:
                     coordinator.require_current()
                     self._check_owner_review(coordinator)
-                    scope, text = self._saved_rfq_snapshot(rfq)
+                    scope, text = self._saved_rfq_snapshot(rfq, coordinator, evidence_path)
                     self._check_owner_review(coordinator)
                 if preparing:
                     result = coordinator.prepare(scope)
-                    self._owner_review_is_rfq = saved
+                    self._owner_review_kind = kind
                 else:
                     result = coordinator.confirm(token, scope=scope, confirmed=confirmed)
                 self._check_owner_review(coordinator)
                 coordinator.require_current()
                 if saved:
                     self._check_owner_review(coordinator)
-                    if self._saved_rfq_snapshot(rfq) != (scope, text):
+                    if self._saved_rfq_snapshot(rfq, coordinator, evidence_path) != (scope, text):
                         raise PermissionError(_DENIED)
                     coordinator.require_current()
                     result = (dict(token=result, text=text, external_authority=False,
                                    dispatch_enabled=False) if preparing else result)
                     result.update(historical_only=True, send_enabled=False)
+                    if selection is not None:
+                        result.update(byte_match=True, recipient_verified=False,
+                                      contact_permission_verified=False, independently_verified=False,
+                                      execution_eligible=False)
                 self._require_review_policy(action)
                 # Rendering and the final policy observation occur outside the
                 # consent timer. Withhold expired previews or a late observed
@@ -245,6 +274,19 @@ class OwnerRuntimeReview:
         """Reopen selected history and match one local preview without acknowledgment."""
         return self._owner_review_call(preparing=False, rfq=(plan_id, draft_id, recipient_id),
                                        token=token, confirmed=confirmed)
+
+    def _prepare_evidence_rfq_review(self, *, plan_id, draft_id, recipient_id,
+                                     evidence_path, selected=None):
+        """Trusted controller only. Require explicit selection and display the entire text."""
+        return self._owner_review_call(preparing=True, rfq=(plan_id, draft_id, recipient_id),
+                                       selection=(evidence_path, selected))
+
+    def _confirm_evidence_rfq_review(self, token, *, plan_id, draft_id, recipient_id,
+                                     evidence_path, selected=None, confirmed=None):
+        """Recheck the selected bytes for this one local review. No path is retained."""
+        return self._owner_review_call(preparing=False, rfq=(plan_id, draft_id, recipient_id),
+                                       selection=(evidence_path, selected), token=token,
+                                       confirmed=confirmed)
 
     def logout_owner_review(self):
         """Discard the runtime's session without changing durable role state."""

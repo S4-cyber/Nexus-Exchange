@@ -21,3 +21,46 @@ Frozen main-target #123 at c73fdac remains unchanged. Its [Python](https://githu
 Private passphrase-to-review now samples both fixed authorization/credential store identities before and after verification and on every retained identity observation, with a final sample after session start. Reuses existing path shape, sidecar preflight and device/file-index observations rather than introducing an authenticator. Observed byte-identical replacement denies and burns the current review instead of silently relabeling a login. The callback retains opaque login and file identities, never the secret. No external action or dispatch authority, no UI enrollment, ACL changes, effective ACL proof, atomic cross-store snapshot, in-place rollback protection, or defense against an adversarial privileged filesystem writer. Changes after the final observation may remain undetected. Trusted callback path remains unchanged. Native Windows regression and latency remain to be measured.
 
 Private exact predecessor runtime module blob 44757ded1f576666b33e4a9bb63553c9aa5dc74c reconstructed locally. Three focused fixture methods: baseline four failing subcases (replacement of each file during verification or after prepare); corrected 3/3 passed with actual file replacement and stand-in epoch, passphrase, coordinator and observation boundaries. Modified runtime blob 7bde50f5d660b5ec4807a395249efcd24dad450d, Python 3.10 grammar checked. Two integrated methods using real SQLite and passphrase checks authored; full checkout DNS blocked and hosted successor integration not yet observed. No additional dependencies or source modules. Independent review, native protected owner enrollment/recovery and acceptance pending; 0/42 accepted.
+
+## 2026-12-17 — Saved quotation and evidence review (GRI-8, E16/E17/E25/E36/E38, H03/H06/H08)
+
+The private runtime can now match the exact saved quotation, proposed recipient
+and selected supporting file in one owner session. A separate Operator file
+comparison still invalidates pending consent. This path keeps ownership of
+the review throughout the comparison. The desktop has no new login control.
+Do not enable one until trusted provisioning and recovery have been reviewed.
+
+1. A trusted controller must obtain an owner session and an explicit local file
+   selection. Call `_prepare_evidence_rfq_review` with the exact plan, draft and
+   recipient IDs, the selected absolute file path and literal `selected=True`.
+2. Display the complete returned text verbatim, including the SHA-256 and
+   byte count. Require a separate explicit confirmation. Keep the token local
+   and cancel the review on selection changes or dismissal by logging out.
+3. Call `_confirm_evidence_rfq_review` once with that token, the selection,
+   the same IDs, `selected=True` and `confirmed=True`. A failed review discards the session.
+   Generic, saved-only and evidence reviews cannot consume each other's tokens.
+
+The runtime checks the local draft policy and live owner session, reads the
+saved records and fingerprints the selected file under the local research
+policy before and after preparing or consuming consent. A successful review
+therefore requires four bounded reads of a nonempty file of at most 16 MiB.
+The review binds bytes, so an identical copy can match. It retains neither
+path nor file contents. This is a set of observations, with no atomic guarantee
+against changes after the last check. The result records historical agreement
+only. It grants no recipient verification, outreach, acknowledgment or dispatch.
+
+The predecessor [8a257f4](https://github.com/S4-cyber/Nexus-Exchange/commit/8a257f4c88a3a0a35fad5038dfe7cd4e43eb2a7e)
+passed [Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50164010683)
+and [Python](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50164010746).
+In the private checkout, eight initial tests failed on missing endpoints.
+A further policy test caught an inconsistent Governor decision reaching file
+access. The revised implementation passed 85 focused tests including 11 new
+cases and a synthetic login through the real local passphrase store. Independent
+review then identified a revocation window during rendering. Two additional
+tests reproduced a file read after revocation. The runtime now checks the
+session again immediately before each fingerprint operation. The
+early source checks and four headless desktop smokes passed. Hosted evidence
+belongs to the specific successor commit. Formal release acceptance stays 0/42.
+
+Next, demonstrate the same review with independently validated desktop identity
+and protected enrollment on Windows. Keep it disconnected from external actions.

@@ -12,6 +12,7 @@ from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequi
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
 from nexus_exchange.scout import render_notice
+from nexus_exchange.research_queue import research_queue
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -129,6 +130,7 @@ def archive_report(path, *, now, query=""):
                 retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
                 currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
                 eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
+                research_queue=research_queue(item.screening.reasons),
                 archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
         evaluated_at=now.isoformat(), search_scope="Newest 100 observations",
@@ -380,7 +382,7 @@ def main(*, data_directory=None, gui_smoke=False):
                     manifest_exporter.configure(state="normal")
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
-                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nHistorical observation; source assertions are unverified.\n")
+                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nNext check — {research_queue(item.screening.reasons)[0]['instruction']}\nHistorical observation; source assertions are unverified.\n")
         except Exception as exc:
             output.insert("end",f"Task failed: {str(exc) if type(exc) is SearchError else type(exc).__name__}")
         finally:
@@ -772,6 +774,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 lead = leads[index]
                 lines=[lead["title"],"Notice ID: "+lead["notice_id"],
                     "Source: "+lead["source_url"],"Blockers: "+", ".join(lead["blockers"]),
+                    "Next check — "+research_queue(lead["blockers"])[0]["instruction"],
                     "", "TO DO — evidence required"]
                 if "award_metadata" in lead:
                     lines[3:3]=[f"{k}: {v or 'Unknown'}" for k,v in lead["award_metadata"].items()]
@@ -1675,7 +1678,8 @@ def main(*, data_directory=None, gui_smoke=False):
                     *(f"{k}: {v or 'Unknown'}" for k,v in row.get("award_metadata",{}).items()),
                     "Retrieved: "+row["retrieved_at"],
                     "Profile: "+row.get("profile_fit",{}).get("reason","No saved profile"),
-                    "Verification blockers: "+", ".join(row["blockers"]),"","TO DO",
+                    "Verification blockers: "+", ".join(row["blockers"]),
+                    "Next check — "+research_queue(row["blockers"])[0]["instruction"],"","TO DO",
                     *("[ ] "+t["instruction"] for t in row["todo"])]))
         def reload():
             nonlocal report
