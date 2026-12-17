@@ -391,3 +391,53 @@ saw. Sequential checks cannot guarantee a simultaneous snapshot across
 stores. No acknowledgement is written. There is no desktop login, activation
 of disabled enrollment, network action or dispatch. Independent acceptance
 and owner-machine verification remain open. Accepted gates remain 0/42.
+
+## 2026-12-16 — final local review freshness (E16/E25/E36/E38)
+
+Predecessor `46b63e41c2c0a6f50e3572f96c503a0225b7ae0f`:
+[Windows 49943390160](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49943390160),
+[Python PR 49943390144](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49943390144)
+and [Python push 49943383129](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49943383129)
+completed successfully. Frozen #123 remains unchanged (35 commits / 43 changed
+paths behind predecessor; no divergence). No acceptance inferred.
+
+The saved RFQ return boundary rereads history after preparing consent. The
+predecessor could return a token whose original 30-second deadline elapsed
+during that read, or metadata after a revocation observed by the final policy
+boundary but not resampled by the coordinator. Reuse RegistrationConsent's
+nonrenewing freshness check at preview return, burning failed previews; after
+confirmation recheck the session again after policy. Four synthetic integration
+tests cover expiry on final rendering, unchanged deadline, late revocation for
+saved confirmation and generic preview. This is bounded observation, not
+atomic admission or a guarantee against changes after the last observation.
+Confirmation is still a historical match at consumption, not a dispatch permit.
+No UI exposure, real enrollment, outreach or live authority.
+
+Private reconstructed return-boundary probe (fake coordinator and storage)
+reproduced predecessor stale returns and passed four methods covering the
+candidate's final sequence; Python 3.10 grammar check passed for that probe.
+Full checkout unavailable because github.com DNS resolution failed in the
+local shell; complete integration tests not locally executed. Hosted evidence
+pending, independent QA pending, accepted gates 0/42.
+
+### Deferred stronger model candidates (GRI-7)
+
+Owner asked about GLM-5.2. Official [Z.ai release](https://z.ai/blog/glm-5.2)
+and [MIT model card](https://huggingface.co/zai-org/GLM-5.2) advertise open
+weights. [Ollama's listing](https://ollama.com/library/glm-5.2) is cloud-only
+and lists 756B parameters: even a theoretical 4-bit weight floor is 378 GB
+before runtime overhead. Do not pull it or use a cloud alias in the local
+worker. On the owner's existing machine prioritize the installed Qwen3 4B/14B
+baseline; optional single-model, short-context candidates after the offline
+release are [gpt-oss:20b](https://ollama.com/library/gpt-oss) (14 GB package),
+[Qwen3.5 9B](https://ollama.com/library/qwen3.5) (6.6–7.6 GB) or 27B
+(17–20 GB), and [GLM-4.7-Flash](https://ollama.com/library/glm-4.7-flash)
+(19 GB). These are package sizes, not runtime memory or verified throughput.
+No candidate is installed, licensed for this particular deployment after
+independent review, benchmarked, or authorized to replace the existing pin.
+Before enabling a candidate, inspect model and runtime exact digests/license,
+reject cloud-backed aliases, benchmark identical synthetic evidence cases,
+record JSON validity, unsupported claims, hold preservation, latency, peak
+RAM/VRAM and bounded failure behavior; use deterministic fallback and no
+external model tools. No provider API, external data upload, paid inference,
+or model-issued authority. Existing release gates take precedence.

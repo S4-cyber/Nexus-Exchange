@@ -117,6 +117,21 @@ class OwnerReviewConsent:
         finally:
             self._busy = False
 
+    def require_preview_current(self):
+        """Recheck the original deadline and session without renewing the preview."""
+        self._require_owner()
+        pending, self._pending = self._pending, None
+        if pending is None:
+            raise PermissionError(_DENIED)
+        self._busy = True
+        try:
+            pending[0].check_freshness()
+            self._pending = pending
+        except Exception:
+            raise PermissionError(_DENIED) from None
+        finally:
+            self._busy = False
+
     def confirm(self, token, *, scope, confirmed=None):
         self._require_owner()
         pending, self._pending = self._pending, None

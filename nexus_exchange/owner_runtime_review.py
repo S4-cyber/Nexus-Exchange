@@ -214,6 +214,13 @@ class OwnerRuntimeReview:
                                    dispatch_enabled=False) if preparing else result)
                     result.update(historical_only=True, send_enabled=False)
                 self._require_review_policy(action)
+                # Rendering and the final policy observation occur outside the
+                # consent timer. Withhold expired previews or a late observed
+                # revocation rather than returning misleading local metadata.
+                if preparing:
+                    coordinator.require_preview_current()
+                else:
+                    coordinator.require_current()
                 self._check_owner_review(coordinator)
                 return result
             except BaseException:

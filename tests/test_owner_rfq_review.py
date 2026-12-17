@@ -219,3 +219,84 @@ class SavedRFQReviewTests(TestCase):
                 self.assertEqual(calls, 2)
                 self.assertIsNone(self.guard._owner_review)
                 self.assertFalse(self.guard._owner_review_busy)
+
+    def test_saved_preview_expiry_during_final_render_withholds_token(self):
+        coordinator = self.guard._owner_review
+        stamp = 0
+        coordinator._consent._clock = lambda: stamp
+        calls = 0
+
+        def render(*args, **kwargs):
+            nonlocal calls, stamp
+            calls += 1
+            if calls == 2:
+                stamp = 30_000_000_000
+            return render_correspondence(*args, **kwargs)
+
+        with patch.object(operator_recipients, 'render_correspondence', side_effect=render):
+            with self.assertRaises(PermissionError):
+                self.prepare()
+        self.assertEqual(calls, 2)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertIsNone(coordinator._consent._pending)
+        self.assertFalse(self.guard._owner_review_busy)
+
+    def test_preview_freshness_recheck_does_not_renew_original_deadline(self):
+        coordinator = self.guard._owner_review
+        stamp = 0
+        coordinator._consent._clock = lambda: stamp
+        calls = 0
+
+        def render(*args, **kwargs):
+            nonlocal calls, stamp
+            calls += 1
+            if calls == 2:
+                stamp = 29_000_000_000
+            return render_correspondence(*args, **kwargs)
+
+        with patch.object(operator_recipients, 'render_correspondence', side_effect=render):
+            token = self.prepare()['token']
+        stamp = 30_000_000_000
+        with self.assertRaises(PermissionError):
+            self.confirm(token)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_revocation_during_final_policy_withholds_saved_confirmation(self):
+        token = self.prepare()['token']
+        calls = 0
+        decide = governor.decide
+
+        def policy(action, *, halted):
+            nonlocal calls
+            calls += 1
+            result = decide(action, halted=halted)
+            if calls == 2:
+                self.epoch.change(self.subject, expected=2, enabled=False)
+            return result
+
+        with patch.object(governor, 'decide', side_effect=policy):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertEqual(calls, 2)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)
+
+    def test_revocation_during_final_policy_withholds_generic_preview(self):
+        scope = ReviewScope(Action.SIMULATE, '1'*32, '2'*64, '3'*64)
+        calls = 0
+        decide = governor.decide
+
+        def policy(action, *, halted):
+            nonlocal calls
+            calls += 1
+            result = decide(action, halted=halted)
+            if calls == 2:
+                self.epoch.change(self.subject, expected=2, enabled=False)
+            return result
+
+        with patch.object(governor, 'decide', side_effect=policy):
+            with self.assertRaises(PermissionError):
+                self.guard.prepare_owner_review(scope)
+        self.assertEqual(calls, 2)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.guard._owner_review_busy)

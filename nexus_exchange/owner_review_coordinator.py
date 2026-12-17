@@ -88,6 +88,10 @@ class OwnerReviewCoordinator:
     def confirm(self, token, *, scope, confirmed=None):
         return self._consent.confirm(token, scope=scope, confirmed=confirmed)
 
+    def require_preview_current(self):
+        """Recheck pending consent at the enclosing preview return boundary."""
+        self._consent.require_preview_current()
+
     def require_current(self):
         """Recheck live local session at the enclosing runtime return boundary."""
         if self._session.current() is None:
