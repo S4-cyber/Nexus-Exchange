@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "entity": "entity-a",
+  "acquisitions": [
+    {
+      "requirement": [
+        "government",
+        "us",
+        "registration"
+      ],
+      "upfront_usd_cents": 10000,
+      "annual_usd_cents": 5000
+    }
+  ]
+}
