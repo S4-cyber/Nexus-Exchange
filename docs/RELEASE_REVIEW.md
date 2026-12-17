@@ -441,3 +441,44 @@ record JSON validity, unsupported claims, hold preservation, latency, peak
 RAM/VRAM and bounded failure behavior; use deterministic fallback and no
 external model tools. No provider API, external data upload, paid inference,
 or model-issued authority. Existing release gates take precedence.
+
+## 2026-12-17 — Compare local evidence with a saved recipient (E19/E24/E25/E32/E38)
+
+In Operator, leave the supplier form empty and choose **Refresh saved
+drafts**. Select a saved quotation with a pinned supplier and open **Local
+correspondence**. This opens read-only history, including after a restart.
+Select a saved recipient and choose **Compare evidence…** to pick one local
+file. To create records, return to Operator and reenter the original supplier
+declaration. A partially completed form still requires correction. The result shows the recorded and observed SHA-256 hashes and sizes.
+The selected file must be readable, nonempty and at most 16 MiB. Cancel,
+change selection or halt to clear the previous display. The comparison
+does not save the selected path, copy file contents, open a thread or send
+a message. Matching bytes do not establish authenticity or contact permission.
+
+The runtime opens the exact saved draft and recipient read-only before and
+after the comparison. The desktop checks the selection across the file
+dialog and result. An Operator comparison invalidates a pending owner
+preview. A fresh review is required for any subsequent owner confirmation.
+The result describes the bytes at inspection time. File and history reads
+are sequential and do not constitute a cross-store lock.
+
+The 37-stage Genesis diagnostic now checks the selected evidence before
+backup and again against restored history. An unrelated file must produce a
+mismatch. The two files are supplied separately from the backup. The report
+schema stays unchanged. Earlier packages did not perform these comparisons.
+The desktop smoke test exercises match, mismatch, cancellation and missing
+file handling.
+
+### Verified predecessor
+
+At [449be26](https://github.com/S4-cyber/Nexus-Exchange/commit/449be260ccb9fdbd5a963d3475bbce5808c02d07),
+[Windows](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49947105330)
+passed 3,720 tests with six skips. The [PR checks](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49947105301)
+and [push checks](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49947097775)
+passed. The [unsigned archive](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49947105330/artifacts/17068237052)
+passed strict v3 ZIP and bundle checks against the exact build and manifest.
+All 258 source files matched after accounting for checkout line endings.
+Genesis matched the local report in full. The ZIP SHA-256 was
+`252201ed27de8741a82f842062fc385f438a7da580f88913608025ee2e40af70`.
+This evidence predates the evidence comparison changes. Formal acceptance
+remains 0/42.

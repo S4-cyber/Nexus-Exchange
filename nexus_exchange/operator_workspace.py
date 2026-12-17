@@ -147,7 +147,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     window, content = open_workspace(parent, 'Nexus Exchange | Operator quotation drafts', 1160, 850, minimum=(850, 680))
     ttk.Label(content,text='OPERATOR — Local quotation requests',font=('Segoe UI',18)).pack(pady=5)
     ttk.Label(content,text='Saved plan: '+plan_id,wraplength=1080).pack(padx=12)
-    ttk.Label(content,text='Declared supplier only. No verified recipient, sending or purchase. Reenter the same declaration to acknowledge a saved draft.',wraplength=1050).pack(pady=4)
+    ttk.Label(content,text='Leave the supplier form blank for read-only correspondence history. Reenter the original declaration to create or acknowledge records. Sending is disabled.',wraplength=1050).pack(pady=4)
     form=ttk.LabelFrame(content,text='Explicit supplier declaration (USD)')
     form.pack(fill='x',padx=12,pady=4)
     values={key:tk.StringVar(master=window) for key,_ in SUPPLIER_FIELDS}
@@ -298,7 +298,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     for label,callback in (('Preview draft',prepare),('Save reviewed draft',save),('Refresh saved drafts',refresh)):
         ttk.Button(buttons,text=label,command=callback).pack(side='left',padx=4)
     ack_button=ttk.Button(buttons,text='Acknowledge selected locally',command=acknowledge,state='disabled'); ack_button.pack(side='left',padx=4)
-    from .correspondence_workspace import CorrespondenceWorkspace, open_correspondence_window
+    from .correspondence_workspace import correspondence_for_selection, open_correspondence_window
     def correspondence():
         try:
             workspace._permit()
@@ -306,7 +306,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
             if key is None or tree.selection()!=(key,) or records[key]['supplier_scope_pinned'] is not True:
                 raise ValueError('select a saved scoped draft')
             record=workspace.history(key)
-            return open_correspondence_window(window,CorrespondenceWorkspace(workspace,record['draft'],fields()))
+            return open_correspondence_window(window,correspondence_for_selection(workspace,record['draft'],fields()))
         except (ValueError,PermissionError,OSError,sqlite3.Error,RuntimeError) as exc: error(exc)
     ttk.Button(buttons,text='Local correspondence',command=correspondence).pack(side='left',padx=4)
     from .quote_workspace import mount_quote_review
@@ -341,6 +341,11 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
         reviewed=acknowledge(smoke_confirm=True)
         if reviewed is None or reviewed['state']!='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY' or reviewed['send_enabled']:
             raise RuntimeError('Operator GUI acknowledgment boundary failed')
-        child=open_correspondence_window(window,CorrespondenceWorkspace(workspace,reviewed['draft'],fields()),smoke=True)
+        child=open_correspondence_window(window,correspondence_for_selection(workspace,reviewed['draft'],fields()),smoke=True)
+        child.destroy()
+        for value in values.values():
+            value.set('')
+        refresh(key)
+        child=open_correspondence_window(window,correspondence_for_selection(workspace,reviewed['draft'],fields()),smoke=True)
         child.destroy()
     return window

@@ -3,8 +3,8 @@ import sqlite3
 from .operator_drafts import _shape, _stored_stamp
 from .operator_recipients import _scope, _for_draft, _FLAGS_EXTRA, render_correspondence
 from .correspondence_thread import validate_thread, MAX_EVENTS, _KINDS
-from .evidence import fingerprint, parse_reference
-from .operator_workspace import parse_supplier
+from .evidence import EvidenceError, fingerprint, parse_reference
+from .operator_workspace import SUPPLIER_FIELDS, parse_supplier
 from .followup_export import write_reviewed_text
 from .thread_overview import ThreadOverview, thread_values
 
@@ -59,16 +59,25 @@ def preview_followup_snapshot(draft, candidate, current):
                 historical_only=True,**dict.fromkeys(_FLAGS_EXTRA,False))
 
 
+def correspondence_for_selection(workspace, draft, fields):
+    """An entirely blank Operator form permits saved history inspection only."""
+    if (type(fields) is dict and set(fields) == {key for key, _ in SUPPLIER_FIELDS}
+            and all(type(value) is str and value == '' for value in fields.values())):
+        return SavedRecipientHistory(workspace, draft)
+    return CorrespondenceWorkspace(workspace, draft, fields)
 
 
-class CorrespondenceWorkspace:
-    def __init__(self, workspace, draft, fields):
-        self.workspace=workspace
-        self.draft=workspace._draft(draft)
-        self.scope=_scope(self.draft)
-        self.supplier=parse_supplier(fields)
+class SavedRecipientHistory:
+    history_only = True
+
+    def __init__(self, workspace, draft):
+        self.workspace = workspace
+        self.draft = workspace._draft(draft)
+        self.scope = _scope(self.draft)
 
     def _call(self, operation, **inputs):
+        if self.history_only and operation not in ('recipient_history', 'recipient_evidence', 'thread_history'):
+            raise PermissionError('saved correspondence is read-only')
         self.workspace._permit()
         result=self.workspace.action(operation,self.workspace.plan_id,
                                      draft_id=self.scope['draft_id'],**inputs)
@@ -78,11 +87,6 @@ class CorrespondenceWorkspace:
         if type(result) is not dict or any(result.get(k) is not False for k in _FLAGS_EXTRA):
             raise ValueError('correspondence authority mismatch')
         return result
-
-    def contact(self,email,source,observed):
-        return dict(scheme=self.supplier['scheme'],identifier=self.supplier['identifier'],
-                    organization_name=self.supplier['name'],email=email,source_url=source,
-                    observed_at=observed)
 
     def _record(self,record):
         _shape(record,{'version','candidate','recorded_at','state','historical_only',*_FLAGS_EXTRA})
@@ -94,6 +98,68 @@ class CorrespondenceWorkspace:
         _stored_stamp(record['recorded_at'])
         _for_draft(self.draft,record['candidate'])
         return record
+
+    def history(self):
+        result=self._call('recipient_history',limit=100)
+        if (result.get('scope')!=self.scope or result.get('historical_only') is not True or
+                type(result.get('rows')) is not list or len(result['rows'])>100 or
+                type(result.get('truncated')) is not bool):
+            raise ValueError('invalid recipient history')
+        keys=[self._record(row)['candidate']['recipient_id'] for row in result['rows']]
+        if len(set(keys))!=len(keys):
+            raise ValueError('duplicate recipient history')
+        return result
+
+    def compare_evidence(self, record, path):
+        """Check the user's selected file against this exact historical declaration."""
+        self.workspace._permit()
+        candidate = self._record(record)['candidate']
+        result = self._call('recipient_evidence', recipient_id=candidate['recipient_id'],
+                            evidence_path=path, confirmed=True)
+        _shape(result, {'status', 'byte_match', 'expected_reference', 'observed_reference',
+                        'historical_only', 'execution_eligible', 'draft_id', 'recipient_id',
+                        *_FLAGS_EXTRA})
+        parse_reference(result['observed_reference'])
+        expected = candidate['evidence_reference']
+        same = result['observed_reference'] == expected
+        if (result['recipient_id'] != candidate['recipient_id']
+                or result['draft_id'] != self.scope['draft_id']
+                or result['expected_reference'] != expected
+                or result['historical_only'] is not True or result['execution_eligible'] is not False
+                or result['byte_match'] is not same
+                or result['status'] != ('BYTE_MATCH' if same else 'BYTE_MISMATCH')):
+            raise ValueError('inconsistent recipient evidence comparison')
+        self.workspace._permit()
+        return result
+
+    def thread(self,record,*,create=False,confirmed=None):
+        self.workspace._permit()
+        candidate=self._record(record)['candidate']
+        if type(create) is not bool:
+            raise ValueError('invalid thread operation')
+        if create:
+            if self.history_only or confirmed is not True:
+                raise PermissionError('explicit local thread confirmation required')
+            result=self._call('thread_open',recipient_id=candidate['recipient_id'],
+                              supplier=self.supplier,confirmed=True)
+        else:
+            result=self._call('thread_history',recipient_id=candidate['recipient_id'])
+        if result is None and not create:
+            return None
+        return validate_thread(self.draft,candidate,result,halted=False)
+
+
+class CorrespondenceWorkspace(SavedRecipientHistory):
+    history_only = False
+
+    def __init__(self, workspace, draft, fields):
+        super().__init__(workspace, draft)
+        self.supplier = parse_supplier(fields)
+
+    def contact(self,email,source,observed):
+        return dict(scheme=self.supplier['scheme'],identifier=self.supplier['identifier'],
+                    organization_name=self.supplier['name'],email=email,source_url=source,
+                    observed_at=observed)
 
     def preview(self,contact,path):
         return _for_draft(self.draft,self._call('recipient_preview',supplier=self.supplier,
@@ -110,17 +176,6 @@ class CorrespondenceWorkspace:
             raise ValueError('saved recipient differs from preview')
         return result
 
-    def history(self):
-        result=self._call('recipient_history',limit=100)
-        if (result.get('scope')!=self.scope or result.get('historical_only') is not True or
-                type(result.get('rows')) is not list or len(result['rows'])>100 or
-                type(result.get('truncated')) is not bool):
-            raise ValueError('invalid recipient history')
-        keys=[self._record(row)['candidate']['recipient_id'] for row in result['rows']]
-        if len(set(keys))!=len(keys):
-            raise ValueError('duplicate recipient history')
-        return result
-
     def review_recipient_history(self,candidate):
         """Read-only comparison against bounded, exact-draft local history."""
         self.workspace._permit()
@@ -128,23 +183,6 @@ class CorrespondenceWorkspace:
         result=_recipient_history_review(candidate,self.history())
         self.workspace._permit()
         return result
-
-    def thread(self,record,*,create=False,confirmed=None):
-        self.workspace._permit()
-        candidate=self._record(record)['candidate']
-        if type(create) is not bool:
-            raise ValueError('invalid thread operation')
-        if create:
-            if confirmed is not True:
-                raise PermissionError('explicit local thread confirmation required')
-            result=self._call('thread_open',recipient_id=candidate['recipient_id'],
-                              supplier=self.supplier,confirmed=True)
-        else:
-            result=self._call('thread_history',recipient_id=candidate['recipient_id'])
-        if result is None and not create:
-            return None
-        return validate_thread(self.draft,candidate,result,halted=False)
-
 
     def preview_event(self, record, kind, path):
         """Read only an explicitly selected local file; pin the current history."""
@@ -236,6 +274,44 @@ class CorrespondenceWorkspace:
         return event
 
 
+def request_evidence_comparison(controller, record, *, choose, still_current):
+    """Keep the saved selection fixed across the file dialog and comparison."""
+    def check():
+        controller.workspace._permit()
+        if still_current() is not True:
+            raise ValueError('saved selection changed')
+
+    check()
+    selected_file = choose()
+    check()
+    if not selected_file:
+        return None
+    result = controller.compare_evidence(record, selected_file)
+    check()
+    return result
+
+
+def evidence_comparison_text(record, result):
+    """Display only historical details and the two fingerprints."""
+    candidate = record['candidate']
+    contact = candidate['recipient']
+    if (candidate['recipient_id'] != result['recipient_id']
+            or candidate['evidence_reference'] != result['expected_reference']):
+        raise ValueError('recipient evidence selection changed')
+    expected, size = parse_reference(result['expected_reference'])
+    actual, observed_size = parse_reference(result['observed_reference'])
+    headline = ('Selected file matches the saved evidence.' if result['byte_match']
+                else 'Selected file differs from the saved evidence. Check the original file.')
+    details = '\n'.join((
+        headline, 'This comparison checks file contents only. Contact permission remains unverified.',
+        '', contact['organization_name'] + '  |  ' + contact['email'],
+        'Recorded ' + record['recorded_at'], '',
+        f'Saved SHA-256  ·  {size:,} bytes', expected,
+        f'Selected SHA-256  ·  {observed_size:,} bytes', actual, '',
+        'Recipient record', result['recipient_id'], 'Quotation draft', result['draft_id']))
+    return headline, details
+
+
 def open_correspondence_window(parent, controller, *, smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -247,8 +323,14 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     window, content = open_workspace(parent, 'Operator | Local correspondence', 900, 720)
     ttk.Label(content,text='LOCAL CORRESPONDENCE — DO NOT SEND',font=('Segoe UI',16)).pack(pady=5)
     ttk.Label(content,text='Fixed RFQ: '+controller.scope['draft_id'],wraplength=850).pack()
-    ttk.Label(content,text='Declared supplier: '+controller.supplier['name']+
-              ' | Identity, evidence and contact permission unverified.',wraplength=850).pack(pady=3)
+    if controller.history_only:
+        supplier = controller.scope['supplier']
+        caption = (f"Saved supplier {supplier['scheme']} / {supplier['identifier']} · Read only. "
+                   "Reenter the supplier declaration in Operator to create records.")
+    else:
+        caption = ('Declared supplier ' + controller.supplier['name']
+                   + ' | Identity, evidence and contact permission unverified.')
+    ttk.Label(content, text=caption, wraplength=850).pack(pady=3)
     form=ttk.Frame(content); form.pack(fill='x',padx=10)
     fields={key:tk.StringVar(master=window) for key in ('email','source','observed')}
     for row,(key,label) in enumerate((('email','Declared role mailbox'),('source','HTTPS contact source (not opened)'),
@@ -261,7 +343,8 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     status=ttk.Label(content,text='Choose evidence and preview before saving.',wraplength=850)
     status.pack(fill='x',padx=10,pady=3)
     selected=tk.StringVar(master=window)
-    picker=ttk.Combobox(content,textvariable=selected,state='readonly',values=())
+    selection=ttk.Frame(content)
+    picker=ttk.Combobox(selection,textvariable=selected,state='readonly',values=())
     output=ScrolledText(content,height=14,wrap='word',state='disabled')
     overview=ThreadOverview(content,before=output)
     def write(value):
@@ -308,6 +391,47 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         records.clear(); records.update((r['candidate']['recipient_id'],r) for r in result['rows'])
         picker.configure(values=tuple(records)); selected.set(key if key in records else '')
         status.configure(text=f"{len(records)} historical declarations"+(' (truncated)' if result['truncated'] else '')+'. Select an exact fingerprint.')
+        return result
+    def selection_details(_event=None):
+        record = records.get(selected.get())
+        if record:
+            contact = record['candidate']['recipient']
+            status.configure(text=contact['organization_name'] + '  |  ' + contact['email']
+                             + '  |  Recorded ' + record['recorded_at'])
+    def compare_file(file=None):
+        invalidate()
+        key = selected.get()
+        record = records.get(key)
+        if record is None:
+            status.configure(text='Refresh history and select a saved recipient first.')
+            return
+        revision = selection_revision
+
+        def still_current():
+            return (not closed and selection_revision == revision and selected.get() == key
+                    and records.get(key) is record and record['candidate']['recipient_id'] == key)
+
+        def pick_file():
+            if smoke and file is not None:
+                return file
+            return filedialog.askopenfilename(parent=window,
+                title='Compare a local file with saved recipient evidence (up to 16 MiB)')
+
+        try:
+            result = request_evidence_comparison(controller, record, choose=pick_file,
+                                                 still_current=still_current)
+        except EvidenceError:
+            controller.workspace._permit()
+            if still_current():
+                status.configure(text='Could not compare this file. Select a readable local file '
+                                      'between 1 byte and 16 MiB and leave it unchanged during the check.')
+            return
+        if result is None:
+            status.configure(text='Comparison cancelled. No file was checked.')
+            return
+        headline, details = evidence_comparison_text(record, result)
+        write(details)
+        status.configure(text=headline)
         return result
     def save(auto=False):
         if prepared is None or prepared_review is None: raise ValueError('preview required')
@@ -480,26 +604,34 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         return run
     buttons=ttk.Frame(content); buttons.pack(before=form, pady=3)
     for label,callback in (('Choose evidence',choose),('Preview',preview),('Save declaration',save),('Refresh history',refresh)):
-        ttk.Button(buttons,text=label,command=guarded(callback)).pack(side='left',padx=3)
-    picker.pack(before=form, fill='x',padx=10,pady=3)
+        if not controller.history_only or callback is refresh:
+            ttk.Button(buttons,text=label,command=guarded(callback)).pack(side='left',padx=3)
+    selection.pack(before=form, fill='x',padx=10,pady=3)
+    picker.pack(side='left', fill='x', expand=True)
+    picker.bind('<<ComboboxSelected>>', selection_details)
+    ttk.Button(selection, text='Compare evidence…', command=guarded(compare_file)).pack(
+        side='right', padx=(6, 0))
     controls=ttk.Frame(content); controls.pack(before=form, pady=3)
     ttk.Button(controls,text='Inspect history',command=guarded(inspect)).pack(side='left',padx=3)
-    ttk.Button(controls,text='Open local thread',command=guarded(lambda:inspect(True))).pack(side='left',padx=3)
-    event_controls=ttk.Frame(content); event_controls.pack(before=form, pady=3)
-    ttk.Label(event_controls,text='Local event kind').pack(side='left',padx=3)
-    ttk.Combobox(event_controls,textvariable=event_kind,state='readonly',width=29,
-                 values=tuple(sorted(_KINDS))).pack(side='left',padx=3)
-    ttk.Button(event_controls,text='Choose and preview event',command=guarded(prepare_event)).pack(side='left',padx=3)
-    ttk.Button(event_controls,text='Record local event',command=guarded(commit_event)).pack(side='left',padx=3)
-    ttk.Button(controls,text='Preview local follow-up',command=guarded(followup)).pack(side='left',padx=3)
-    ttk.Button(controls,text='Export local follow-up',command=guarded(export_followup)).pack(side='left',padx=3)
-    archive_controls=ttk.Frame(content); archive_controls.pack(before=form,pady=3)
-    ttk.Label(archive_controls,text='Protected local drafts' if archive_supported else
-              'Protected local drafts (Windows only)').pack(side='left',padx=3)
-    for label,action in (('Retain','retain'),('Check retained','recall'),('Forget','forget')):
-        ttk.Button(archive_controls,text=label,
-                   state='normal' if archive_supported else 'disabled',
-                   command=guarded(lambda action=action:archive_operation(action))).pack(side='left',padx=3)
+    if controller.history_only:
+        form.pack_forget()
+    else:
+        ttk.Button(controls,text='Open local thread',command=guarded(lambda:inspect(True))).pack(side='left',padx=3)
+        event_controls=ttk.Frame(content); event_controls.pack(before=form, pady=3)
+        ttk.Label(event_controls,text='Local event kind').pack(side='left',padx=3)
+        ttk.Combobox(event_controls,textvariable=event_kind,state='readonly',width=29,
+                     values=tuple(sorted(_KINDS))).pack(side='left',padx=3)
+        ttk.Button(event_controls,text='Choose and preview event',command=guarded(prepare_event)).pack(side='left',padx=3)
+        ttk.Button(event_controls,text='Record local event',command=guarded(commit_event)).pack(side='left',padx=3)
+        ttk.Button(controls,text='Preview local follow-up',command=guarded(followup)).pack(side='left',padx=3)
+        ttk.Button(controls,text='Export local follow-up',command=guarded(export_followup)).pack(side='left',padx=3)
+        archive_controls=ttk.Frame(content); archive_controls.pack(before=form,pady=3)
+        ttk.Label(archive_controls,text='Protected local drafts' if archive_supported else
+                  'Protected local drafts (Windows only)').pack(side='left',padx=3)
+        for label,action in (('Retain','retain'),('Check retained','recall'),('Forget','forget')):
+            ttk.Button(archive_controls,text=label,
+                       state='normal' if archive_supported else 'disabled',
+                       command=guarded(lambda action=action:archive_operation(action))).pack(side='left',padx=3)
     event_kind.trace_add('write',invalidate)
     output.pack(fill='both',expand=True,padx=10,pady=4)
     for var in fields.values(): var.trace_add('write',invalidate)
@@ -519,12 +651,21 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                 except tk.TclError: pass
     window.bind('<Destroy>',destroyed,add='+')
     monitor()
+    if controller.history_only:
+        guarded(refresh)()
     if smoke:
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from datetime import datetime, timezone
         with TemporaryDirectory() as temp:
             file=Path(temp)/'owned-contact.txt'; file.write_bytes(b'Synthetic contact declaration only')
+            if controller.history_only:
+                if not records or form.winfo_manager():
+                    raise RuntimeError('recipient history did not open in read-only mode')
+                selected.set(next(iter(records)))
+                if not compare_file(str(file))['byte_match'] or inspect() is None:
+                    raise RuntimeError('recipient evidence failed after reopening with a blank form')
+                return window
             path=str(file)
             fields['email'].set('quotes@example.org')
             fields['source'].set('https://example.org/contact')
@@ -535,6 +676,19 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             record=save(auto=True)
             if record['candidate']!=candidate or inspect() is not None:
                 raise RuntimeError('recipient GUI preview/save failed')
+            if (compare_file(str(file))['byte_match'] is not True
+                    or 'matches' not in status.cget('text') or file.name in output.get('1.0','end')):
+                raise RuntimeError('recipient GUI evidence match failed')
+            other=Path(temp)/'owned-different.txt'
+            other.write_bytes(b'Different evidence')
+            if (compare_file(str(other))['byte_match'] is not False
+                    or 'differs' not in status.cget('text') or other.name in output.get('1.0','end')):
+                raise RuntimeError('recipient GUI evidence difference failed')
+            if compare_file('') is not None or output.get('1.0','end-1c'):
+                raise RuntimeError('recipient GUI cancelled check retained prior evidence')
+            if (compare_file(str(Path(temp)/'missing.txt')) is not None
+                    or 'Could not compare' not in status.cget('text') or output.get('1.0','end-1c')):
+                raise RuntimeError('recipient GUI missing file guidance failed')
             thread=inspect(True,auto=True)
             if thread is None or thread['events'] or inspect()!=thread:
                 raise RuntimeError('correspondence GUI thread history failed')

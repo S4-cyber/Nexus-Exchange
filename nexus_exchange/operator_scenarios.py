@@ -248,6 +248,23 @@ class OperatorScenario:
         self._allowed()
         return draft,record["candidate"]
 
+    def recipient_evidence(self, plan_id, draft_id, recipient_id, evidence_path, *, confirmed=None):
+        """Compare one selected file with a saved declaration without opening a thread."""
+        from .evidence import verify_reference
+        from .operator_recipients import _FLAGS_EXTRA
+        self._allowed()
+        if confirmed is not True:
+            raise PermissionError("explicit local evidence selection required")
+        scope = self._thread_scope(plan_id, draft_id, recipient_id)
+        candidate = scope[1]
+        match = verify_reference(evidence_path, candidate["evidence_reference"],
+                                 halted=self.halt_check(), halt_check=self.halt_check)
+        if self._thread_scope(plan_id, draft_id, recipient_id) != scope:
+            raise ValueError("saved recipient changed during evidence comparison")
+        self._allowed()
+        return dict(dict.fromkeys(_FLAGS_EXTRA, False), **match, historical_only=True,
+                    draft_id=draft_id, recipient_id=recipient_id)
+
     def correspondence_snapshot(self, plan_id, draft_id, recipient_id):
         """Exact existing local history; no new records, contact or dispatch."""
         from .correspondence_thread import ThreadStore

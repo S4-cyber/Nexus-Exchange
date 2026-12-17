@@ -66,6 +66,22 @@ def _false(record,keys):
     _check(all(record.get(k) is False for k in keys),"AUTHORITY")
 
 
+def _check_recipient_file(guard, plan_id, scope, candidate, path, *, matches):
+    """Exercise the read-only comparison using only explicitly selected fixture files."""
+    result = guard.operator_action("recipient_evidence", plan_id, **scope,
+                                   evidence_path=path, confirmed=True)
+    _false(result, ("recipient_verified", "independently_verified", "contact_permission_verified",
+                    "execution_eligible", "send_enabled", "external_authority"))
+    _check(result["historical_only"] is True
+           and result["draft_id"] == scope["draft_id"]
+           and result["recipient_id"] == scope["recipient_id"]
+           and result["expected_reference"] == candidate["evidence_reference"]
+           and result["observed_reference"] == fingerprint(path, halted=guard.is_set())
+           and result["byte_match"] is matches
+           and result["status"] == ("BYTE_MATCH" if matches else "BYTE_MISMATCH"),
+           "RECIPIENT_EVIDENCE")
+
+
 def run_diagnostic(*,confirmed=None):
     """Run the fixed local lifecycle, then delete all synthetic working files.
 
@@ -195,6 +211,7 @@ def run_diagnostic(*,confirmed=None):
             saved=guard.operator_action("recipient_save",plan_id,**declaration,
                 expected_recipient_id=candidate["recipient_id"],confirmed=True)
             scope=dict(draft_id=draft_id,recipient_id=candidate["recipient_id"])
+            _check_recipient_file(guard, plan_id, scope, candidate, evidence, matches=True)
             pass_check("CORRESPONDENCE_SCOPE_PINNED",saved["candidate"]==candidate
                 and candidate["scope"]["draft_id"]==draft_id
                 and guard.operator_action("thread_history",plan_id,**scope) is None)
@@ -321,6 +338,9 @@ def run_diagnostic(*,confirmed=None):
             recovered_thread=reopened.operator_action("thread_history",plan_id,**scope)
             recovered_draft=reopened.operator_action("history",plan_id,draft_id=draft_id)
             recipients=reopened.operator_action("recipient_history",plan_id,draft_id=draft_id,limit=100)
+            # Restore the saved fingerprint only. Supply both files from outside the restore.
+            _check_recipient_file(reopened, plan_id, scope, candidate, evidence, matches=True)
+            _check_recipient_file(reopened, plan_id, scope, candidate, reply, matches=False)
             pass_check("DURABLE_CORRESPONDENCE_HISTORY",recovered_thread==thread
                 and recovered_draft==rfq and len(recipients["rows"])==1
                 and recipients["rows"][0]==saved)

@@ -1161,6 +1161,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                 "recipient_preview":{"draft_id","supplier","recipient","evidence_path"},
                 "recipient_save":{"draft_id","supplier","recipient","evidence_path","expected_recipient_id","confirmed"},
                 "recipient_history":{"draft_id","limit"},
+                "recipient_evidence":{"draft_id","recipient_id","evidence_path","confirmed"},
                 "thread_history":{"draft_id","recipient_id"},
                 "quote_compare":{"entries","confirmed"},
                 "followup_retain":{"draft_id","recipient_id","expected","confirmed"},
@@ -1183,6 +1184,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                         "acknowledge":adapter.acknowledge,
                         "recipient_preview":adapter.recipient_preview,"recipient_save":adapter.recipient_save,
                         "recipient_history":adapter.recipient_history,
+                        "recipient_evidence":adapter.recipient_evidence,
                         "thread_history":adapter.thread_history,"thread_open":adapter.thread_open,
                         "quote_compare":adapter.quote_compare,
                         "thread_append":adapter.thread_append}
