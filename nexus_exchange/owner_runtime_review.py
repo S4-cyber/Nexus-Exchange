@@ -1,7 +1,11 @@
 """Runtime-owned local review session; no dispatch or authentication provider."""
 from contextlib import contextmanager
+from hashlib import sha256
 from secrets import token_hex
+import sqlite3
 
+from . import governor
+from .owner_review_consent import ReviewScope
 from .owner_authorization_epoch import (OwnerAuthorizationEpoch, _check_epoch_path,
                                         _observe_owner_store)
 from .owner_passphrase import OwnerPassphraseStore, _check_credential_path
@@ -64,6 +68,7 @@ class OwnerRuntimeReview:
 
         coordinator = OwnerReviewCoordinator(epoch, identity, runtime)
         self._owner_review = coordinator
+        self._owner_review_is_rfq = False
         coordinator.start()
         self._check_owner_review(coordinator)
         coordinator.require_current()
@@ -148,16 +153,67 @@ class OwnerRuntimeReview:
                 self._owner_review = None
                 raise
 
-    def _owner_review_call(self, operation):
+    def _require_review_policy(self, action):
+        if (type(action) is not governor.Action
+                or action not in (governor.Action.DRAFT, governor.Action.SIMULATE)):
+            raise PermissionError(_DENIED)
+        decision = governor.decide(action, halted=self.is_set())
+        if (type(decision) is not governor.Decision or decision.allowed is not True
+                or decision.external_authority is not False or decision.reason != 'OFFLINE_ONLY'):
+            raise PermissionError(_DENIED)
+
+    def _saved_rfq_snapshot(self, ids):
+        """Read existing history and bind the exact local rendering, never a send."""
+        from .operator_recipients import render_correspondence
+        from .operator_scenarios import OperatorScenario
+        try:
+            scenario = OperatorScenario(self._directory, halt_check=self.is_set)
+            draft, recipient = scenario._thread_scope(*ids)
+            text = render_correspondence(draft, recipient, halted=self.is_set())
+            # The full recipient ID also commits to evidence, draft and plan.
+            task = sha256(b'nexus-saved-rfq-review-v1\0'
+                          + draft['draft_id'].encode('ascii')).hexdigest()[:32]
+            scope = ReviewScope(governor.Action.DRAFT, task, recipient['recipient_id'],
+                                sha256(text.encode('utf-8')).hexdigest())
+            return scope, text
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, OverflowError):
+            raise PermissionError(_DENIED) from None
+
+    def _owner_review_call(self, *, preparing, scope=None, rfq=None, token=None, confirmed=None):
         with self._owner_review_operation():
             coordinator = self._owner_review
             if coordinator is None:
                 raise PermissionError(_DENIED)
             try:
                 self._check_owner_review(coordinator)
-                result = operation(coordinator)
+                saved = rfq is not None
+                if not preparing and (self._owner_review_is_rfq != saved or confirmed is not True):
+                    raise PermissionError(_DENIED)
+                if not saved and type(scope) is not ReviewScope:
+                    raise PermissionError(_DENIED)
+                action = governor.Action.DRAFT if saved else scope.action
+                self._require_review_policy(action)
+                if saved:
+                    coordinator.require_current()
+                    self._check_owner_review(coordinator)
+                    scope, text = self._saved_rfq_snapshot(rfq)
+                    self._check_owner_review(coordinator)
+                if preparing:
+                    result = coordinator.prepare(scope)
+                    self._owner_review_is_rfq = saved
+                else:
+                    result = coordinator.confirm(token, scope=scope, confirmed=confirmed)
                 self._check_owner_review(coordinator)
                 coordinator.require_current()
+                if saved:
+                    self._check_owner_review(coordinator)
+                    if self._saved_rfq_snapshot(rfq) != (scope, text):
+                        raise PermissionError(_DENIED)
+                    coordinator.require_current()
+                    result = (dict(token=result, text=text, external_authority=False,
+                                   dispatch_enabled=False) if preparing else result)
+                    result.update(historical_only=True, send_enabled=False)
+                self._require_review_policy(action)
                 self._check_owner_review(coordinator)
                 return result
             except BaseException:
@@ -167,12 +223,21 @@ class OwnerRuntimeReview:
 
     def prepare_owner_review(self, scope):
         """Prepare exact local draft/simulation review; never dispatch."""
-        return self._owner_review_call(lambda coordinator: coordinator.prepare(scope))
+        return self._owner_review_call(preparing=True, scope=scope)
 
     def confirm_owner_review(self, token, *, scope, confirmed=None):
         """Consume the preview and return local review metadata only."""
-        return self._owner_review_call(lambda coordinator: coordinator.confirm(
-            token, scope=scope, confirmed=confirmed))
+        return self._owner_review_call(preparing=False, scope=scope, token=token,
+                                       confirmed=confirmed)
+
+    def _prepare_saved_rfq_review(self, *, plan_id, draft_id, recipient_id):
+        """Trusted controller only. Display the returned historical text verbatim."""
+        return self._owner_review_call(preparing=True, rfq=(plan_id, draft_id, recipient_id))
+
+    def _confirm_saved_rfq_review(self, token, *, plan_id, draft_id, recipient_id, confirmed=None):
+        """Reopen selected history and match one local preview without acknowledgment."""
+        return self._owner_review_call(preparing=False, rfq=(plan_id, draft_id, recipient_id),
+                                       token=token, confirmed=confirmed)
 
     def logout_owner_review(self):
         """Discard the runtime's session without changing durable role state."""

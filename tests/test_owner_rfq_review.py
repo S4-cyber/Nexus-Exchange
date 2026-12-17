@@ -1,0 +1,221 @@
+"""Offline owner review of actual saved Operator history, using synthetic data."""
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from nexus_exchange import governor, operator_recipients
+from nexus_exchange.governor import Action, Decision
+from nexus_exchange.operator_drafts import DraftStore
+from nexus_exchange.operator_recipients import RecipientStore, prepare_recipient, render_correspondence
+from nexus_exchange.owner_authorization_epoch import OwnerAuthorizationEpoch
+from nexus_exchange.owner_review_consent import ReviewScope
+from nexus_exchange.owner_review_coordinator import AuthenticatedOwner
+from nexus_exchange.owner_runtime_review import OWNER_AUTHORIZATION_DB
+from nexus_exchange.runtime_guard import RuntimeGuard
+from test_operator_recipients import NOW, REFERENCE, contact, draft
+
+
+class SavedRFQReviewTests(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.guard = RuntimeGuard(self.root, clock=lambda: NOW)
+        self.addCleanup(self.guard.close)
+        self.epoch = OwnerAuthorizationEpoch(self.root / OWNER_AUTHORIZATION_DB)
+        self.subject = 'a' * 32
+        self.epoch.initialize(self.subject)
+        self.epoch.change(self.subject, expected=1, enabled=True)
+        self.guard.resume()
+        self.login(1)
+        self.draft = draft()
+        self.drafts = self.root / 'operator.sqlite3'
+        self.recipients = self.root / 'operator-recipients.sqlite3'
+        with DraftStore(self.drafts) as store:
+            store.save(self.draft, now=NOW, halted=False)
+        self.candidate = self.save(REFERENCE)
+        self.ids = dict(plan_id=self.draft['request']['plan_id'], draft_id=self.draft['draft_id'],
+                        recipient_id=self.candidate['recipient_id'])
+
+    def login(self, number):
+        self.guard.start_owner_review(lambda: AuthenticatedOwner(self.subject, f'{number:032x}', 2))
+
+    def save(self, reference):
+        candidate = prepare_recipient(self.draft, contact(), organization_name='Synthetic supplier',
+                                      evidence_reference=reference, now=NOW, halted=False)
+        with RecipientStore(self.recipients) as store:
+            store.save(self.draft, candidate, confirmed=True, now=NOW, halted=False)
+        return candidate
+
+    def prepare(self):
+        return self.guard._prepare_saved_rfq_review(**self.ids)
+
+    def confirm(self, token, *, confirmed=True, **changes):
+        return self.guard._confirm_saved_rfq_review(token, **dict(self.ids, **changes),
+                                                    confirmed=confirmed)
+
+    def test_exact_read_only_render_and_single_use_confirmation(self):
+        before = [p.read_bytes() for p in (self.drafts, self.recipients)]
+        expected = render_correspondence(self.draft, self.candidate, halted=False)
+        preview = self.prepare()
+        token = preview.pop('token')
+        self.assertEqual(preview, dict(text=expected, historical_only=True, send_enabled=False,
+                                       external_authority=False, dispatch_enabled=False))
+        result = self.confirm(token)
+        self.assertEqual(result, dict(review_matched=True, historical_only=True, send_enabled=False,
+                                      external_authority=False, dispatch_enabled=False))
+        self.assertEqual(before, [p.read_bytes() for p in (self.drafts, self.recipients)])
+        with self.assertRaises(PermissionError):
+            self.confirm(token)
+
+    def test_same_display_with_different_evidence_burns_session(self):
+        other = self.save('sha256:' + 'b'*64 + ';bytes:12')
+        preview = self.prepare()
+        self.assertEqual(preview['text'], render_correspondence(self.draft, other, halted=False))
+        with self.assertRaises(PermissionError):
+            self.confirm(preview['token'], recipient_id=other['recipient_id'])
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_missing_history_never_recreated_and_errors_redacted(self):
+        token = self.prepare()['token']
+        self.recipients.unlink()
+        with self.assertRaisesRegex(PermissionError, '^OWNER_RUNTIME_REVIEW_UNAVAILABLE$'):
+            self.confirm(token)
+        self.assertIsNone(self.guard._owner_review)
+        self.assertFalse(self.recipients.exists())
+
+    def test_wrong_plan_or_draft_and_nonliteral_confirmation_deny(self):
+        for i, change in enumerate((dict(plan_id='0'*64), dict(draft_id='0'*64), dict(confirmed=1))):
+            if i:
+                self.login(i+1)
+            with self.subTest(change=change), self.assertRaises(PermissionError):
+                self.confirm(self.prepare()['token'], **change)
+            self.assertIsNone(self.guard._owner_review)
+
+    def test_render_change_after_prepare_denies(self):
+        preview = self.prepare()
+        with patch.object(operator_recipients, 'render_correspondence', return_value=preview['text']+' '):
+            with self.assertRaises(PermissionError):
+                self.confirm(preview['token'])
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_history_lost_during_coordinator_confirmation_withholds_match(self):
+        token = self.prepare()['token']
+        coordinator = self.guard._owner_review
+        confirm = coordinator.confirm
+
+        def remove_draft(*args, **kwargs):
+            result = confirm(*args, **kwargs)
+            self.drafts.unlink()
+            return result
+
+        with patch.object(coordinator, 'confirm', side_effect=remove_draft):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertFalse(self.drafts.exists())
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_saved_and_generic_reviews_cannot_be_interchanged(self):
+        coordinator = self.guard._owner_review
+        with patch.object(coordinator, 'prepare', wraps=coordinator.prepare) as prepare:
+            preview = self.prepare()
+        scope = prepare.call_args.args[0]
+        self.assertEqual(scope.payload_sha256, sha256(preview['text'].encode()).hexdigest())
+        self.assertEqual(scope.recipient_sha256, self.ids['recipient_id'])
+        with self.assertRaises(PermissionError):
+            self.guard.confirm_owner_review(preview['token'], scope=scope, confirmed=True)
+        self.login(2)
+        generic = self.guard.prepare_owner_review(scope)
+        with self.assertRaises(PermissionError):
+            self.confirm(generic)
+
+    def test_revocation_prevents_reading_sensitive_history(self):
+        self.epoch.change(self.subject, expected=2, enabled=False)
+        with patch.object(DraftStore, 'get') as read:
+            with self.assertRaises(PermissionError):
+                self.prepare()
+            read.assert_not_called()
+
+    def test_offline_policy_must_allow_review_at_entry_and_return(self):
+        scope = ReviewScope(Action.SIMULATE, '1'*32, '2'*64, '3'*64)
+        allowed = Decision(True, 'OFFLINE_ONLY')
+        for i, denied in enumerate((Decision(False, 'DENIED'), Decision(True, 'OFFLINE_ONLY', True),
+                                    Decision(1, 'OFFLINE_ONLY'), None)):
+            if i:
+                self.login(i+1)
+            with patch.object(governor, 'decide', side_effect=[allowed, denied]):
+                with self.subTest(denied=denied), self.assertRaises(PermissionError):
+                    self.guard.prepare_owner_review(scope)
+            self.assertIsNone(self.guard._owner_review)
+
+    def test_halt_during_saved_review_withholds_preview(self):
+        def halt(*args, **kwargs):
+            text = render_correspondence(*args, **kwargs)
+            self.guard.set()
+            return text
+
+        with patch.object(operator_recipients, 'render_correspondence', side_effect=halt):
+            with self.assertRaises(PermissionError):
+                self.prepare()
+        self.assertIsNone(self.guard._owner_review)
+        self.assertTrue(self.guard.is_set())
+
+    def test_revocation_during_final_render_withholds_confirmation(self):
+        token = self.prepare()['token']
+        calls = 0
+
+        def revoke(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.epoch.change(self.subject, expected=2, enabled=False)
+            return render_correspondence(*args, **kwargs)
+
+        with patch.object(operator_recipients, 'render_correspondence', side_effect=revoke):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+        self.assertEqual(calls, 2)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_governor_denial_at_confirmation_precedes_operator_read(self):
+        token = self.prepare()['token']
+        with (patch.object(governor, 'decide', return_value=Decision(False, 'DENIED')),
+                patch.object(DraftStore, 'get') as read):
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+            read.assert_not_called()
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_late_policy_denial_or_halt_withholds_saved_preview_and_confirmation(self):
+        for index, (confirming, halt) in enumerate(((False, False), (False, True),
+                                                    (True, False), (True, True))):
+            with self.subTest(confirming=confirming, halt=halt):
+                if self.guard.is_set():
+                    self.guard.resume()
+                if index:
+                    self.login(index+1)
+                token = self.prepare()['token'] if confirming else None
+                calls = 0
+                decide = governor.decide
+
+                def policy(action, *, halted):
+                    nonlocal calls
+                    calls += 1
+                    decision = decide(action, halted=halted)
+                    if calls == 2:
+                        if not halt:
+                            return Decision(False, 'DENIED')
+                        self.guard.set()
+                    return decision
+
+                with patch.object(governor, 'decide', side_effect=policy):
+                    with self.assertRaises(PermissionError):
+                        if confirming:
+                            self.confirm(token)
+                        else:
+                            self.prepare()
+                self.assertEqual(calls, 2)
+                self.assertIsNone(self.guard._owner_review)
+                self.assertFalse(self.guard._owner_review_busy)

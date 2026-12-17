@@ -354,3 +354,40 @@ Predecessor b36c37382fc26a35f9d8a597441b04467d63221e: [Windows 49917303086](http
 Reciprocal admission: atomic native observations now reject either legacy database and all six associated sidecars before and after native storage observations, with a final check after checkpoint validation and before COMMIT. No migration, repair, deletion, automatic retry, login, role activation or commercial authority. Existing same-directory legacy artifacts are preserved. This is scoped observation, not continuous storage locking or proof against privileged rollback. Three new recovery integration regression methods cover existing legacy names, late precommit marker rollback, and read-only conflict denial. Private reconstructed filesystem/SQLite boundary probe (not full repository) reproduced 11 expected failing subcases without the guard; 5/5 methods passed with the guard, Python 3.10 grammar checked. Full local checkout DNS unavailable; actual repository integration tests await hosted CI. No independent QA claim.
 
 Exchange #2, Operative #116 and H01–H08 documentation reviewed read-only; Mem0 pinned manifest 8096993d69396bf97311249206915cadb2eb998f inspected; no dependency adopted. No cloud writes or spending. Formal acceptance 0/42. Next: exact-head CI, positive owner-machine checkpoint result, single authoritative store design, integrated offline release review.
+
+## 2026-12-16 — Windows checkpoint evidence and offline quotation review (E16/E19/E25/E36/E38)
+
+The owner reported a pass for the matching-default-owner checkpoint recovery
+fixture at `0607c3cf461ed133dc8838d44bc99821ce0920c9`. The mismatch case
+skipped on that machine. [Windows CI on the same revision](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49890724187/job/153750690891)
+passed the mismatch case and skipped the matching case. The process restart
+test used real DPAPI with simulated ACL observations. This closes the earlier
+request for complementary fixture results on that revision only.
+
+[Windows CI on da996d7](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49927838836)
+passed 3,703 tests with six skips, including the matching-owner case. That
+revision adds precommit checkpoint validation and storage layout checks. The
+downloaded [unsigned v3 preview](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/49927838836/artifacts/17059461824)
+passed strict ZIP and bundle checks, including all six members, recovery
+declaration and exact CI checkout pins. ZIP SHA-256
+`d79265bfefbd3df4c1975c8410ebb75bba5bd920b3667332697db961f7e8bf3c`.
+This artifact predates the quotation review changes below.
+
+### Saved requests for quotation
+
+The private RuntimeGuard review path now reads an existing Operator draft
+and recipient declaration by plan, draft and recipient ID. It returns local
+preview text for a trusted controller to display verbatim. A separate
+explicit confirmation consumes one preview. Both operations reread the
+history, compare the exact UTF-8 rendering and recipient identity, and
+check the owner session and offline Governor policy before returning.
+Different evidence changes the recipient identity even when the displayed
+mailbox and text stay the same. A generic review cannot confirm a saved
+quotation preview or vice versa.
+
+The review covers historical records only. It does not establish current
+eligibility, mailbox control, contact permission or proof of what a human
+saw. Sequential checks cannot guarantee a simultaneous snapshot across
+stores. No acknowledgement is written. There is no desktop login, activation
+of disabled enrollment, network action or dispatch. Independent acceptance
+and owner-machine verification remain open. Accepted gates remain 0/42.
