@@ -300,3 +300,209 @@ class SavedRFQReviewTests(TestCase):
         self.assertEqual(calls, 2)
         self.assertIsNone(self.guard._owner_review)
         self.assertFalse(self.guard._owner_review_busy)
+
+    def evidence_fixture(self):
+        from nexus_exchange.evidence import fingerprint
+        path = self.root / 'private-local-evidence.txt'
+        path.write_bytes(b'owned reference')
+        reference = fingerprint(path, halted=False)
+        candidate = self.save(reference)
+        return dict(self.ids, recipient_id=candidate['recipient_id'],
+                    evidence_path=path, selected=True), candidate
+
+    def test_evidence_review_binds_render_and_reference_and_rejects_replay(self):
+        args, candidate = self.evidence_fixture()
+        before = [p.read_bytes() for p in (self.drafts, self.recipients)]
+        coordinator = self.guard._owner_review
+        with patch.object(coordinator, 'prepare', wraps=coordinator.prepare) as prepare:
+            preview = self.guard._prepare_evidence_rfq_review(**args)
+        scope = prepare.call_args.args[0]
+        self.assertEqual(scope.payload_sha256, sha256(preview['text'].encode()).hexdigest())
+        self.assertEqual(scope.recipient_sha256, candidate['recipient_id'])
+        self.assertIn(render_correspondence(self.draft, candidate, halted=False), preview['text'])
+        self.assertIn(candidate['evidence_reference'], preview['text'])
+        self.assertNotIn(args['evidence_path'].name, str(preview))
+        self.assertNotIn('owned reference', str(preview))
+        result = self.guard._confirm_evidence_rfq_review(preview['token'], **args, confirmed=True)
+        for record in (preview, result):
+            self.assertIs(record['byte_match'], True)
+            self.assertIs(record['historical_only'], True)
+            for flag in ('recipient_verified', 'contact_permission_verified', 'independently_verified',
+                         'execution_eligible', 'send_enabled', 'external_authority', 'dispatch_enabled'):
+                self.assertIs(record[flag], False)
+        self.assertIs(result['review_matched'], True)
+        with self.assertRaises(PermissionError):
+            self.guard._confirm_evidence_rfq_review(preview['token'], **args, confirmed=True)
+        self.assertEqual(before, [p.read_bytes() for p in (self.drafts, self.recipients)])
+        self.assertFalse((self.root / 'operator-threads.sqlite3').exists())
+
+    def test_evidence_review_rejects_replaced_file_and_burns_login(self):
+        args, _ = self.evidence_fixture()
+        token = self.guard._prepare_evidence_rfq_review(**args)['token']
+        args['evidence_path'].write_bytes(b'other reference')
+        with self.assertRaisesRegex(PermissionError, '^OWNER_RUNTIME_REVIEW_UNAVAILABLE$'):
+            self.guard._confirm_evidence_rfq_review(token, **args, confirmed=True)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_denies_missing_file_without_path(self):
+        args, _ = self.evidence_fixture()
+        args['evidence_path'].unlink()
+        with self.assertRaisesRegex(PermissionError, '^OWNER_RUNTIME_REVIEW_UNAVAILABLE$'):
+            self.guard._prepare_evidence_rfq_review(**args)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_requires_literal_selection_and_confirmation_before_read(self):
+        args, _ = self.evidence_fixture()
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._prepare_evidence_rfq_review(**dict(args, selected=1))
+            read.assert_not_called()
+        self.login(2)
+        token = self.guard._prepare_evidence_rfq_review(**args)['token']
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(token, **args, confirmed=1)
+            read.assert_not_called()
+
+    def test_evidence_review_never_interchanges_with_saved_review(self):
+        args, _ = self.evidence_fixture()
+        self.ids['recipient_id'] = args['recipient_id']
+        token = self.guard._prepare_evidence_rfq_review(**args)['token']
+        with self.assertRaises(PermissionError):
+            self.confirm(token)
+        self.login(2)
+        old = self.prepare()['token']
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(old, **args, confirmed=True)
+            read.assert_not_called()
+
+    def test_evidence_review_rechecks_file_after_consumption(self):
+        args, _ = self.evidence_fixture()
+        token = self.guard._prepare_evidence_rfq_review(**args)['token']
+        coordinator = self.guard._owner_review
+        confirm = coordinator.confirm
+
+        def replace(*values, **kwargs):
+            result = confirm(*values, **kwargs)
+            args['evidence_path'].write_bytes(b'other reference')
+            return result
+
+        with patch.object(coordinator, 'confirm', side_effect=replace):
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(token, **args, confirmed=True)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_revocation_before_confirm_denies_before_file_read(self):
+        args, _ = self.evidence_fixture()
+        token = self.guard._prepare_evidence_rfq_review(**args)['token']
+        self.epoch.change(self.subject, expected=2, enabled=False)
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(token, **args, confirmed=True)
+            read.assert_not_called()
+
+    def test_evidence_review_late_halt_or_lost_recipient_withholds_confirmation(self):
+        from nexus_exchange.evidence import fingerprint
+        args, _ = self.evidence_fixture()
+        for i, change in enumerate((self.guard.set, self.recipients.unlink)):
+            if i:
+                self.guard.resume()
+                self.login(i+1)
+            token = self.guard._prepare_evidence_rfq_review(**args)['token']
+            calls = 0
+
+            def interrupt(*values, **kwargs):
+                nonlocal calls
+                result = fingerprint(*values, **kwargs)
+                calls += 1
+                if calls == 2:
+                    change()
+                return result
+
+            with patch('nexus_exchange.evidence.fingerprint', side_effect=interrupt):
+                with self.assertRaises(PermissionError):
+                    self.guard._confirm_evidence_rfq_review(token, **args, confirmed=True)
+            self.assertEqual(calls, 2)
+            self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_with_real_passphrase_store_and_equal_copy(self):
+        from nexus_exchange.owner_passphrase import OwnerPassphraseStore
+        from nexus_exchange.owner_runtime_review import OWNER_PASSPHRASE_DB
+        args, _ = self.evidence_fixture()
+        self.guard.logout_owner_review()
+        phrase = 'owned local review test phrase'
+        OwnerPassphraseStore(self.root / OWNER_PASSPHRASE_DB).initialize(self.subject, phrase)
+        self.guard._start_owner_review_with_passphrase(self.subject, phrase)
+        preview = self.guard._prepare_evidence_rfq_review(**args)
+        copy = self.root / 'copy.txt'
+        copy.write_bytes(args['evidence_path'].read_bytes())
+        result = self.guard._confirm_evidence_rfq_review(
+            preview['token'], **dict(args, evidence_path=copy), confirmed=True)
+        self.assertIs(result['review_matched'], True)
+        self.assertIs(result['external_authority'], False)
+        self.assertNotIn(phrase, repr((preview, result)))
+
+    def test_evidence_review_requires_offline_research_policy_before_read(self):
+        args, _ = self.evidence_fixture()
+        decide = governor.decide
+
+        def inconsistent(action, **kwargs):
+            if action is Action.RESEARCH_LOCAL:
+                return Decision(True, 'OFFLINE_ONLY', True)
+            return decide(action, **kwargs)
+
+        with patch.object(governor, 'decide', side_effect=inconsistent), \
+                patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._prepare_evidence_rfq_review(**args)
+            read.assert_not_called()
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_expiry_during_final_file_read_withholds_preview(self):
+        from nexus_exchange.evidence import fingerprint
+        args, _ = self.evidence_fixture()
+        stamp = 0
+        calls = 0
+        self.guard._owner_review._consent._clock = lambda: stamp
+
+        def expire(*values, **kwargs):
+            nonlocal stamp, calls
+            calls += 1
+            reference = fingerprint(*values, **kwargs)
+            if calls == 2:
+                stamp += 31_000_000_000
+            return reference
+
+        with patch('nexus_exchange.evidence.fingerprint', side_effect=expire):
+            with self.assertRaises(PermissionError):
+                self.guard._prepare_evidence_rfq_review(**args)
+        self.assertEqual(calls, 2)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_evidence_review_revoked_during_prepare_render_skips_file_read(self):
+        self._revoke_before_fingerprint(confirming=False)
+
+    def test_evidence_review_revoked_during_confirmation_render_skips_file_read(self):
+        self._revoke_before_fingerprint(confirming=True)
+
+    def _revoke_before_fingerprint(self, *, confirming):
+        from nexus_exchange.evidence import fingerprint
+        args, _ = self.evidence_fixture()
+        if confirming:
+            token = self.guard._prepare_evidence_rfq_review(**args)['token']
+
+        def revoke(*values, **kwargs):
+            text = render_correspondence(*values, **kwargs)
+            self.epoch.change(self.subject, expected=2, enabled=False)
+            return text
+
+        with patch.object(operator_recipients, 'render_correspondence', side_effect=revoke), \
+                patch('nexus_exchange.evidence.fingerprint', wraps=fingerprint) as read:
+            with self.assertRaises(PermissionError):
+                if confirming:
+                    self.guard._confirm_evidence_rfq_review(token, **args, confirmed=True)
+                else:
+                    self.guard._prepare_evidence_rfq_review(**args)
+            read.assert_not_called()
+        self.assertIsNone(self.guard._owner_review)
