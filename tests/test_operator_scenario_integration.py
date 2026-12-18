@@ -53,6 +53,132 @@ class OperatorRuntimeTests(unittest.TestCase):
         args.update(changes)
         return self.guard.operator_action(operation,self.key,**args)
 
+    def saved_workspace(self):
+        from nexus_exchange.operator_workspace import OperatorWorkspace
+        self.guard.resume()
+        draft = self.call()['draft']
+        return draft, OperatorWorkspace(self.key, action=self.guard.operator_action,
+                                        blocked_check=self.guard.is_set)
+
+    def test_scout_saved_draft_matches_council_without_network_or_writes(self):
+        from offline_tripwire import forbid_python_network
+        draft, view = self.saved_workspace()
+        def files():
+            return {p.name: p.read_bytes() for p in self.directory.iterdir() if p.is_file()}
+        before = files()
+        with forbid_python_network():
+            report = self.guard.operator_action('scout_evidence', self.key, draft_id=draft['draft_id'])
+            self.assertEqual(report['evidence'], self.guard.council_action('scout_evidence', self.key))
+            text = view.scout_text(draft)
+        for field in ('external_authority', 'send_enabled', 'recipient_verified',
+                      'reviewer_authenticated', 'current_decision'):
+            self.assertIs(report[field], False)
+        for pin in (draft['draft_id'], self.key, self.context['observation_sha256'],
+                    self.context['profile_revision'], *self.report['page_sha256'],
+                    self.report['leads'][0]['notice_id'], 'OWNER_APPROVAL_REQUIRED', 'Next check'):
+            self.assertIn(pin, text)
+        for secret in ('SYNTHETIC-1', 'Document indexing', self.supplier()['source_url'], sam.KEY):
+            self.assertNotIn(secret, str(report) + text)
+        self.assertEqual(files(), before)
+        self.assertFalse((self.directory/'council.sqlite3').exists())
+
+    def test_scout_hold_reassessed_on_acknowledged_draft_without_clearance(self):
+        draft, view = self.saved_workspace()
+        saved = view.acknowledge(draft['draft_id'], dict(
+            scheme='REGISTRY', identifier='SYNTHETIC-1', name='Synthetic supplier',
+            classifications='NAICS:518210', regions='US-CA', capacity='1000.00',
+            source_url='https://example.org/synthetic', observed_at=NOW.isoformat()), confirmed=True)
+        self.assertNotIn('OBSERVATION_STALE', view.scout_text(draft))
+        self.now += timedelta(days=31)
+        text = view.scout_text(draft)
+        for code in ('OBSERVATION_STALE', 'REPORTED_DEADLINE_PASSED',
+                     'SOURCE_REVIEW_REQUIRED', 'OWNER_APPROVAL_REQUIRED'):
+            self.assertIn(code, text)
+        self.assertEqual(saved, view.history(draft['draft_id']))
+        with self.assertRaises(ValueError):
+            self.call('prepare')
+
+    def test_scout_no_fallback_to_other_profile_or_newer_collection(self):
+        draft, view = self.saved_workspace()
+        with ProfileStore(self.directory/'owner-profile.sqlite3') as store:
+            store.save(profile(hours_per_week=30), halted=False)
+        with self.assertRaises(ValueError):
+            view.scout_text(draft)
+        with ProfileStore(self.directory/'owner-profile.sqlite3') as store:
+            store.save(self.declared, halted=False)
+        self.now += timedelta(minutes=1)
+        update = copy.deepcopy(self.report)
+        update['leads'][0]['retrieved_at'] = self.now.isoformat()
+        with ScenarioStore(self.directory/'scout-leads.sqlite3') as store:
+            store.record(update, now=self.now, halted=False)
+        with self.assertRaises(ValueError):
+            view.scout_text(draft)
+        self.assertEqual(view.history(draft['draft_id'])['draft'], draft)
+
+    def test_scout_requires_exact_saved_pins_not_just_matching_plan(self):
+        from nexus_exchange.operator_drafts import DraftStore, prepare_rfq
+        draft, view = self.saved_workspace()
+        for field in ('observation_sha256', 'profile_revision', 'supplier_profile_sha256'):
+            request = draft['request'].copy()
+            if field == 'supplier_profile_sha256':
+                del request[field]
+            else:
+                request[field] = 'e'*64
+            other = prepare_rfq(request, halted=False)
+            with DraftStore(self.directory/'operator.sqlite3', existing_only=True) as store:
+                store.save(other, now=self.now, halted=False)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.guard.operator_action('scout_evidence', self.key, draft_id=other['draft_id'])
+        with self.assertRaises(ValueError):
+            self.guard.operator_action('scout_evidence', self.key, draft_id='0'*64)
+        with self.assertRaises(ValueError):
+            self.guard.operator_action('scout_evidence', self.key, draft_id=draft['draft_id'], supplier={})
+        self.assertIn(draft['draft_id'], view.scout_text(draft))
+
+    def test_scout_display_refuses_different_selection_or_altered_result(self):
+        draft, view = self.saved_workspace()
+        other = self.call(supplier=self.supplier(capacity='3000.00'))['draft']
+        report = self.guard.operator_action('scout_evidence', self.key, draft_id=draft['draft_id'])
+        view.action = Mock(return_value=report)
+        with self.assertRaises(ValueError):
+            view.scout_text(other)
+        for changes in (dict(send_enabled=True), dict(extra='unexpected'),
+                        dict(evidence=dict(report['evidence'], blockers=[]))):
+            view.action.return_value = dict(report, **changes)
+            with self.assertRaises(ValueError):
+                view.scout_text(draft)
+        view.action.side_effect = lambda *a, **k: self.guard.set() or report
+        with self.assertRaises(PermissionError):
+            view.scout_text(draft)
+
+    def test_scout_policy_checks_bracket_read_and_release_slot(self):
+        from nexus_exchange.governor import Action
+        draft, view = self.saved_workspace()
+        for action in (Action.RESEARCH_LOCAL, Action.EVALUATE, Action.DRAFT):
+            for fail_at in (1, 2):
+                calls = []
+                def policy(value):
+                    calls.append(value)
+                    if calls.count(action) == fail_at:
+                        raise PermissionError('withheld')
+                with patch.object(self.guard, '_require_offline_policy', side_effect=policy):
+                    with self.subTest(action=action, fail_at=fail_at), self.assertRaises(PermissionError):
+                        view.scout_text(draft)
+                self.assertIn(draft['draft_id'], view.scout_text(draft))
+        self.guard.set()
+        with self.assertRaises(PermissionError):
+            self.guard.operator_action('scout_evidence', self.key, draft_id=draft['draft_id'])
+
+    def test_scout_withholds_if_record_changes_during_inspection(self):
+        draft, view = self.saved_workspace()
+        initial = view.history(draft['draft_id'])
+        changed = dict(initial, state='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY',
+                       acknowledged_at=NOW.isoformat())
+        with patch.object(OperatorScenario, 'history', side_effect=[initial, changed]):
+            with self.assertRaisesRegex(ValueError, 'draft changed'):
+                view.scout_text(draft)
+        self.assertEqual(initial, view.history(draft['draft_id']))
+
     def test_real_archive_scope_and_local_acknowledgment(self):
         self.guard.resume()
         draft=self.call('prepare')

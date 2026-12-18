@@ -122,6 +122,19 @@ class OperatorWorkspace:
     def history(self,key):
         return self._record(self._call('history',draft_id=_hash(key)),key)
 
+    def scout_text(self, draft):
+        from .council_scout import evidence_text
+        from .operator_scenarios import validate_draft_evidence
+
+        self._permit()
+        selected = self._draft(draft)
+        key = selected['draft_id']
+        report = self._call('scout_evidence', draft_id=key)
+        validate_draft_evidence(selected, report)
+        text = evidence_text(report['evidence'])
+        self._permit()
+        return text + '\nSaved quotation draft: ' + key
+
     def acknowledge(self,key,fields,*,confirmed=None):
         self._permit()
         if confirmed is not True:
@@ -164,6 +177,15 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     compose=ttk.Frame(tabs); history=ttk.Frame(tabs)
     tabs.add(compose,text='Compose draft'); tabs.add(history,text='Saved draft history')
     quote_tab=ttk.Frame(tabs); tabs.add(quote_tab,text='Compare quotations')
+    scout_tab = ttk.Frame(tabs)
+    tabs.add(scout_tab, text='Scout evidence')
+    scout_bar = ttk.Frame(scout_tab)
+    scout_bar.pack(fill='x', padx=5, pady=4)
+    scout_hint = 'Select a scoped draft in Saved draft history, then check its source here.'
+    scout_status = ttk.Label(scout_bar, text=scout_hint, wraplength=540)
+    scout_status.pack(side='right', fill='x', expand=True, padx=6)
+    scout_detail = ScrolledText(scout_tab, wrap='word', state='disabled')
+    scout_detail.pack(fill='both', expand=True, padx=5, pady=4)
     region=tk.StringVar(master=window)
     top=ttk.Frame(compose); top.pack(fill='x',padx=5,pady=4)
     ttk.Label(top,text='Requested delivery region').pack(side='left')
@@ -182,7 +204,36 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
     def write(widget,text):
         widget.configure(state='normal'); widget.delete('1.0','end'); widget.insert('end',text); widget.configure(state='disabled')
 
+    def reset_scout():
+        write(scout_detail, '')
+        scout_status.configure(text=scout_hint)
+        scout_button.configure(state='disabled')
+
+    def inspect_source():
+        key = displayed
+        reset_scout()
+        try:
+            if key is None or tree.selection() != (key,) or key not in records:
+                raise ValueError('select a saved draft')
+            draft = records[key]['draft']
+            text = workspace.scout_text(draft)
+            if displayed != key or tree.selection() != (key,) or draft['draft_id'] != key:
+                raise ValueError('draft selection changed')
+            workspace._permit()
+            write(scout_detail, text)
+            scout_status.configure(text='Local snapshot only. Check again for updated holds. Sending disabled.')
+            scout_button.configure(state='normal')
+        except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError):
+            if blocked_check() is not False:
+                clear('Operator halted or busy. Refresh saved drafts.')
+            else:
+                scout_status.configure(text='Source unavailable or changed. Refresh saved drafts and check the plan in Council.')
+
+    scout_button = ttk.Button(scout_bar, text='Check selected draft', command=inspect_source, state='disabled')
+    scout_button.pack(side='left')
+
     def clear(message):
+        reset_scout()
         nonlocal displayed, reviewed
         reviewed=None; displayed=None; records.clear()
         overview.clear()
@@ -211,6 +262,7 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
 
     def display(_event=None):
         nonlocal displayed
+        reset_scout()
         if blocked_check() is not False:
             clear('Operator halted or busy; refresh explicitly.'); return
         selected=tree.selection()
@@ -218,11 +270,17 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
             displayed=None; write(detail,''); ack_button.configure(state='disabled'); return
         displayed=selected[0]
         row=records[displayed]
+        if row['supplier_scope_pinned']:
+            scout_status.configure(text='Selected draft ' + displayed + ' · No source check yet.')
+            scout_button.configure(state='normal')
+        else:
+            scout_status.configure(text='Legacy draft without a supplier fingerprint. Select a scoped draft.')
         write(detail,record_text(row))
         ack_button.configure(state='normal' if row['supplier_scope_pinned'] and row['acknowledged_at'] is None else 'disabled')
 
     def populate(result,select=None):
         nonlocal displayed
+        reset_scout()
         displayed=None; records.clear(); write(detail,''); ack_button.configure(state='disabled')
         overview.clear()
         for key in tree.get_children(): tree.delete(key)
@@ -342,6 +400,20 @@ def open_operator_window(parent,*,plan_id,action,blocked_check,smoke=False):
             raise RuntimeError('Operator GUI historical listing failed')
         if tuple(label.cget('text') for label in overview.values)!=history_values(result):
             raise RuntimeError('Operator GUI history overview differs from displayed rows')
+        tabs.select(scout_tab)
+        scout_button.invoke()
+        shown = scout_detail.get('1.0', 'end')
+        if (any(value not in shown for value in (key, plan_id, preview['request']['observation_sha256'],
+                                                 'OWNER_APPROVAL_REQUIRED', 'NO COMMERCIAL AUTHORITY'))
+                or str(scout_detail.cget('state')) != 'disabled'):
+            raise RuntimeError('Operator GUI Scout evidence mismatch')
+        tabs.select(history)
+        tree.selection_remove(key)
+        window.update()
+        if scout_detail.get('1.0', 'end').strip() or not scout_button.instate(['disabled']):
+            raise RuntimeError('Operator GUI retained evidence after deselection')
+        tree.selection_set(key)
+        window.update()
         acknowledged=acknowledge(smoke_confirm=True)
         if (acknowledged is None or acknowledged['state']!='LOCALLY_ACKNOWLEDGED_DRAFT_ONLY'
                 or acknowledged['send_enabled']):

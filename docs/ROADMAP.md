@@ -3444,3 +3444,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-17 · GRI-5 / GRI-8 · E07, E12, E14, E18, E33, E38 · [Scout evidence checks](SCOUT_RESEARCH_QUEUE.md) now cover six provider fixtures, saved lead details and filtered archive exports. Research guidance only. H01–H08 preserved. Formal acceptance remains 0/42.
 
 - 2026-12-17 · GRI-8 · E06/E07/E12–E16/E18/E34/E38 · [Council inspection of Scout evidence](SCOUT_RESEARCH_QUEUE.md#council-handoff-for-one-saved-plan) preserves provider holds on one saved observation, without consuming a review attempt. H01/H03/H04/H06/H07 candidate evidence. Formal acceptance remains 0/42.
+
+- 2026-12-17 · GRI-8 · E07/E12/E16/E18/E24/E34/E38 · [Operator source review for a saved quotation](SCOUT_RESEARCH_QUEUE.md#review-the-source-of-a-saved-quotation-draft) compares current Council holds to the selected draft's observation and profile. Read-only candidate under H01/H03/H06/H07/H08. Recipient verification, owner authority and installed acceptance remain separate. Formal acceptance remains 0/42.

@@ -1161,7 +1161,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             raise PermissionError("Operator unavailable while halted or faulted")
         fields={"prepare":{"supplier","region","items"},"save":{"supplier","region","items"},
                 "save_reviewed":{"supplier","region","items","expected_draft_id","confirmed"},
-                "history":{"draft_id"},"history_list":{"limit"},
+                "history":{"draft_id"},"history_list":{"limit"}, "scout_evidence":{"draft_id"},
                 "acknowledge":{"draft_id","supplier","confirmed"},
                 "recipient_preview":{"draft_id","supplier","recipient","evidence_path"},
                 "recipient_save":{"draft_id","supplier","recipient","evidence_path","expected_recipient_id","confirmed"},
@@ -1188,6 +1188,7 @@ class RuntimeGuard(OwnerRuntimeReview):
             adapter=OperatorScenario(self._directory,halt_check=self.is_set,clock=self._clock)
             operations={"prepare":adapter.prepare,"save":adapter.save,"save_reviewed":adapter.save_reviewed,
                         "history":adapter.history,"history_list":adapter.history_list,
+                        "scout_evidence":adapter.scout_evidence,
                         "acknowledge":adapter.acknowledge,
                         "recipient_preview":adapter.recipient_preview,"recipient_save":adapter.recipient_save,
                         "recipient_history":adapter.recipient_history,
@@ -1196,13 +1197,15 @@ class RuntimeGuard(OwnerRuntimeReview):
                         "thread_history":adapter.thread_history,"thread_open":adapter.thread_open,
                         "quote_compare":adapter.quote_compare,
                         "thread_append":adapter.thread_append}
-            if action == "thread_evidence":
-                self._require_offline_policy(Action.DRAFT)
-                self._require_offline_policy(Action.RESEARCH_LOCAL)
+            policies = {
+                "thread_evidence": (Action.DRAFT, Action.RESEARCH_LOCAL),
+                "scout_evidence": (Action.DRAFT, Action.RESEARCH_LOCAL, Action.EVALUATE),
+            }.get(action, ())
+            for policy in policies:
+                self._require_offline_policy(policy)
             result=operations[action](plan_id,**inputs)
-            if action == "thread_evidence":
-                self._require_offline_policy(Action.RESEARCH_LOCAL)
-                self._require_offline_policy(Action.DRAFT)
+            for policy in reversed(policies):
+                self._require_offline_policy(policy)
             if self.is_set():
                 raise PermissionError("Operator result withheld after halt")
             return result

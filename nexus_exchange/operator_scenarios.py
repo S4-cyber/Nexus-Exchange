@@ -29,6 +29,25 @@ def supplier_digest(party):
     return _digest(_json(value))
 
 
+def validate_draft_evidence(draft, report):
+    """Bind locally generated Council evidence to a single scoped quotation."""
+    from .operator_drafts import _FLAGS, _validated
+    from .council_scout import validate_evidence
+
+    request = _validated(draft)['request']
+    if ('supplier_profile_sha256' not in request or type(report) is not dict
+            or set(report) != {'draft_id', 'evidence', *_FLAGS}
+            or any(report[field] is not False for field in _FLAGS)
+            or report['draft_id'] != draft['draft_id']):
+        raise ValueError('invalid Operator evidence scope')
+    snapshot = validate_evidence(report['evidence'])['snapshot']
+    if (snapshot['plan_id'] != request['plan_id']
+            or any(snapshot['context'][field] != request[field]
+                   for field in ('observation_sha256', 'profile_revision'))):
+        raise ValueError('Scout evidence outside saved draft scope')
+    return report
+
+
 class OperatorScenario:
     """Trusted local adapter; explicit inputs, fixed current archive, no dispatch.
 
@@ -143,6 +162,24 @@ class OperatorScenario:
         if result is None or result['draft']['request']['plan_id'] != plan_id:
             raise ValueError('saved draft outside selected plan')
         return self._history_view(result)
+
+    def scout_evidence(self, plan_id, *, draft_id):
+        """Read current holds even when the historical draft can no longer be created."""
+        from .operator_drafts import _FLAGS
+        from .scenario_council import ScenarioCouncil
+
+        record = self.history(plan_id, draft_id)
+        if not record['supplier_scope_pinned']:
+            raise ValueError('scoped draft required for Scout review')
+        council = ScenarioCouncil(self.directory, halt_check=self.halt_check, clock=self.clock)
+        report = dict(draft_id=draft_id, evidence=council.scout_evidence(plan_id),
+                      **dict.fromkeys(_FLAGS, False))
+        validate_draft_evidence(record['draft'], report)
+        # Separate databases. Withhold the view on observed draft or state drift.
+        if self.history(plan_id, draft_id) != record:
+            raise ValueError('draft changed during Scout review')
+        self._allowed()
+        return report
 
     def history_list(self, plan_id, *, limit=100):
         self._allowed()

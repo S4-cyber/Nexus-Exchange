@@ -120,3 +120,45 @@ Windows GUI smoke runs for the successor to
 Full Python 3.13.5 regression ran 3,817 test occurrences in 126.484 seconds,
 with 3,713 passes and 104 skips. Local group sizes 889, 969, 973 and 986
 account for each occurrence once, including 27 pre-existing repeated IDs.
+
+## Review the source of a saved quotation draft
+
+In Operator, choose **Refresh saved drafts**, select one scoped quotation in
+**Saved draft history**, then open **Scout evidence** and choose **Check
+selected draft**. No supplier reentry is needed. The view shows the selected
+draft fingerprint, the original notice and collection fingerprints, the
+evaluation time, all current Scout holds and the next research check. Changing
+the selection, refreshing history or halting clears the view. Repeat the check
+for a new assessment. The view does not monitor the publisher.
+
+The check compares the saved plan, observation and declared profile with the
+same read-only inspection used in Council. The local Governor checks draft,
+research and evaluation policies before and after the read. The Operator
+record is reread to detect changes during inspection. The local databases do not
+share an atomic transaction. Local fingerprints cannot authenticate the
+source, supplier, recipient or reviewer.
+
+A stale observation or passed deadline remains visible even when creating a
+new draft would be blocked. A replaced observation, changed profile, missing
+store or unpinned legacy draft cannot substitute a different source. Inspect
+the current plan in Council before preparing a new draft. Local acknowledgment
+does not clear these holds. No evidence is added to the quotation text and no
+attempt, outgoing message or authority is created.
+
+### Candidate evidence for GRI-8
+
+The [preceding Windows build](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50208365686)
+verified the Council view at f2140bd. The Operator extension initially failed
+six private tests for missing behavior. All seven integration cases now pass,
+including a draft state change during inspection. The Operator suite passed
+136 tests with one display skip. The four original advisory test files from
+PRs #109 and #110 passed all 18 cases on this worktree.
+
+Under the Python network tripwire, 100 fixed-clock reads rendered identical
+text without changing any fixture files. Median read and format time was
+3.806 ms and maximum was 6.458 ms, excluding native rendering. Across three
+restarts, halted reads were denied and each resumed view matched Council,
+including newly stale and elapsed-deadline holds. No Council ledger appeared.
+Native source and packaged GUI checks exercise selection, read-only display,
+clearing and subsequent local acknowledgment. Verify these on the new build.
+Independent installed recovery and formal acceptance remain open.
