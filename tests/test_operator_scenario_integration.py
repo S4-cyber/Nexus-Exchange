@@ -64,7 +64,15 @@ class OperatorRuntimeTests(unittest.TestCase):
         from offline_tripwire import forbid_python_network
         draft, view = self.saved_workspace()
         def files():
-            return {p.name: p.read_bytes() for p in self.directory.iterdir() if p.is_file()}
+            # Windows denies a second read of the byte range held by RuntimeGuard.
+            # Check the empty lock by identity and metadata without releasing it.
+            lock = self.directory / 'runtime.lock'
+            info = lock.stat()
+            self.assertTrue(lock.is_file())
+            self.assertEqual(info.st_size, 0)
+            identity = (info.st_dev, info.st_ino, info.st_mtime_ns)
+            contents = {p.name: p.read_bytes() for p in self.directory.iterdir() if p != lock}
+            return identity, contents
         before = files()
         with forbid_python_network():
             report = self.guard.operator_action('scout_evidence', self.key, draft_id=draft['draft_id'])
