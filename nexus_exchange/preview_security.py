@@ -4,6 +4,10 @@ import re
 from hashlib import sha256
 
 MAX_SECURITY_REPORT_BYTES = 256 * 1024
+# Shared producer/consumer inventory bounds. Keep the prior aggregate byte budget.
+MAX_SOURCE_FILES = 320
+MAX_SOURCE_BYTES = 512 * 1024
+MAX_TOTAL_SOURCE_BYTES = 256 * MAX_SOURCE_BYTES
 BUILD_REPORT = "BUILD-INVENTORY.json"
 SOURCE_REPORT = "SOURCE-REVIEW.json"
 _FLAGS = ("independently_verified", "vulnerabilities_cleared", "license_compliance_verified",
@@ -68,19 +72,23 @@ def security_report_refs(build_raw, source_raw, *, packager_versions):
     source, source_ref = _decode(source_raw, "nexus-source-tripwires-v1", "APPLICATION_PYTHON_SOURCE_ONLY",
                                  ("source_files", "files", "findings_count"))
     rows = source["files"]
-    if (type(rows) is not list or not 2 <= len(rows) <= 256 or type(source["source_files"]) is not int
+    if (type(rows) is not list or not 2 <= len(rows) <= MAX_SOURCE_FILES or type(source["source_files"]) is not int
             or source["source_files"] != len(rows) or type(source["findings_count"]) is not int
             or source["findings_count"] != 0):
         raise ValueError("source review incomplete or findings present")
     paths = []
+    total_source_bytes = 0
     for row in rows:
         if (type(row) is not dict or set(row) != {"path", "sha256", "bytes", "imports", "network_imports", "findings"}
                 or type(row["path"]) is not str or not (row["path"] == "desktop.py" or
                     re.fullmatch(r"nexus_exchange/[a-z_][a-z0-9_]*\.py", row["path"]))
-                or not _hex(row["sha256"]) or type(row["bytes"]) is not int or not 1 <= row["bytes"] <= 512 * 1024
+                or not _hex(row["sha256"]) or type(row["bytes"]) is not int or not 1 <= row["bytes"] <= MAX_SOURCE_BYTES
                 or type(row["findings"]) is not list or row["findings"]
                 or any(type(row[k]) is not list or any(type(v) is not str for v in row[k]) for k in ("imports", "network_imports"))):
             raise ValueError("invalid source inventory row")
+        total_source_bytes += row["bytes"]
+        if total_source_bytes > MAX_TOTAL_SOURCE_BYTES:
+            raise ValueError("aggregate source size exceeds audit bound")
         paths.append(row["path"])
     if paths[0] != "desktop.py" or paths != sorted(set(paths)):
         raise ValueError("source inventory path mismatch")

@@ -134,9 +134,14 @@ def recover_interruption(budget, preview, now, *, approved=None,
             if current != state or not hmac.compare_digest(pin, _pin(secret, rows, created, attempt)):
                 raise RecoveryDenied('SAM_RECOVERY_PREVIEW_CHANGED')
             _gate(halted_check, containment_check)
-            db.execute('UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?',
-                       (stamp, 'INTERRUPTED', row[0]))
-            budget._history(db)
+            expected = rows[:-1] + [row[:3] + (stamp, 'INTERRUPTED') + row[5:]]
+            changed = db.execute('UPDATE main.reservations SET completed=?,outcome=? WHERE seq=?',
+                                 (stamp, 'INTERRUPTED', row[0]))
+            # Validate the exact terminal transition before resealing or
+            # reporting success; structural history validation alone cannot
+            # establish that the intended write occurred without collateral changes.
+            if changed.rowcount != 1 or budget._history(db) != expected:
+                raise RecoveryDenied('SAM_RECOVERY_WRITE_MISMATCH')
             _gate(halted_check, containment_check)
         return dict(outcome='INTERRUPTED', external_authority=False, dispatch_enabled=False,
                     containment_independently_verified=False)

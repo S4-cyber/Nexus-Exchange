@@ -14,7 +14,7 @@ from .local_advisory import (
     _permit, build_request, review_response,
 )
 
-from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256, verify_fixed_fixture_transcript
 MAX_PARENT_MS = 15000
 DEFAULT_PARENT_MS = 12000
 _FLAGS = ("network_enabled", "model_executed", "dispatch_enabled",
@@ -102,7 +102,7 @@ def _cleanup(process):
 
 def _remaining_budget(start, deadline):
     now = monotonic_ns()
-    if now < start or now >= deadline:
+    if type(now) is not int or now < start or now >= deadline:
         raise ProcessDenied("WORKER_DEADLINE")
     return deadline - now
 
@@ -113,11 +113,23 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= MAX_PARENT_MS:
         raise ValueError("invalid advisory process budget")
     start = monotonic_ns()
+    if type(start) is not int:
+        raise ProcessDenied("WORKER_DEADLINE")
     deadline = start + timeout_ms * 1_000_000
+    previous = start
+
+    def remaining_budget():
+        # A clock regression between samples must not replenish the budget,
+        # even if the new sample still follows the original start time.
+        nonlocal previous
+        remaining = _remaining_budget(previous, deadline)
+        previous = deadline - remaining
+        return remaining
+
     raw = _request_bytes(request)
     # Canonical copy so a caller cannot mutate the parent validation context.
     request = json.loads(raw.decode("ascii"))
-    _remaining_budget(start, deadline)
+    remaining_budget()
     context = multiprocessing.get_context("spawn")
     buffer = context.RawArray("B", MAX_RESPONSE_BYTES)
     length = context.RawValue("i", 0)
@@ -125,7 +137,7 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
     try:
         _check_halt(halt_check)
         # Never launch a child after validation or IPC setup exhausts the budget.
-        _remaining_budget(start, deadline)
+        remaining_budget()
         try:
             process.start()
         except Exception:
@@ -135,12 +147,12 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
             raise ProcessDenied("WORKER_ID")
         while True:
             _check_halt(halt_check)
-            remaining = _remaining_budget(start, deadline)
+            remaining = remaining_budget()
             process.join(min(remaining / 1_000_000_000, 0.025))
             if not process.is_alive():
                 break
         _check_halt(halt_check)
-        _remaining_budget(start, deadline)
+        remaining_budget()
         if process.exitcode != 0:
             raise ProcessDenied("WORKER_EXIT_FAILED")
         size = length.value
@@ -162,22 +174,51 @@ def _supervise(request, *, halt_check, timeout_ms, target=_worker):
         except (ValueError, TypeError, KeyError, RecursionError):
             raise ProcessDenied("INVALID_RESPONSE") from None
         _check_halt(halt_check)
-        elapsed = monotonic_ns() - start
-        if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
-            raise ProcessDenied("WORKER_DEADLINE")
+        remaining_budget()
     finally:
         _cleanup(process)
     # Cleanup is part of successful completion, not a separate grace period.
     # On a failure, the finally block still drains the child; an uncertain
     # cleanup must retain its distinct fault classification.
     _check_halt(halt_check)
-    elapsed = monotonic_ns() - start
-    if elapsed < 0 or elapsed >= timeout_ms * 1_000_000:
-        raise ProcessDenied("WORKER_DEADLINE")
+    elapsed = timeout_ms * 1_000_000 - remaining_budget()
     return dict(format="nexus-advisory-fixture-process-v1", worker_pid=pid,
                 child_process_completed=True, worker_exit_code=0,
                 parent_elapsed_ms=(elapsed+999999)//1000000, review=review,
                 response=reply, **dict.fromkeys(_FLAGS, False))
+
+
+def _require_fixture_completion(report, request):
+    """Require an unambiguous exit from the fixed, default-budget supervisor.
+
+    This is the supervisor's lifecycle receipt. The owner separately validates
+    the raw response against the reserved request and the current Council scope.
+    """
+    fields = {"format", "worker_pid", "worker_exit_code", "child_process_completed",
+              "parent_elapsed_ms", "response", "review", *_FLAGS}
+    if (type(report) is not dict or set(report) != fields
+            or report["format"] != "nexus-advisory-fixture-process-v1"
+            or type(report["worker_pid"]) is not int
+            or report["worker_pid"] <= 0 or report["worker_pid"] == os.getpid()
+            or report["child_process_completed"] is not True
+            or type(report["worker_exit_code"]) is not int or report["worker_exit_code"] != 0
+            or type(report["parent_elapsed_ms"]) is not int
+            or not 0 <= report["parent_elapsed_ms"] <= DEFAULT_PARENT_MS
+            or type(report["response"]) is not bytes
+            or not 1 <= len(report["response"]) <= MAX_RESPONSE_BYTES
+            or type(report["review"]) is not dict
+            or request["model_sha256"] != FIXTURE_MODEL_SHA256
+            or any(report[key] is not False for key in _FLAGS)):
+        raise ProcessDenied("WORKER_COMPLETION_UNCONFIRMED")
+    # A successful exit alone cannot reconcile contradictory supervisor
+    # evidence. Reconstruct the entire review before releasing the marker.
+    try:
+        verify_fixed_fixture_transcript(report["response"], request)
+        expected = _parse_advice(report["response"], request)
+        if _json(expected) != _json(report["review"]):
+            raise ValueError("inconsistent fixture review")
+    except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
+        raise ProcessDenied("WORKER_COMPLETION_UNCONFIRMED") from None
 
 
 def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None):
@@ -193,6 +234,7 @@ def run_advisory_fixture(snapshot, *, approved=None, halt_check=None, clock=None
     request = build_request(snapshot, FIXTURE_MODEL_SHA256, 1, now=clock(), approved=approved, halted=False)
     result = _supervise(request, halt_check=halt_check, timeout_ms=DEFAULT_PARENT_MS)
     _check_halt(halt_check)
+    _require_fixture_completion(result, request)
     checked = review_response(result.pop("response"), request, snapshot, now=clock(),
                               approved=approved, halted=False)
     if _json(checked) != _json(result["review"]):

@@ -13,9 +13,9 @@ from nexus_exchange.preview_bundle import (
 def report(**changes):
     # This fixture tests metadata validation; the real diagnostic has its
     # own integration suite and runs in CI during bundle creation.
-    result=dict(format="nexus-owned-genesis-diagnostic-v1",mode="OWNED_OFFLINE_FIXTURE_ONLY",
+    result=dict(format="nexus-owned-genesis-diagnostic-v2",mode="OWNED_OFFLINE_FIXTURE_ONLY",
         checks=list(_REQUIRED_CHECKS),external_requests=0,fixture_transport_calls=1,
-        restored_database_count=12,correspondence_event_count=1,
+        restored_database_count=12,correspondence_event_count=1,advisory_attempts=1,
         **{key:sha256(key.encode("ascii")).hexdigest() for key in _DIAGNOSTIC_IDS},
         council_attempts=2,assumption_references=17,independently_verified_assumptions=0,
         modeled_pre_payment_exposure_cents=0,modeled_probability_adjusted_net_cents=12000,
@@ -54,7 +54,16 @@ class PreviewBundleTests(unittest.TestCase):
             with self.subTest(altered=altered),self.assertRaises(ValueError):
                 verify_genesis_self_test(altered)
 
-    def test_exact_v1_schema(self):
+    def test_packaged_advisory_proof_cannot_be_omitted_or_relabelled(self):
+        without_advisory=[s for s in _REQUIRED_CHECKS if "ADVISORY" not in s]
+        for changes in (dict(format="nexus-owned-genesis-diagnostic-v1"),
+                        dict(checks=without_advisory),dict(advisory_attempts=True),
+                        dict(advisory_attempts=2),dict(model_executed=True),
+                        dict(advisory_review_sha256="invalid"),dict(advisory_review_sha256="0"*64)):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                verify_genesis_self_test(report(**changes))
+
+    def test_exact_v2_schema(self):
         data=report()
         self.assertEqual(verify_genesis_self_test(data),data["report_sha256"])
         for changes in (dict(production_ready=True),dict(send_enabled=True),dict(extra=False),
@@ -248,6 +257,68 @@ class PreviewBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"layout"):
             verify_bundle(self.path,require_security_reports=True,strict_directory=True)
         extra.rmdir()
+
+    def test_packaged_recovery_writer_round_trips_through_standalone_zip_audit(self):
+        from zipfile import ZipFile, ZIP_DEFLATED
+        from tools.preview_zip_audit import audit_zip
+
+        self.security_files()
+        manifest = self.write(require_security_reports=True, recovery_smoke=True)
+        with TemporaryDirectory() as out:
+            path = Path(out) / "preview.zip"
+            with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+                for member in self.path.iterdir():
+                    archive.write(member, member.name)
+            receipt = audit_zip(path, zip_sha256=sha256(path.read_bytes()).hexdigest(),
+                manifest_sha256=manifest["manifest_sha256"], expected_tree="b"*40,
+                expected_run_id=123, expected_run_attempt=1,
+                expected_checkout_commit="a"*40, expected_event="pull_request")
+            self.assertIs(receipt["exact_checkout_pins_checked"], True)
+            self.assertIs(receipt["recovery_smoke_declared"], True)
+            self.assertEqual(receipt["verified_members"], 6)
+            self.assertIs(receipt["release_accepted"], False)
+            self.assertIs(receipt["external_authority"], False)
+
+    def test_dedicated_recovery_bundle_and_strict_policy(self):
+        self.security_files()
+        value=self.write(require_security_reports=True,recovery_smoke=True)
+        self.assertEqual(value["format"],"nexus-windows-preview-bundle-v3")
+        self.assertEqual(value["packaged_smoke_steps"],["self-test","gui-self-test",
+            "fixture-process-self-test","recovery-self-test","genesis-self-test"])
+        self.assertEqual(value,verify_bundle(self.path,require_security_reports=True,
+            require_recovery_smoke=True,strict_directory=True,
+            expected_manifest_sha256=value["manifest_sha256"]))
+        for flag in ("signed","publisher_authenticated","production_ready",
+                     "release_eligible","external_authority","actual_revenue_verified"):
+            self.assertIs(value[flag],False)
+        for bad in (1,"true",None):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                verify_bundle(self.path,require_recovery_smoke=bad)
+        payload={k:v for k,v in value.items() if k!="manifest_sha256"}
+        payload["packaged_smoke_steps"].remove("recovery-self-test")
+        altered=dict(payload,manifest_sha256=sha256(_json(payload).encode("ascii")).hexdigest())
+        (self.path/MANIFEST).write_bytes(_canonical(altered))
+        with self.assertRaisesRegex(ValueError,"manifest mismatch"):
+            verify_bundle(self.path,require_recovery_smoke=True)
+
+    def test_legacy_formats_do_not_meet_dedicated_recovery_policy(self):
+        for secure in (False,True):
+            if secure:
+                self.security_files()
+            value=self.write(require_security_reports=secure)
+            self.assertEqual(value,verify_bundle(self.path,require_security_reports=secure))
+            with self.assertRaisesRegex(ValueError,"dedicated recovery"):
+                verify_bundle(self.path,require_recovery_smoke=True)
+            for name in (CHECKSUM,GENESIS,MANIFEST):
+                (self.path/name).unlink()
+
+    def test_recovery_writer_requires_security_and_explicit_boolean(self):
+        for flag in (True,1,"true"):
+            with self.subTest(flag=flag),self.assertRaises(ValueError):
+                self.write(recovery_smoke=flag)
+            self.assertFalse((self.path/MANIFEST).exists())
+            self.assertFalse((self.path/GENESIS).exists())
+            self.assertFalse((self.path/CHECKSUM).exists())
 
     def test_verify_cli_accepts_independent_manifest_pin(self):
         from contextlib import redirect_stdout

@@ -88,6 +88,11 @@ class ScenarioCouncil:
 
     @contextmanager
     def _snapshot(self,plan_id,*,read_only=False):
+        with self._inspection(plan_id, read_only=read_only) as (snapshot, task, artifacts, _lead):
+            yield snapshot, task, artifacts
+
+    @contextmanager
+    def _inspection(self, plan_id, *, read_only):
         self._permit()
         _hash(plan_id)
         profile=self._profile(read_only=True) if read_only else self._profile()
@@ -141,7 +146,7 @@ class ScenarioCouncil:
                 result["snapshot_sha256"]=_digest(_json(result))
                 validate_snapshot(result)
                 self._confirm(profile,read_only=read_only)
-                yield result,task,artifacts
+                yield result,task,artifacts,lead
                 self._permit()
             self._confirm(profile,read_only=read_only)
 
@@ -154,6 +159,12 @@ class ScenarioCouncil:
         """Inspect an existing scenario without schema initialization or a ledger write."""
         with self._snapshot(plan_id,read_only=True) as (snapshot,_task,_artifacts):
             return snapshot
+
+    def scout_evidence(self, plan_id):
+        """Return provenance from one fresh, read-only inspection. No ledger access."""
+        from .council_scout import build_evidence
+        with self._inspection(plan_id, read_only=True) as (snapshot, _task, _artifacts, lead):
+            return build_evidence(snapshot, lead)
 
     def register(self,plan_id):
         """Register one stable task contract for the exact archived saved plan."""

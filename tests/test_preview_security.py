@@ -1,8 +1,12 @@
 import json
 import unittest
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from nexus_exchange.preview_security import security_report_refs
+from nexus_exchange.release_security import scan_tree
 
 PINS = {"pyinstaller": "6.12.0", "packaging": "26.3"}
 FLAGS = ("independently_verified", "vulnerabilities_cleared", "license_compliance_verified",
@@ -90,6 +94,58 @@ class PreviewSecurityTests(unittest.TestCase):
         value["report_sha256"] = "0" * 64
         with self.assertRaises(ValueError):
             security_report_refs(canonical(value) + b"\n", seal(source), packager_versions=PINS)
+
+
+    def test_source_capacity_producer_and_consumer_agree_without_truncation(self):
+        build, _ = reports()
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "nexus_exchange"
+            package.mkdir()
+            (root / "desktop.py").write_bytes(b"pass\n")
+            for i in range(319):
+                (package / f"fixture_{i:03d}.py").write_bytes(b"pass\n")
+                if i in (255, 318):
+                    source = scan_tree(root)
+                    self.assertEqual(source["source_files"], i + 2)
+                    self.assertEqual(len(source["files"]), i + 2)
+                    self.assertEqual(source["files"][-1]["path"], f"nexus_exchange/fixture_{i:03d}.py")
+                    self.assertEqual(self.refs(build, source)["SOURCE-REVIEW.json"]["bytes"], len(seal(source)))
+            last = package / "fixture_318.py"
+            last.write_bytes(b"import subprocess\n")
+            flagged = scan_tree(root)
+            self.assertEqual(flagged["source_files"], 320)
+            self.assertIn("RESTRICTED_IMPORT", {f["code"] for f in flagged["files"][-1]["findings"]})
+            with self.assertRaises(ValueError):
+                self.refs(build, flagged)
+            (package / "fixture_319.py").write_bytes(b"pass\n")
+            with self.assertRaisesRegex(ValueError, "inventory outside bounds"):
+                scan_tree(root)
+            source["files"].append(dict(source["files"][-1], path="nexus_exchange/fixture_319.py"))
+            source["source_files"] = 321
+            with self.assertRaises(ValueError):
+                self.refs(build, source)
+
+    def test_aggregate_source_byte_budget_is_preserved(self):
+        build, source = reports()
+        row = source["files"][-1]
+        source["files"] = [dict(row, path="desktop.py", bytes=512 * 1024)] + [
+            dict(row, path=f"nexus_exchange/fixture_{i:03d}.py", bytes=512 * 1024) for i in range(255)]
+        source["source_files"] = 256
+        self.refs(build, source)
+        source["files"].append(dict(row, path="nexus_exchange/fixture_255.py", bytes=1))
+        source["source_files"] = 257
+        with self.assertRaisesRegex(ValueError, "aggregate source size"):
+            self.refs(build, source)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "nexus_exchange"
+            package.mkdir()
+            (root / "desktop.py").write_bytes(b"pass\n")
+            (package / "fixture.py").write_bytes(b"pass\n")
+            with patch("nexus_exchange.release_security.MAX_TOTAL_SOURCE_BYTES", 9):
+                with self.assertRaisesRegex(ValueError, "aggregate source size"):
+                    scan_tree(root)
 
 
 if __name__ == "__main__":

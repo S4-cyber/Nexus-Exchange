@@ -91,3 +91,48 @@ class RuntimeConsentTests(TestCase):
             self.consume(token, confirmed=1)
         with self.assertRaises(PermissionError):
             self.consume(token)
+
+
+    def test_pending_probe_revision_drift_rejects_sample(self):
+        self.guard.resume()
+        def drift():
+            self.guard.events.db.execute(
+                "UPDATE main.runtime_guard_v1 SET revision=revision+1")
+            return 0
+        with patch.object(self.guard, '_advisory_pending', side_effect=drift):
+            with self.assertRaises(PermissionError):
+                self.guard._sam_consent_revision()
+        self.assertEqual(self.guard._sam_consent_revision(), self.guard.status()['revision'])
+
+    def test_pending_probe_marker_drift_rejects_sample(self):
+        self.guard.resume()
+        marker = False
+        def drift():
+            nonlocal marker
+            marker = True
+            return 0
+        with patch.object(self.guard, '_live_advisory_marker_pending', side_effect=lambda: marker), \
+                patch.object(self.guard, '_advisory_pending', side_effect=drift):
+            with self.assertRaises(PermissionError):
+                self.guard._sam_consent_revision()
+
+    def test_pending_probe_worker_drift_rejects_sample(self):
+        self.guard.resume()
+        def drift():
+            self.guard._operator_active = True
+            return 0
+        try:
+            with patch.object(self.guard, '_advisory_pending', side_effect=drift):
+                with self.assertRaises(PermissionError):
+                    self.guard._sam_consent_revision()
+        finally:
+            self.guard._operator_active = False
+
+    def test_pending_probe_fault_drift_rejects_sample(self):
+        self.guard.resume()
+        def drift():
+            self.guard._faulted = True
+            return 0
+        with patch.object(self.guard, '_advisory_pending', side_effect=drift):
+            with self.assertRaises(PermissionError):
+                self.guard._sam_consent_revision()

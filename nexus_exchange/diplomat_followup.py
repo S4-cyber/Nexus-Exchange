@@ -32,6 +32,18 @@ def _snapshot(value):
     return dict(value)
 
 
+def render_followup(preview):
+    """Exact local text shared by display, owner review, export and protected retention."""
+    selected = _snapshot(preview)
+    payload = selected['body'] + '\n\n' + '\n'.join(k+': '+selected[k] for k in _FIELDS) + '\n'
+    try:
+        if len(payload.encode('utf-8')) > _MAX_BYTES:
+            raise ValueError('DIPLOMAT_FOLLOWUP_TOO_LARGE')
+    except UnicodeError:
+        raise ValueError('DIPLOMAT_INVALID_FOLLOWUP_PREVIEW') from None
+    return payload
+
+
 def _prepare(expected, *, preview, permit, confirmed):
     if confirmed is not True:
         raise PermissionError('DIPLOMAT_LOCAL_CONFIRMATION_REQUIRED')
@@ -40,12 +52,8 @@ def _prepare(expected, *, preview, permit, confirmed):
     if _snapshot(preview()) != selected:
         raise ValueError('DIPLOMAT_FOLLOWUP_CHANGED')
     permit()
-    payload = selected['body'] + '\n\n' + '\n'.join(k+': '+selected[k] for k in _FIELDS) + '\n'
-    try:
-        if len(payload.encode('utf-8')) > _MAX_BYTES:
-            raise ValueError('DIPLOMAT_FOLLOWUP_TOO_LARGE')
-    except UnicodeError:
-        raise ValueError('DIPLOMAT_INVALID_FOLLOWUP_PREVIEW') from None
+    payload = render_followup(selected)
+
     denied = False
 
     def halt_check():

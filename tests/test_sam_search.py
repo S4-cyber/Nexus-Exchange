@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 from nexus_exchange.governor import Action, decide, decide_sam_read
 from nexus_exchange.sam_search import Query, search, SearchError, PAGE_SIZE, MAX_BYTES, _request, HOST, PATH
@@ -93,6 +93,45 @@ class SamSearchTests(unittest.TestCase):
         self.assertEqual(report["requests"],3)
         self.assertTrue(report["truncated"])
         self.assertEqual([c.args[0]["offset"] for c in transport.call_args_list],[0,1,2])
+
+    def _two_page_transport(self):
+        return Mock(side_effect=[
+            (200,page([notice(i+1) for i in range(PAGE_SIZE)],PAGE_SIZE+1,0)),
+            (200,page([notice(PAGE_SIZE+1)],PAGE_SIZE+1,1)),
+        ])
+
+    def test_rejects_inter_page_clock_rollback(self):
+        transport=self._two_page_transport()
+        clock=Mock(side_effect=[NOW,NOW+timedelta(seconds=2),NOW+timedelta(seconds=1)])
+        with self.assertRaisesRegex(SearchError,"SAM_RESPONSE_INVALID_OR_INCONSISTENT"):
+            self.run_search(transport,clock=clock)
+        self.assertEqual(transport.call_count,2)
+
+    def test_rejects_first_page_clock_rollback(self):
+        transport=self._two_page_transport()
+        clock=Mock(side_effect=[NOW,NOW-timedelta(seconds=1)])
+        with self.assertRaisesRegex(SearchError,"SAM_RESPONSE_INVALID_OR_INCONSISTENT"):
+            self.run_search(transport,clock=clock)
+        self.assertEqual(transport.call_count,1)
+
+    def test_equal_and_increasing_page_instants_preserve_provenance(self):
+        first=NOW+timedelta(seconds=1)
+        for second in (first.astimezone(timezone(timedelta(hours=-8))),
+                       first+timedelta(seconds=1)):
+            with self.subTest(second=second):
+                transport=self._two_page_transport()
+                report=self.run_search(transport,clock=Mock(side_effect=[NOW,first,second]))
+                self.assertEqual(report["returned"],PAGE_SIZE+1)
+                self.assertEqual(report["requests"],2)
+                self.assertFalse(report["truncated"])
+                self.assertEqual(len(report["page_sha256"]),2)
+                by_id={lead["notice_id"]:lead for lead in report["leads"]}
+                for i in range(1,PAGE_SIZE+2):
+                    lead=by_id[f"{i:032x}"]
+                    expected=first if i<=PAGE_SIZE else second.astimezone(timezone.utc)
+                    self.assertEqual(lead["retrieved_at"],expected.isoformat())
+                    self.assertIs(lead["execution_eligible"],False)
+                    self.assertIs(lead["external_authority"],False)
 
     def test_retry_and_rate_limit(self):
         transport=Mock(side_effect=[(503,b""),(200,page([]))])

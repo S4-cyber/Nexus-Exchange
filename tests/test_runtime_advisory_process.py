@@ -101,6 +101,44 @@ class RuntimeAdvisoryProcessTests(unittest.TestCase):
             self.assertEqual((budget["state"],budget["attempts_used"],budget["next_attempt"]),
                              ("INTERRUPTED",1,2))
 
+    def test_contradictory_worker_receipt_withholds_review_across_restart(self):
+        self._assert_unconfirmed_receipt(lambda report:dict(report,model_executed=True))
+
+    def test_wrong_review_digest_withholds_completion_across_restart(self):
+        self._assert_unconfirmed_receipt(lambda report:dict(
+            report,review=dict(report["review"],response_sha256="c"*64)))
+
+    def test_unexpected_nested_authority_withholds_completion_across_restart(self):
+        self._assert_unconfirmed_receipt(lambda report:dict(
+            report,review=dict(report["review"],model_executed=True)))
+
+    def _assert_unconfirmed_receipt(self,alter):
+        from nexus_exchange.advisory_process import _supervise
+
+        def inconsistent(*args,**kwargs):
+            # Preserve the actual child's valid response and alter only its status.
+            return alter(_supervise(*args,**kwargs))
+
+        with self.guard() as guard:
+            guard.resume()
+            with patch("nexus_exchange.advisory_process._supervise",inconsistent):
+                guard.start_advisory_process(self.key,confirmed=True)
+                try:
+                    with self.assertRaisesRegex(ProcessDenied,"WORKER_COMPLETION_UNCONFIRMED"):
+                        self.collect(guard)
+                finally:
+                    if guard.advisory_process_pending():
+                        guard.set()
+                        guard.drain_advisory_process()
+            self.assertTrue(guard.is_set())
+            self.assertTrue(guard.status()["advisory_cleanup_unconfirmed"])
+            self.assertEqual(self.state()["state"],"RESERVED")
+        with self.guard() as restarted:
+            self.assertTrue(restarted.status()["advisory_cleanup_unconfirmed"])
+            self.assertEqual(self.state()["state"],"RESERVED")
+            with self.assertRaises(PermissionError):
+                restarted.resume()
+
     def test_cleanup_uncertainty_blocks_same_session_recovery(self):
         with self.guard() as guard:
             guard.resume()

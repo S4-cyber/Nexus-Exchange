@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 from types import MappingProxyType
 from .governor import Action, decide
-from .scout import _text, _timestamp, normalize
+from .scout import _text, _timestamp, normalize, _opportunity_key, MAX_EXCERPT, source_excerpt
 from .revenue_pathways import CHECKS
 from .sam_search import notice_url as sam_url
 from .ted_search import notice_url as ted_url
@@ -81,6 +81,15 @@ class ResultChangedError(ValueError):
     """The displayed result no longer matches the current archived observation."""
 
 
+def _notice_identity(source, notice):
+    if source == 'ted':
+        seq, year = notice.split('-')
+        return str(int(seq)) + '-' + year
+    if source in ('sam', 'canada'):
+        return notice.casefold()
+    return notice
+
+
 def _project(fmt,lead,hashes,truncated):
     if type(lead) is not dict or fmt not in SOURCES:
         raise ValueError("unknown lead source")
@@ -93,12 +102,7 @@ def _project(fmt,lead,hashes,truncated):
         raise ValueError("authority or cost claims forbidden in historical source records")
     if type(lead.get("research_candidate")) is not bool or type(truncated) is not bool:
         raise ValueError("invalid historical screening")
-    identity=notice
-    if source=="ted":
-        seq,year=notice.split("-")
-        identity=str(int(seq))+"-"+year
-    elif source in ("sam","canada"):
-        identity=notice.casefold()
+    identity=_notice_identity(source, notice)
     stamp=_timestamp(lead.get("retrieved_at"))
     deadline=lead.get("deadline")
     op=normalize(dict(source=source,external_id=identity,title=lead.get("title"),
@@ -132,6 +136,13 @@ def _project(fmt,lead,hashes,truncated):
         payload["award_metadata"]=award_metadata(lead.get("award_metadata"))
         if payload["award_metadata"]["recipient"]!=op.title:
             raise ValueError("award recipient mismatch")
+    if "source_description_excerpt" in lead:
+        if source not in ("canada", "uk_tender", "uk_contracts", "ted"):
+            raise ValueError("description excerpt not supported for this source")
+        excerpt=_text(lead["source_description_excerpt"],MAX_EXCERPT)
+        if source_excerpt(excerpt)!=excerpt:
+            raise ValueError("invalid source description excerpt")
+        payload["source_description_excerpt"]=excerpt
     codes=reported_codes(source,lead)
     if codes:
         payload["reported_codes"]=codes
@@ -215,6 +226,29 @@ class LeadStore:
     def __exit__(self,*exc):
         self.db.close()
 
+    def capacity_status(self, *, requires_receipt=False, halted=None):
+        """Bounded count-only preflight; not a reservation or integrity audit."""
+        _permit(halted)
+        if type(requires_receipt) is not bool:
+            raise ValueError("Explicit receipt requirement required.")
+        row = self.db.execute("""SELECT
+            (SELECT COUNT(*) FROM (SELECT 1 FROM main.scout_observations_v1 LIMIT ?))""",
+            (MAX_ROWS+1,)).fetchone()
+        used = row[0]
+        if not 0 <= used <= MAX_ROWS:
+            raise ValueError("Observation archive exceeds capacity.")
+        receipt_remaining = None
+        if requires_receipt:
+            from .discovery_history import MAX_RECEIPTS
+            count = self.db.execute("""SELECT COUNT(*) FROM
+                (SELECT 1 FROM main.scout_search_receipts_v1 LIMIT ?)""",
+                (MAX_RECEIPTS+1,)).fetchone()[0]
+            if not 0 <= count <= MAX_RECEIPTS:
+                raise ValueError("Search receipt archive exceeds capacity.")
+            receipt_remaining = MAX_RECEIPTS-count
+        return dict(observation_remaining=MAX_ROWS-used, receipt_remaining=receipt_remaining,
+                    full_batch_fits=MAX_ROWS-used>=MAX_BATCH)
+
     def record(self,report,*,now,halted=None,discovery=None,halt_check=None):
         _permit(halted)
         now=_now(now)
@@ -274,6 +308,26 @@ class LeadStore:
         matches = result["leads"]
         if not matches or matches[0]["observation_sha256"] != _digest(encoded):
             raise ResultChangedError("The selected result does not match the latest saved observation.")
+        return matches[0]
+
+    def resolve_notice(self, source, notice, *, now, profile=None, expected_observation_sha256=None, halted=None):
+        """Resolve an exact visible notice, optionally pinning a previously displayed observation."""
+        _permit(halted)
+        if type(source) is not str or type(notice) is not str:
+            raise ValueError("Invalid notice identity.")
+        link_for = next((link for provider, link in SOURCES.values() if provider == source), None)
+        if link_for is None:
+            raise ValueError("Unsupported notice source.")
+        link_for(notice)
+        if expected_observation_sha256 is not None and (type(expected_observation_sha256) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_observation_sha256)):
+            raise ValueError("Invalid observation pin.")
+        key = _opportunity_key(source, _notice_identity(source, notice))
+        matches = self.browse(now=now, source=source, lead_key=key, profile=profile, limit=1, halted=halted)["leads"]
+        if (len(matches) != 1 or matches[0]["notice_id"] != notice
+                or (expected_observation_sha256 is not None
+                    and matches[0]["observation_sha256"] != expected_observation_sha256)):
+            raise ResultChangedError("Notice changed or unavailable. Refresh Scout history.")
         return matches[0]
 
     def search_history(self,*,now,limit=100,halted=None):
@@ -348,7 +402,7 @@ class LeadStore:
                 continue
             if process_id is not None and p["ocid"]!=process_id:
                 continue
-            if needle not in " ".join((p["title"],p["notice_id"],p["source"])).casefold():
+            if needle not in " ".join((p["title"],p["notice_id"],p["source"],p.get("source_description_excerpt",""))).casefold():
                 continue
             reasons=list(p["blockers"])+["HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED"]
             stamp=_timestamp(p["retrieved_at"])

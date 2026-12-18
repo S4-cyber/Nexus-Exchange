@@ -38,8 +38,10 @@ class TransactionHistory:
         report = history_for(after, award_id=award_id)
         self._permit()
         if after != before:
-            # An already-started atomic save may finish during a cooperative halt.
-            self._vault.save(_KIND, after)
+            # Recheck after protection and staging, immediately before publication.
+            # A replacement already in progress may still finish during halt.
+            self._vault.save(_KIND, after, before_replace=self._permit)
+            self._permit()
         return report
 
     def read(self, *, award_id):
@@ -71,5 +73,6 @@ class TransactionHistory:
                       external_authority=False, execution_eligible=False)
         self._permit()
         if after != state:
-            self._vault.save(_KIND, after)
+            self._vault.save(_KIND, after, before_replace=self._permit)
+            self._permit()
         return report

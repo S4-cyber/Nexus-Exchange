@@ -51,6 +51,173 @@ class CouncilWorkspaceTests(unittest.TestCase):
         self.assertIn("UNVERIFIED LOCAL REVIEW",snapshot_text(snap))
         self.assertIn("0/17",snapshot_text(snap))
 
+    def test_scout_evidence_is_read_only_and_matches_current_inspection(self):
+        from nexus_exchange.council_scout import evidence_text
+        from offline_tripwire import forbid_python_network
+
+        paths = [self.directory / name for name in ("scout-leads.sqlite3", "owner-profile.sqlite3")]
+        before = [path.read_bytes() for path in paths]
+        with forbid_python_network():
+            report = self.workspace.scout_evidence()
+        self.action.assert_called_once_with("scout_evidence", self.key)
+        self.assertEqual([path.read_bytes() for path in paths], before)
+        self.assertFalse((self.directory / "council.sqlite3").exists())
+        self.assertEqual(report["snapshot"], self.workspace.inspect())
+        text = evidence_text(report)
+        lead = self.report["leads"][0]
+        for value in (lead["notice_id"], lead["source_url"], *self.report["page_sha256"],
+                      *lead["blockers"], "HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED",
+                      report["snapshot"]["context"]["observation_sha256"], "Next check — "):
+            self.assertIn(value, text)
+        for value in (lead["title"], sam.KEY, "REFERENCE_REQUIRED:", "ASSUMPTION_UNKNOWN:"):
+            self.assertNotIn(value, text)
+        self.assertFalse(report["dispatch_enabled"])
+        self.assertFalse(report["external_authority"])
+
+    def test_scout_age_and_closure_recomputed_without_new_attempt_or_mutating_history(self):
+        from nexus_exchange.council_scout import evidence_text
+        self.workspace.register()
+        audit = self.workspace.run_once()["snapshot"]
+        self.now += timedelta(hours=25)
+        report = self.workspace.scout_evidence()
+        self.assertEqual(report["snapshot"]["context"], audit["context"])
+        self.assertIn("OBSERVATION_STALE", report["blockers"])
+        self.assertIn("fresh, complete source", evidence_text(report))
+        self.now += timedelta(days=30)
+        later = self.workspace.scout_evidence()
+        self.assertIn("REPORTED_DEADLINE_PASSED", later["blockers"])
+        self.assertIn("open status", evidence_text(later))
+        self.assertIn("OBSERVATION_STALE", evidence_text(later))
+        history = self.workspace.history()
+        self.assertEqual(history["attempts_used"], 1)
+        self.assertEqual(history["attempts"][0]["audit"]["snapshot"]["snapshot_sha256"],
+                         audit["snapshot_sha256"])
+
+    def test_scout_scope_denies_before_and_after_facade(self):
+        self.busy = True
+        with self.assertRaises(PermissionError):
+            self.workspace.scout_evidence()
+        self.action.assert_not_called()
+        self.busy = False
+        def late_halt(*args):
+            report = self.guard.council_action(*args)
+            self.guard.set()
+            return report
+        self.action.side_effect = late_halt
+        with self.assertRaises(PermissionError):
+            self.workspace.scout_evidence()
+        with self.assertRaises(PermissionError):
+            self.guard.council_action("scout_evidence", self.key)
+        self.assertFalse((self.directory / "council.sqlite3").exists())
+
+    def test_scout_changed_scope_or_missing_archive_never_falls_back(self):
+        from copy import deepcopy
+        changed = deepcopy(self.report)
+        changed["leads"][0]["retrieved_at"] = (NOW + timedelta(seconds=1)).isoformat()
+        self.now += timedelta(seconds=2)
+        path = self.directory / "scout-leads.sqlite3"
+        with ScenarioEvidenceStore(path) as store:
+            store.record(changed, now=self.now, halted=False)
+        with self.assertRaises(ValueError):
+            self.workspace.scout_evidence()
+        path.unlink()
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            self.workspace.scout_evidence()
+        self.assertFalse(path.exists())
+
+    def test_scout_rejects_changed_report_even_for_same_task(self):
+        from copy import deepcopy
+        from nexus_exchange.lead_store import _digest, _json
+        report = self.workspace.scout_evidence()
+        for field, value in (("dispatch_enabled", 0), ("source_url", "https://example.org"),
+                             ("notice_id", "e"*32), ("page_sha256", []), ("ocid", "ocds-test"), ("collection_truncated", 1),
+                             ("blockers", report["blockers"][:-1]), ("instructions", "proceed")):
+            with self.subTest(field=field):
+                changed = deepcopy(report)
+                changed[field] = value
+                del changed["review_sha256"]
+                changed["review_sha256"] = _digest(_json(changed))
+                with self.assertRaises(ValueError):
+                    CouncilWorkspace(self.key, action=lambda *_: changed,
+                                     blocked_check=lambda: False).scout_evidence()
+        for field, value in (("page_sha256", ["1"*64]), ("collection_truncated", True)):
+            with self.subTest(field=field):
+                changed = dict(report, **{field: value})
+                with self.assertRaises(ValueError):
+                    CouncilWorkspace(self.key, action=lambda *_: changed,
+                                     blocked_check=lambda: False).scout_evidence()
+
+    def test_scout_evidence_all_provider_identities_and_guidance(self):
+        import test_canada_search as canada
+        import test_cf_search as cf
+        import test_fts_search as fts
+        import test_ted_search as ted
+        import test_usaspending_search as spending
+        from nexus_exchange.council_scout import evidence_text
+        from offline_tripwire import forbid_python_network
+        samples = [
+            (ted, (200, ted.page([ted.notice()])), "each lot"),
+            (canada, (200, canada.dataset([canada.notice()]), canada.MODIFIED), "time zone"),
+            (cf, (200, cf.page([cf.release()])), "source preferences"),
+            (fts, (200, fts.page([fts.release()])), "original posting"),
+            (spending, (200, spending.page([spending.award()])), "separate open notice"),
+        ]
+        with forbid_python_network():
+            for provider, response, guidance in samples:
+                with self.subTest(provider=provider.__name__):
+                    raw = provider.search(provider.QUERY, approved=True, clock=lambda: NOW,
+                                          halt_check=lambda: False, transport=Mock(return_value=response))
+                    with ScenarioEvidenceStore(self.directory/"scout-leads.sqlite3") as store:
+                        store.record(raw, now=NOW, halted=False)
+                        lead = store.resolve_result(raw, 0, profile=self.declared, now=NOW, halted=False)
+                        key = store.save(context_for(lead), scenario(), plan(), profile=self.declared,
+                                         now=NOW, halted=False)
+                    report = CouncilWorkspace(key, action=self.action, blocked_check=lambda: False).scout_evidence()
+                    self.assertEqual(report["blockers"], lead["blockers"])
+                    self.assertEqual(report["page_sha256"], raw["page_sha256"])
+                    self.assertEqual(report["source_url"], lead["source_url"])
+                    self.assertEqual(report["snapshot"]["context"], context_for(lead))
+                    text = evidence_text(report)
+                    self.assertIn(guidance, text.splitlines()[1])
+                    if provider in (cf, fts):
+                        self.assertIn("Process ID: " + lead["ocid"], text)
+                        self.assertIn("Release UTC: " + lead["release_date"], text)
+                    else:
+                        self.assertNotIn("Process ID:", text)
+        self.assertFalse((self.directory / "council.sqlite3").exists())
+
+    def test_scout_capped_collection_and_excluded_profile_are_explicit(self):
+        raw = dict(self.report, truncated=True)
+        raw["leads"] = [dict(self.report["leads"][0], notice_id="b"*32,
+                             source_url=sam_search.notice_url("b"*32))]
+        with ScenarioEvidenceStore(self.directory/"scout-leads.sqlite3") as store:
+            store.record(raw, now=NOW, halted=False)
+            lead = store.resolve_result(raw, 0, profile=self.declared, now=NOW, halted=False)
+            key = store.save(context_for(lead), scenario(), plan(), profile=self.declared,
+                             now=NOW, halted=False)
+        from nexus_exchange.council_scout import evidence_text
+        report = self.guard.council_action("scout_evidence", key)
+        self.assertEqual(report["snapshot"]["source_hold"], "SOURCE_REVIEW_REQUIRED")
+        self.assertIn("Collection truncated", evidence_text(report))
+        self.assertIn("missing results", evidence_text(report).splitlines()[1])
+        with ProfileStore(self.directory/"owner-profile.sqlite3") as store:
+            store.save(profile(hours_per_week=30), halted=False)
+        with self.assertRaises(ValueError):
+            self.workspace.scout_evidence()
+
+    def test_scout_cannot_drop_reassessed_holds_or_add_model_reasons(self):
+        from nexus_exchange.lead_store import _digest, _json
+        self.now += timedelta(hours=25)
+        report = self.workspace.scout_evidence()
+        self.assertEqual(report["blockers"][-1], "OBSERVATION_STALE")
+        for holds in (report["blockers"][:-1], list(report["snapshot"]["reasons"])):
+            changed = dict(report, blockers=holds)
+            del changed["review_sha256"]
+            changed["review_sha256"] = _digest(_json(changed))
+            with self.assertRaises(ValueError):
+                CouncilWorkspace(self.key, action=lambda *_: changed,
+                                 blocked_check=lambda: False).scout_evidence()
+
     def test_explicit_register_review_and_historical_display(self):
         registered=self.workspace.register()
         self.assertEqual(registered["attempts_used"],0)

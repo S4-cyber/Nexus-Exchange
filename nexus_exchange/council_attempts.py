@@ -189,6 +189,22 @@ class CouncilAttemptStore:
         # without calling any research/dispatch permission gate.
         self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
+            # Unqualified SQLite names resolve to temp before main. Never
+            # admit an alternate ledger or audit relation in this connection.
+            if self.db.execute("""SELECT 1 FROM temp.sqlite_master
+                    WHERE type IN ('table','view') AND lower(name) IN
+                    ('council_attempts_v1','council_review_audit_v1') LIMIT 1""").fetchone() is not None:
+                raise ValueError("temporary Council ledger shadow")
+            # A disk ledger must retain rollback and power-loss protection.
+            # Do not silently repair a caller's connection configuration.
+            journal=self.db.execute("PRAGMA main.journal_mode").fetchone()[0]
+            sync=self.db.execute("PRAGMA main.synchronous").fetchone()[0]
+            main_file=next((row[2] for row in self.db.execute("PRAGMA database_list")
+                            if row[1]=="main"),None)
+            if (main_file is None or sync not in (2,3)
+                    or journal not in ("delete","truncate","persist","wal","memory")
+                    or (main_file and journal=="memory")):
+                raise ValueError("unsafe Council ledger durability configuration")
             yield
             self.db.execute("COMMIT")
         except BaseException:
@@ -235,11 +251,17 @@ class CouncilAttemptStore:
         digest=_digest(payload)
         _decode(record["task_id"],payload,digest)
         if new:
-            self.db.execute("INSERT INTO council_attempts_v1 VALUES (?,?,?)",
-                            (record["task_id"],payload,digest))
+            cursor=self.db.execute("INSERT INTO council_attempts_v1 VALUES (?,?,?)",
+                                   (record["task_id"],payload,digest))
         else:
-            self.db.execute("UPDATE council_attempts_v1 SET payload=?,digest=? WHERE task_id=?",
-                            (payload,digest,record["task_id"]))
+            cursor=self.db.execute("UPDATE council_attempts_v1 SET payload=?,digest=? WHERE task_id=?",
+                                   (payload,digest,record["task_id"]))
+        if cursor.rowcount!=1:
+            raise ValueError("Council task write did not affect exactly one row")
+        # Verify the persisted task and its audit relationships before the
+        # enclosing transaction can report a reservation or completion.
+        if self._require(record["task_id"])!=record:
+            raise ValueError("Council task write read-back mismatch")
 
     @staticmethod
     def _clock(record,now):

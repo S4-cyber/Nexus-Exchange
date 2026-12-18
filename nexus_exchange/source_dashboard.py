@@ -23,6 +23,53 @@ STAGE_NAMES = {
 }
 
 
+def latest_source_stages(rows, labels):
+    """Newest validated per-source stage row, never a finding or foreign task."""
+    if any(row[0] == HOLD_KEY for row in rows):
+        return {}
+    latest = {}
+    for row in rows:
+        key, state, title, _, _ = row
+        run, sep, source = key.partition("/")
+        if (sep and source in labels and re.fullmatch(r"[0-9a-f]{32}", run)
+                and title == labels[source] and state in STAGE_NAMES):
+            latest.setdefault(source, row)
+    return latest
+
+
+def source_status_hint(source, stages, labels, available):
+    """Retained local diagnostic, with explicit fallback for missing detail."""
+    name = TILE_NAMES.get(source, labels[source])
+    if not available:
+        return name + ": Source activity unavailable. Review Reports or local storage."
+    row = stages.get(source)
+    if row is None:
+        return name + ": No search recorded. Choose Engage to start enabled research."
+    _, state, _, detail, stamp = row
+    message = (name + " · " + STAGE_NAMES[state] + " · " + stamp[:16].replace("T", " ") +
+               " UTC\n" + (detail or "No further detail recorded. Review the latest cycle in Reports."))
+    if state == "Needs attention":
+        message += " The tile count is retained findings, not new results from this failed search."
+    return message
+
+
+def finding_identity(row, labels):
+    """Resolve the exact source and notice ID from a validated activity finding."""
+    if not row or len(row) != 5 or row[1] != "Finding":
+        return None
+    key, _, _, detail, _ = row
+    first = detail.split("\n", 1)[0]
+    for candidate, label in labels.items():
+        prefix = label + " · "
+        if first.startswith(prefix):
+            notice = first[len(prefix):]
+            expected = "finding-" + sha256((candidate + "\0" + notice).encode()).hexdigest()
+            if notice and key == expected:
+                return candidate, notice
+            break
+    return None
+
+
 def project_sources(rows, labels):
     """Partition a newest-first, validated activity snapshot without new I/O.
 
@@ -32,43 +79,34 @@ def project_sources(rows, labels):
     groups = {source: [] for source in labels}
     if any(row[0] == HOLD_KEY for row in rows):
         return groups, {}, False, 0
-    states, seen, omitted = {}, set(), 0
+    states = {source: row[1] for source, row in latest_source_stages(rows, labels).items()}
+    seen, omitted = set(), 0
     for row in rows:
         key, state, title, detail, _ = row
         if state == "Finding":
-            first = detail.split("\n", 1)[0]
-            source = None
-            for candidate, label in labels.items():
-                prefix = label + " · "
-                if first.startswith(prefix):
-                    notice = first[len(prefix):]
-                    expected = "finding-" + sha256((candidate + "\0" + notice).encode()).hexdigest()
-                    if notice and key == expected:
-                        source = candidate
-                    break
-            if source is None:
+            identity = finding_identity(row, labels)
+            if identity is None:
                 omitted += 1
             elif key not in seen:
-                groups[source].append(row)
+                groups[identity[0]].append(row)
                 seen.add(key)
-        else:
-            run, sep, source = key.partition("/")
-            if (sep and source in labels and re.fullmatch(r"[0-9a-f]{32}", run)
-                    and title == labels[source] and state in STAGE_NAMES):
-                states.setdefault(source, state)
     return groups, states, True, omitted
 
 
 class SourceDashboard:
     """One in-place source selector above the existing searchable activity view."""
-    def __init__(self, parent, labels, *, activity_factory, on_browse):
+    def __init__(self, parent, labels, *, activity_factory, on_browse, on_notice=None):
         import tkinter as tk
         from tkinter import ttk
         self.labels = dict(labels)
         self.on_browse = on_browse
+        self.on_notice = on_notice
         self.selected_source = None
         self.groups, self.stages, self.available, self.omitted = project_sources([], self.labels)
         self.full = []
+        self.stage_rows = {}
+        self.hover_source = None
+        self.focus_source = None
         self.tiles = {}
         root = parent.winfo_toplevel()
         install_source_style(root.nametowidget("."), ttk.Style(root))
@@ -81,6 +119,10 @@ class SourceDashboard:
                                 image=self.icons[source], compound="left",
                                 command=lambda s=source: self.select(s))
             self.tiles[source] = button
+            button.bind("<Enter>", lambda event, s=source: self.set_hint_source("hover_source", s), add="+")
+            button.bind("<Leave>", lambda event: self.set_hint_source("hover_source", None), add="+")
+            button.bind("<FocusIn>", lambda event, s=source: self.set_hint_source("focus_source", s), add="+")
+            button.bind("<FocusOut>", lambda event: self.set_hint_source("focus_source", None), add="+")
         self.tile_layout = AdaptiveTileGrid(grid, self.tiles.values())
         self.hint = ttk.Label(parent, justify="left", wraplength=450)
         self.hint.pack(fill="x", pady=(0, 2))
@@ -93,10 +135,14 @@ class SourceDashboard:
         self.back = ttk.Button(self.bar, text="Back to tasks", command=lambda: self.select(None))
         self.browse = ttk.Button(self.bar, text="Browse saved notices", command=self.open_saved)
         self.activity = activity_factory(parent)
+        if self.on_notice is not None:
+            self.activity.tree.bind("<Double-1>", self.open_clicked, add="+")
+            self.activity.tree.bind("<Return>", lambda event: self.open_finding(), add="+")
         self.render()
 
     def display(self, source_rows, full_rows):
         self.groups, self.stages, self.available, self.omitted = project_sources(source_rows, self.labels)
+        self.stage_rows = latest_source_stages(source_rows, self.labels)
         self.full = full_rows
         self.render()
 
@@ -116,6 +162,39 @@ class SourceDashboard:
         if self.selected_source is not None:
             self.on_browse(self.selected_source)
 
+    def open_clicked(self, event):
+        tree = self.activity.tree
+        if tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            self.open_finding(tree.identify_row(event.y))
+
+    def open_finding(self, iid=None):
+        if self.on_notice is None or not self.available:
+            return
+        if iid is None:
+            selection = self.activity.tree.selection()
+            iid = selection[0] if selection else ""
+        row = self.activity.visible.get(iid)
+        identity = finding_identity(row, self.labels)
+        if identity is not None and identity[0] == self.selected_source:
+            self.on_notice(*identity)
+
+    def set_hint_source(self, attribute, source):
+        setattr(self, attribute, source)
+        self.render_hint()
+
+    def render_hint(self):
+        source = self.hover_source or self.focus_source or self.selected_source
+        if source is not None:
+            message = source_status_hint(source, self.stage_rows, self.labels, self.available)
+        elif not self.available:
+            message = "Source activity unavailable — no counts inferred. Review Reports or local storage."
+        else:
+            message = ("Counts are retained findings, not verified open jobs. "
+                       "Hover or focus a source for its latest status; select to inspect notices. Double-click a finding for details.")
+            if self.omitted:
+                message += f" {self.omitted} unclassified findings remain in Reports."
+        self.hint.configure(text=message)
+
     def render(self):
         for source, button in self.tiles.items():
             name = TILE_NAMES.get(source, self.labels[source])
@@ -127,12 +206,7 @@ class SourceDashboard:
             button.configure(text=name + "\n" + value)
             button.state(["selected"] if source == self.selected_source else ["!selected"])
         self.tile_layout.refresh()
-        message = "Counts are retained findings, not verified open jobs. Select a source to inspect its list."
-        if not self.available:
-            message = "Source activity unavailable — no counts inferred. Review Reports or local storage."
-        elif self.omitted:
-            message += f" {self.omitted} unclassified findings remain in Reports."
-        self.hint.configure(text=message)
+        self.render_hint()
         if self.selected_source is None:
             self.heading.configure(text="Tasks and work")
             self.back.pack_forget()

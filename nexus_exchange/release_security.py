@@ -17,9 +17,9 @@ import stat
 import sys
 import unicodedata
 
+from .preview_security import MAX_SOURCE_BYTES, MAX_SOURCE_FILES, MAX_TOTAL_SOURCE_BYTES
+
 FORMAT="nexus-release-security-inventory-v1"
-MAX_SOURCE_BYTES=512*1024
-MAX_SOURCE_FILES=256
 MAX_DIST=128
 MAX_REPORT_BYTES=256*1024
 ADAPTERS={"sam_search","ted_search","fts_search","canada_search","usaspending_search",
@@ -96,6 +96,23 @@ def scan_source(path,raw):
     def finding(code,line):
         findings.add((code,line))
 
+    # Admit only this exact, read-only candidate, not general socket access.
+    # Normalize checkout line endings for Windows; any other source change
+    # requires a new explicit review of the connector and its pin.
+    loopback_path = path == "nexus_exchange/ollama_loopback.py"
+    loopback_pinned = loopback_path and _hash(raw.replace(b"\r\n", b"\n")) == (
+        "4f5b349b913e1a8740daf328d593cc379ea99b442d08c57db248faaa2cc7db23")
+    if loopback_path and not loopback_pinned:
+        finding("LOOPBACK_CONNECTOR_REVIEW_REQUIRED",1)
+
+    # The consent watchdog only shuts down its accepted loopback socket.
+    # Pin the reviewed callback source; do not grant the module general socket access.
+    callback_path = path == "nexus_exchange/consent_callback.py"
+    callback_pinned = callback_path and _hash(raw.replace(b"\r\n", b"\n")) == (
+        "0194b04f686752ed356303ad703c2b6b58c3e6032c2af4a017619566cc8e605e")
+    if callback_path and not callback_pinned:
+        finding("CONSENT_CALLBACK_REVIEW_REQUIRED",1)
+
     for node in ast.walk(tree):
         if isinstance(node,ast.Import):
             declarations=[(alias.name,alias.asname or alias.name.split(".")[0],
@@ -121,7 +138,11 @@ def scan_source(path,raw):
                 allowed=allowed or (imported=="webbrowser" and path=="desktop.py")
                 allowed = allowed or (imported == "http.client" and path == "nexus_exchange/account_providers.py")
                 allowed = allowed or (imported == "urllib.request" and path == "nexus_exchange/public_feeds.py")
-                allowed = allowed or (imported == "http.server" and path == "nexus_exchange/consent_callback.py")
+                allowed = allowed or (callback_pinned and imported == "http.server"
+                                      and resolved in ("http.server.BaseHTTPRequestHandler", "http.server.HTTPServer"))
+                allowed = allowed or (callback_pinned and imported == "socket"
+                                      and resolved == "socket.SHUT_RDWR")
+                allowed = allowed or (loopback_pinned and imported == "socket" and resolved == "socket")
                 if not allowed:
                     finding("NETWORK_IMPORT_OUTSIDE_REVIEWED_SURFACE",node.lineno)
 
@@ -179,7 +200,14 @@ def scan_tree(root):
     paths=[root/"desktop.py"]+sorted(package.glob("*.py"))
     if not 2<=len(paths)<=MAX_SOURCE_FILES:
         raise ValueError("application source inventory outside bounds")
-    rows=[scan_source(p.relative_to(root).as_posix(),_source(p)) for p in paths]
+    rows=[]
+    total_source_bytes=0
+    for p in paths:
+        raw=_source(p)
+        total_source_bytes+=len(raw)
+        if total_source_bytes>MAX_TOTAL_SOURCE_BYTES:
+            raise ValueError("aggregate source size exceeds audit bound")
+        rows.append(scan_source(p.relative_to(root).as_posix(),raw))
     payload=dict(format="nexus-source-tripwires-v1",source_files=len(rows),
         files=rows,findings_count=sum(len(row["findings"]) for row in rows),
         scope="APPLICATION_PYTHON_SOURCE_ONLY",**dict.fromkeys(_FLAGS,False))

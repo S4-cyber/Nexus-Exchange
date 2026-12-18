@@ -105,6 +105,13 @@ class CouncilWorkspace:
     def inspect(self):
         return self._snapshot(self._call("inspect"))
 
+    def scout_evidence(self):
+        from .council_scout import validate_evidence
+        result = validate_evidence(self._call("scout_evidence"))
+        self._snapshot(result["snapshot"])
+        self._permit()
+        return result
+
     def context(self,level):
         """Fresh, bounded local context; does not register or consume an attempt."""
         self._permit()
@@ -319,6 +326,24 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
             error(exc)
             return None
 
+    def show_scout_evidence():
+        nonlocal has_data
+        from .council_scout import evidence_text
+        overview.clear()
+        write(current, "")
+        try:
+            report = workspace.scout_evidence()
+            text = evidence_text(report)
+            workspace._permit()
+            write(current, text)
+            overview.display(report["snapshot"])
+            has_data = True
+            tabs.select(local)
+            return report
+        except (ValueError, PermissionError, OSError, sqlite3.Error, RuntimeError) as exc:
+            error(exc)
+            return None
+
     def show_context(level):
         nonlocal has_data
         overview.clear()
@@ -466,6 +491,8 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
     ttk.Label(context_controls,text="Fresh local context:").pack(side="left",padx=4)
     ttk.Button(context_controls,text="Advisory attempt status",command=show_advisory_status).pack(side="right",padx=3)
     ttk.Button(controls,text="Run synthetic advisory",command=launch_advisory).pack(side="right",padx=4)
+    scout_button = ttk.Button(context_controls, text="Scout evidence", command=show_scout_evidence)
+    scout_button.pack(side="left", padx=3)
     for level in LEVELS:
         ttk.Button(context_controls,text=level.title(),command=lambda chosen=level:show_context(chosen)).pack(side="left",padx=3)
     tree.bind("<<TreeviewSelect>>",display)
@@ -477,6 +504,13 @@ def open_council_window(parent,*,plan_id,action,blocked_check,smoke=False):
             raise RuntimeError("Council GUI initial inspection failed")
         if overview.values[2].cget("text")!="0 independently verified":
             raise RuntimeError("Council GUI local overview missing")
+        scout_button.invoke()
+        view = current.get("1.0", "end")
+        if (not view.startswith("SCOUT EVIDENCE") or "Next check — " not in view
+                or initial["context"]["observation_sha256"] not in view
+                or "OWNER_APPROVAL_REQUIRED" not in view or str(current["state"]) != "disabled"
+                or str(attempt_button["state"]) != "disabled"):
+            raise RuntimeError("Council Scout evidence did not preserve the saved observation and holds")
         budget=show_advisory_status()
         if any(label.cget("text") for label in overview.values):
             raise RuntimeError("Council GUI advisory budget retained stale overview")

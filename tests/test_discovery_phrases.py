@@ -1,6 +1,8 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from nexus_exchange.discovery_phrases import choose_phrase, phrases_for, valid_historical_phrase
+from nexus_exchange.discovery_phrases import (choose_phrase, phrases_for, valid_historical_phrase,
+    canada_title_match, ted_starter_scope)
 
 
 class DiscoveryPhraseTests(unittest.TestCase):
@@ -27,6 +29,26 @@ class DiscoveryPhraseTests(unittest.TestCase):
                         self.assertFalse(valid_historical_phrase(capability, other_alternate))
                         with self.assertRaises(ValueError):
                             choose_phrase(capability, other_alternate)
+
+    def test_native_canada_title_normalization_and_broader_terms(self):
+        for english, french in (("Data-migration services", ""), ("", "SOUTIEN ADMINISTRATIF"),
+                                ("", "Saisie de donnees"), ("IT services", ""),
+                                ("", "Systèmes d’information")):
+            self.assertTrue(canada_title_match(english, french), (english, french))
+        self.assertFalse(canada_title_match("Road repair", "Travaux routiers"))
+
+    def test_ted_rotation_covers_each_date_band_and_classification(self):
+        now = datetime(2026, 12, 13, 0, tzinfo=timezone.utc)
+        prefixes = ["72", "79"]
+        seen = set()
+        for hour in range(10):
+            stamp = now + timedelta(hours=hour)
+            prefix, start, end = ted_starter_scope(stamp, prefixes)
+            seen.add((prefix, (stamp.date()-end).days, (stamp.date()-start).days))
+            self.assertLessEqual((end-start).days, 31)
+        self.assertEqual(seen, {(p, a, b) for p in prefixes
+            for a,b in ((0,6),(7,13),(14,20),(21,30),(31,60))})
+        self.assertEqual(prefixes, ["72", "79"])
 
     def test_unknown_capability_and_bad_history(self):
         for capability in (None, [], 'unknown'):

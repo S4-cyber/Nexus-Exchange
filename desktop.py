@@ -11,6 +11,8 @@ from nexus_exchange.engagement_reports import EngagementReports
 from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequired, finding_row,
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
+from nexus_exchange.scout import render_notice
+from nexus_exchange.research_queue import next_check, research_queue
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -25,6 +27,7 @@ from nexus_exchange.event_store import EventStore
 from nexus_exchange.runtime_guard import RuntimeGuard
 from nexus_exchange.lead_store import LeadStore, ResultChangedError, SOURCES as LEAD_FORMATS
 from nexus_exchange.owner_profile import ProfileChangedError, ProfileStore, PROFILE_SOURCES, profile_revision
+from nexus_exchange.discovery_phrases import PUBLIC_SOURCES, CPV_PREFIXES, starter_profile
 from nexus_exchange.checklist_store import ChecklistStore, context_for
 from nexus_exchange.scenario_workspace import open_scenario_window
 from nexus_exchange.operator_workspace import open_operator_window
@@ -34,11 +37,11 @@ from nexus_exchange.atlas_workspace import open_atlas_window
 from nexus_exchange.atlas_sec_dispatch import SecTaskDispatcher
 from nexus_exchange.scout_discovery import SOURCE_LABELS, open_discovery_window, load_profile, resolve_query, execute_discovery
 from nexus_exchange.evidence import fingerprint, verify_reference, EvidenceError
-from nexus_exchange.opportunity_archive import OpportunityArchive
+from nexus_exchange.opportunity_archive import OpportunityArchive, capacity_message, rollover_message
 from datetime import datetime, timezone, timedelta
 from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
-from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file
+from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file, inspect_scenario_files
 from nexus_exchange.prepared_manifest import export_prepared_manifest
 from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment
@@ -47,7 +50,7 @@ from nexus_exchange.sam_search import Query, search as search_sam, SearchError, 
 from nexus_exchange.ted_search import TedQuery, search as search_ted, notice_url as ted_notice_url
 from nexus_exchange.fts_search import FtsQuery, search as search_fts, notice_url as fts_notice_url
 from nexus_exchange.cf_search import CfQuery, search as search_cf, notice_url as cf_notice_url
-from nexus_exchange.canada_search import CanadaQuery, search as search_canada, notice_url as canada_notice_url
+from nexus_exchange.canada_search import CanadaStarterQuery, search as search_canada, notice_url as canada_notice_url
 from nexus_exchange.usaspending_search import SpendingQuery, search as search_spending, award_url
 
 def demo(*, halted=False):
@@ -113,6 +116,8 @@ def archive_report(path, *, now, query=""):
     rows = []
     seen = set()
     with OpportunityArchive.open_read_only(Path(path).absolute()) as archive:
+        capacity = archive.capacity()
+        rollover = archive.rollover_inventory()
         for item in archive.recent(now=now, limit=100):
             o = item.observation.opportunity
             latest = o.key not in seen
@@ -120,14 +125,34 @@ def archive_report(path, *, now, query=""):
             if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
                 continue
             pin = archive.match_latest_observation(item.observation, now=now) if latest else None
+            # A filtered view must never promote a superseded observation.
+            holds = list(item.screening.reasons)
+            if not latest:
+                holds.append("SUPERSEDED_ARCHIVE_OBSERVATION")
             rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
                 external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
                 retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
                 currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
                 eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
+                research_queue=research_queue(holds),
                 archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
-        evaluated_at=now.isoformat(), search_scope="Newest 100 observations", rows=rows)
+        evaluated_at=now.isoformat(), search_scope="Newest 100 observations",
+        capacity=capacity, rollover_inventory=rollover, rows=rows)
+
+def saved_notice_text(row):
+    """Keep every hold visible even if the first check ends the current review."""
+    return "\n".join((next_check(row["blockers"]),
+                      "Verification blockers: " + ", ".join(row["blockers"]),
+                      "", render_notice(row)))
+
+
+def archive_check_text(row):
+    """Display the check from this exact archive snapshot, including filtered views."""
+    reasons = ", ".join(row["reasons"]) or "None recorded"
+    return ("Next check — " + row["research_queue"][0]["instruction"]
+            + "\nScreening reasons: " + reasons)
+
 
 def export_report(path, report):
     Path(path).write_text(json.dumps(report,ensure_ascii=True,indent=2),encoding="utf-8")
@@ -247,13 +272,14 @@ def main(*, data_directory=None, gui_smoke=False):
         return row
 
     heading(home, "Scout overview")
-    ttk.Label(home, text="Engage runs Scout every hour while this window is open.",
+    ttk.Label(home, text="Engage uses built-in EU, UK and Canada public-search presets (or your saved sources), then repeats hourly. Saved findings remain available.",
               wraplength=440, justify="left").pack(anchor="w", pady=(0, 7))
     home_actions = action_row(home)
     cycle_status = ttk.Label(home, wraplength=490, justify="left")
     cycle_status.pack(anchor="w", pady=(0, 6))
     home_sources = SourceDashboard(home, SOURCE_LABELS, activity_factory=ActivityPanel,
-                                   on_browse=lambda source: browse_leads(initial_source=source))
+                                   on_browse=lambda source: browse_leads(initial_source=source),
+                                    on_notice=lambda source, notice: open_home_notice(source, notice))
     home_live = home_sources.activity
     def open_work_folder(name):
         try:
@@ -337,6 +363,7 @@ def main(*, data_directory=None, gui_smoke=False):
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
         preparer.configure(state="disabled")
+        reference_inspector.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         scenario_report = None
@@ -373,7 +400,7 @@ def main(*, data_directory=None, gui_smoke=False):
                     manifest_exporter.configure(state="normal")
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
-                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nHistorical observation; source assertions are unverified.\n")
+                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\n{next_check(item.screening.reasons)}\nHistorical observation; source assertions are unverified.\n")
         except Exception as exc:
             output.insert("end",f"Task failed: {str(exc) if type(exc) is SearchError else type(exc).__name__}")
         finally:
@@ -385,6 +412,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 importer.configure(state="normal")
                 simulator.configure(state="normal")
                 preparer.configure(state="normal")
+                reference_inspector.configure(state="normal")
                 for button in diagnostic_buttons:
                     button.configure(state="normal")
     def show_halted(message):
@@ -412,6 +440,7 @@ def main(*, data_directory=None, gui_smoke=False):
         importer.configure(state="disabled")
         simulator.configure(state="disabled")
         preparer.configure(state="disabled")
+        reference_inspector.configure(state="disabled")
         for button in diagnostic_buttons:
             button.configure(state="disabled")
         halt_status.configure(text=message)
@@ -452,7 +481,7 @@ def main(*, data_directory=None, gui_smoke=False):
         scenario_report=None
         exporter.configure(state="disabled")
         manifest_exporter.configure(state="disabled")
-        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
+        for button in (launch,importer,simulator,preparer,reference_inspector,*diagnostic_buttons):
             button.configure(state="disabled")
         show_result_panel()
         output.configure(state="normal")
@@ -486,7 +515,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — advisory result withheld; review recovery before explicit resume.")
         else:
-            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,reference_inspector,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Synthetic advisory completed — commercial actions disabled.")
 
@@ -552,7 +581,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 output.insert("end","Scout diagnostic blocked.")
                 output.configure(state="disabled")
             return False
-        for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
+        for button in (launch,importer,simulator,preparer,reference_inspector,*diagnostic_buttons):
             button.configure(state="disabled")
         diagnostic_activity = uuid4().hex
         mark_activity(diagnostic_activity, "Local Scout diagnostic", "Engaged", "Running the selected offline fixture.")
@@ -587,7 +616,7 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             show_halted("HALTED — Scout diagnostic drained; explicit offline resume required.")
         else:
-            for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
+            for button in (launch,importer,simulator,preparer,reference_inspector,*diagnostic_buttons):
                 button.configure(state="normal")
             halt_status.configure(text="Offline ready — commercial actions disabled")
     def recover_council():
@@ -630,6 +659,7 @@ def main(*, data_directory=None, gui_smoke=False):
         importer.configure(state="normal")
         simulator.configure(state="normal")
         preparer.configure(state="normal")
+        reference_inspector.configure(state="normal")
         for button in diagnostic_buttons:
             button.configure(state="normal")
         halt_status.configure(text="Offline ready — commercial actions disabled")
@@ -655,6 +685,17 @@ def main(*, data_directory=None, gui_smoke=False):
         if path:
             run(partial(prepare_scenario_file, path, directory / "archive.sqlite3"),
                 target="Prepare offline V4 deal scenario", scenario=True)
+    def inspect_references():
+        if stop.is_set() or busy():
+            return
+        paths = filedialog.askopenfilenames(parent=root,
+            title="Select scenario manifests, prepared bundles or reports",
+            filetypes=[("Scenario reference JSON", "*.json")])
+        if not paths or stop.is_set() or busy():
+            return
+        run(partial(inspect_scenario_files, paths, directory / "archive.sqlite3",
+                    halt_check=stop.is_set),
+            target="Selected historical reference inventory", scenario=True)
     def export_scenario():
         if scenario_report is None or stop.is_set():
             return
@@ -703,8 +744,12 @@ def main(*, data_directory=None, gui_smoke=False):
         count = sum(lead["research_candidate"] for lead in report["leads"])
         ttk.Label(content,text=f"{report['returned']} notices | {count} research candidates | {report['requests']} requests").pack(pady=6)
         ttk.Label(content,text="No lead is approved for execution. Unknown cash exposure blocks Genesis.",wraplength=1000).pack()
+        if source_format == "nexus-canada-research-v1":
+            scanned, matched = report.get("source_row_count"), report.get("reported_total")
+            if type(scanned) is int and type(matched) is int and 0 <= matched <= scanned:
+                ttk.Label(content,text=engagement.source_coverage_detail("canada",report),wraplength=950).pack()
         if report.get("truncated"):
-            ttk.Label(content,text="Search capped by request budget; additional notices not retrieved.").pack()
+            ttk.Label(content,text="Search capped by request or result budget; coverage incomplete.").pack()
         if source_format=="nexus-usaspending-research-v1":
             ttk.Label(content,text="Historical prime awards, NOT open subcontracting offers. Verify actual demand.").pack()
         if source_format=="nexus-canada-research-v1":
@@ -745,11 +790,11 @@ def main(*, data_directory=None, gui_smoke=False):
                                "This search returned no notices. In Research, open Plan a search to try a different service or source.")
             else:
                 lead = leads[index]
-                lines=[lead["title"],"Notice ID: "+lead["notice_id"],
+                lines=[next_check(lead["blockers"]), lead["title"],"Notice ID: "+lead["notice_id"],
                     "Source: "+lead["source_url"],"Blockers: "+", ".join(lead["blockers"]),
                     "", "TO DO — evidence required"]
                 if "award_metadata" in lead:
-                    lines[3:3]=[f"{k}: {v or 'Unknown'}" for k,v in lead["award_metadata"].items()]
+                    lines[4:4]=[f"{k}: {v or 'Unknown'}" for k,v in lead["award_metadata"].items()]
                 lines.extend("[ ] "+task["instruction"] for task in lead["todo"])
                 details.insert("end","\n".join(lines))
             details.configure(state="disabled")
@@ -957,18 +1002,9 @@ def main(*, data_directory=None, gui_smoke=False):
             if stop.is_set() or busy():
                 write_details("Halted or busy. Resume or finish the current task first.")
                 return
-            keyword=simpledialog.askstring("CanadaBuys public search",
-                "Filter open tender titles by keyword (no personal data).",initialvalue="software",parent=window)
-            if keyword is None:
-                return
-            request=CanadaQuery(keyword)
-            try:
-                request.validated()
-            except ValueError:
-                write_details("Enter a keyword of 3–120 characters.")
-                return
+            request=CanadaStarterQuery(include_general=True)
             if not messagebox.askyesno("Authorize one CanadaBuys download",
-                    "Download the official daily open tender dataset? One read-only request, up to 32 MiB. No account, bid or spending.",
+                    "Download the official daily open tender dataset, prioritize bilingual service matches and include other reported-open tenders? One read-only request, up to 32 MiB. No account, bid or spending.",
                     parent=window):
                 return
             def work(*,halted):
@@ -1266,7 +1302,7 @@ def main(*, data_directory=None, gui_smoke=False):
         for i, (source, flag) in enumerate(flags.items()):
             ttk.Checkbutton(source_box, text=SOURCE_LABELS[source], variable=flag).grid(
                 row=i//2, column=i%2, sticky="w", padx=4, pady=2)
-        ttk.Label(basics, text="SAM.gov asks for your API key when you run a search. EU TED and UK Contracts Finder use the CPV codes you enter under Budget and filters.",
+        ttk.Label(basics, text="Save a SAM.gov public API key in Accounts for automatic discovery. Manual searches ask for a key. EU TED and UK Contracts Finder use the CPV codes under Budget and filters.",
                   wraplength=500, justify="left").pack(anchor="w", pady=4)
         fields = (("Operating pathway", "mode"), ("Planning budget in USD", "budget"),
                   ("NAICS industry codes (6 digits)", "naics"), ("CPV procurement codes (2–8 digits)", "cpv"),
@@ -1283,7 +1319,7 @@ def main(*, data_directory=None, gui_smoke=False):
             return [v.strip() for v in values[key].get().split(",") if v.strip()]
         def populate(profile):
             if profile is None:
-                profile=dict(mode="genesis",budget="0",hours_per_week=0,naics=[],cpv=[],keywords=[],sources=[])
+                profile=starter_profile()
             for key,var in values.items():
                 v=profile[key]
                 var.set(", ".join(v) if type(v) is list else str(v))
@@ -1304,7 +1340,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 save_button.state(["!disabled"])
                 if profile is not None:
                     clear_button.state(["!disabled"])
-                message.configure(text="Preferences loaded." if profile else "Enter your available hours and select the sources you want to search.")
+                message.configure(text="Preferences loaded." if profile else "Public sources and CPV presets are ready. Enter actual hours only if saving custom preferences; Engage works without a saved profile.")
             except PermissionError:
                 message.configure(text="Select Resume offline in the main window, then Reload.")
             except (ValueError, OSError, sqlite3.Error):
@@ -1367,11 +1403,21 @@ def main(*, data_directory=None, gui_smoke=False):
                     return
                 load()
                 finish_change()
+        def use_public_presets():
+            if stop.is_set() or save_button.instate(["disabled"]):
+                return
+            for source in PUBLIC_SOURCES:
+                flags[source].set(True)
+            if not values["cpv"].get().strip():
+                values["cpv"].set(", ".join(CPV_PREFIXES))
+            message.configure(text="Public presets selected. Save to keep them; existing budget and hours unchanged.")
+
         save_button = ttk.Button(buttons, text="Save and return" if on_changed else "Save preferences", command=save)
         save_button.pack(side="left", padx=4)
         ttk.Button(buttons, text="Reload", command=load).pack(side="left", padx=4)
         clear_button = ttk.Button(buttons, text="Clear profile", command=clear)
         clear_button.pack(side="left", padx=4)
+        ttk.Button(buttons, text="Use public presets", command=use_public_presets).pack(side="left", padx=4)
         load()
         return window
     def checklist_window(row,parent,*,smoke=False,previous=None):
@@ -1556,6 +1602,59 @@ def main(*, data_directory=None, gui_smoke=False):
             council_action=council_action,council_blocked=council_blocked,
             operator_action=operator_action,operator_blocked=council_blocked,csv_action=csv_action,
             initial_source=initial_source)
+    def open_home_notice(source, notice):
+        # One exact archived observation, reused by every local review handoff.
+        if stop.is_set():
+            return
+        try:
+            with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
+                row = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
+                                           halted=stop.is_set())
+            if stop.is_set():
+                return
+            value = saved_notice_text(row)
+            pin = row["observation_sha256"]
+        except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
+            messagebox.showinfo("Notice details", "Saved notice could not be verified. Review Reports or refresh Scout.", parent=root)
+            return
+        window, content = open_workspace(root, "Nexus Exchange | Opportunity details", 850, 600)
+        controls = ttk.Frame(content)
+        controls.pack(fill="x", padx=8, pady=4)
+        status = ttk.Label(content, wraplength=770, justify="left",
+                           text="Review only. No offers, payments or other commercial actions.")
+        status.pack(fill="x", padx=8, pady=4)
+
+        def review(kind):
+            if council_blocked():
+                status.configure(text="Research halted or a task is running. Retry after it finishes.")
+                return
+            try:
+                with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
+                    profile = profiles.load(halted=stop.is_set())
+                with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
+                    current = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
+                        profile=profile, expected_observation_sha256=pin, halted=stop.is_set())
+                if council_blocked():
+                    raise PermissionError("Research halted or busy.")
+                if kind == "checklist":
+                    checklist_window(current, window)
+                else:
+                    if profile is None:
+                        status.configure(text="Save search preferences before opening a hypothetical Council plan.")
+                        return
+                    open_scenario_window(window, current, directory=directory, halt_check=stop.is_set,
+                        council_action=council_action, council_blocked=council_blocked,
+                        operator_action=operator_action, operator_blocked=council_blocked, csv_action=csv_action)
+            except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
+                status.configure(text="Observation, preferences or runtime state changed. Reopen the notice to review.")
+
+        ttk.Button(controls, text="Review checklist", command=lambda: review("checklist")).pack(side="left", padx=3)
+        ttk.Button(controls, text="Plan / Council", command=lambda: review("scenario")).pack(side="left", padx=3)
+        details = ScrolledText(content, wrap="word", padx=12, pady=12)
+        details.pack(fill="both", expand=True, padx=8, pady=8)
+        details.insert("1.0", value)
+        details.configure(state="disabled")
+
     def browse_leads(initial_source=None):
         if initial_source is not None and initial_source not in PROFILE_SOURCES:
             raise ValueError("Unsupported Scout source")
@@ -1592,11 +1691,11 @@ def main(*, data_directory=None, gui_smoke=False):
         def display(event=None):
             row=selected()
             if row is not None:
-                write("\n".join([row["title"],row["source_url"],"Historical only; execution blocked.",
+                write("\n".join([saved_notice_text(row),"Historical only; execution blocked.",
                     *(f"{k}: {v or 'Unknown'}" for k,v in row.get("award_metadata",{}).items()),
                     "Retrieved: "+row["retrieved_at"],
                     "Profile: "+row.get("profile_fit",{}).get("reason","No saved profile"),
-                    "Verification blockers: "+", ".join(row["blockers"]),"","TO DO",
+                    "","TO DO",
                     *("[ ] "+t["instruction"] for t in row["todo"])]))
         def reload():
             nonlocal report
@@ -1718,9 +1817,12 @@ def main(*, data_directory=None, gui_smoke=False):
                 displayed = dict(snapshot, rows=rows)
                 lines = [f"{len(rows)} matches in the latest {len(snapshot['rows'])} historical observations.",
                          "As of " + snapshot["evaluated_at"],
+                         capacity_message(snapshot["capacity"]),
+                         rollover_message(snapshot["rollover_inventory"]),
                          "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
-                    lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],
+                    lines.extend(("", archive_check_text(r),
+                                  r["title"], r["source"] + " · " + r["external_id"],
                                   "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"],
                                   "opportunity_key: " + r["key"], "retrieved_at: " + r["retrieved_at"],
                                   "archive_observation_sha256: " + (r["archive_observation_sha256"]
@@ -1772,13 +1874,15 @@ def main(*, data_directory=None, gui_smoke=False):
             cycle_timer.schedule(1000, start_cycle)
             return
         next_due = None
-        kwargs = {}
+        kwargs = {"starter": True}
         if gui_smoke:
-            def fixture_search(source, *args):
+            def fixture_search(source, *args, **options):
                 if not release_search.wait(10):
                     raise RuntimeError("Timed out waiting for the live GUI fixture")
-                fmt = {"uk_tender": "nexus-fts-research-v1", "canada": "nexus-canada-research-v1"}[source]
+                fmt = {"uk_tender": "nexus-fts-research-v1", "canada": "nexus-canada-research-v1",
+                       "ted": "nexus-ted-research-v1", "uk_contracts": "nexus-cf-research-v1"}[source]
                 return dict(format=fmt, returned=0, leads=[], truncated=False, page_sha256=["0"*64])
+            kwargs["starter_fetch"] = fixture_search
             kwargs["default_search"] = fixture_search
         future = executor.submit(engagement.cycle, directory, stop.is_set, updates.put, **kwargs)
         root.after(100, poll_cycle)
@@ -1943,6 +2047,12 @@ def main(*, data_directory=None, gui_smoke=False):
     preparer.pack(side="left", padx=5)
     ttk.Label(research, text="Prepare from a declarations JSON with an exact archive pin; export the review bundle or exact V4 manifest from Reports.",
               wraplength=460, justify="left").pack(anchor="w")
+    reference_actions = action_row(research)
+    reference_inspector = ttk.Button(reference_actions, text="Inspect historical references",
+                                     command=inspect_references)
+    reference_inspector.pack(side="left")
+    ttk.Label(research, text="Select up to 32 local scenario JSON files (4 MiB total). Historical matches do not verify all references, assessments or removal authority.",
+              wraplength=460, justify="left").pack(anchor="w")
 
     ttk.Button(report_actions, text="Opportunity archive", command=browse_archive).pack(side="left")
     exporter = ttk.Button(report_actions, text="Export latest report", command=export_scenario, state="disabled")
@@ -1976,7 +2086,7 @@ def main(*, data_directory=None, gui_smoke=False):
         button=ttk.Button(diagnostics,text=label,command=partial(browser_diagnostic,fixture_id))
         button.pack(side="left",padx=2)
         diagnostic_buttons.append(button)
-    for button in (launch,importer,simulator,preparer,*diagnostic_buttons):
+    for button in (launch,importer,simulator,preparer,reference_inspector,*diagnostic_buttons):
         button.configure(state="disabled")
     if gui_smoke:
         try:
@@ -1984,7 +2094,8 @@ def main(*, data_directory=None, gui_smoke=False):
         except BaseException:
             close()
             raise
-        if not stop.is_set() or str(launch.cget("state"))!="disabled":
+        if (not stop.is_set() or str(launch.cget("state"))!="disabled"
+                or str(reference_inspector.cget("state"))!="disabled"):
             raise RuntimeError("desktop did not start halted")
         from time import monotonic, sleep
         root.geometry("800x550")
@@ -2052,8 +2163,11 @@ def main(*, data_directory=None, gui_smoke=False):
             root.update()
             sleep(0.01)
         brief = cycle_history.latest(directory)
-        if future is not None or not engaged or not brief or len(brief["sources"]) != 2 or not cycle_timer.pending:
+        if future is not None or not engaged or not brief or len(brief["sources"]) != len(PUBLIC_SOURCES) + 1 or not cycle_timer.pending:
             raise RuntimeError("One-click first-run engagement did not compile and schedule the next search")
+        sam_result = next(item for item in brief["sources"] if item["source"] == "sam")
+        if sam_result["status"] != "Skipped" or "Accounts" not in sam_result["detail"]:
+            raise RuntimeError("Missing SAM key was not reported on the initial cycle")
         open_brief()
         if tabs.select() != str(reports) or review.tabs.select() != str(review.summary):
             raise RuntimeError("Home did not open the full-window report")
@@ -2132,12 +2246,14 @@ def main(*, data_directory=None, gui_smoke=False):
         review.activity.query.set("")
         halt()
         if (not stop.is_set() or str(launch.cget("state"))!="disabled"
-                or str(preparer.cget("state"))!="disabled" or not manifest_exporter.instate(["disabled"])):
+                or str(preparer.cget("state"))!="disabled"
+                or str(reference_inspector.cget("state"))!="disabled"
+                or not manifest_exporter.instate(["disabled"])):
             raise RuntimeError("desktop emergency halt failed")
         resume()
         if stop.is_set():
             raise RuntimeError("desktop smoke resume failed")
-        if any(str(button.cget("state"))!="normal" for button in (preparer, *diagnostic_buttons)):
+        if any(str(button.cget("state"))!="normal" for button in (preparer, reference_inspector, *diagnostic_buttons)):
             raise RuntimeError("Scout diagnostic did not enable after resume")
         root.withdraw()
         def wait_for_diagnostic():
@@ -2186,19 +2302,22 @@ def main(*, data_directory=None, gui_smoke=False):
             source_url=notice_url(sample_id),research_candidate=False,
             blockers=["SYNTHETIC_FIXTURE"],todo=[dict(instruction=text) for _,text in CHECKS])
         ted_sample=dict(sample_lead,notice_id="1-2026",source_url=ted_notice_url("1-2026"),
-            earliest_deadline_date="2026-12-03",title="Synthetic TED fixture")
+            earliest_deadline_date="2026-12-03",title="Synthetic TED fixture",
+            blockers=["EXACT_LOT_DEADLINE_UNVERIFIED", "OWNER_APPROVAL_REQUIRED"])
         ted_window=show_source_results(dict(format="nexus-ted-research-v1",returned=1,
             requests=0,leads=[ted_sample],truncated=False))
         fts_sample=dict(sample_lead,notice_id="000001-2026",source_url=fts_notice_url("000001-2026"),
-            title="Synthetic UK FTS fixture")
+            title="Synthetic UK FTS fixture", blockers=["COLLECTION_WINDOW_INCOMPLETE"])
         fts_window=show_source_results(dict(format="nexus-fts-research-v1",returned=1,
             requests=0,leads=[fts_sample],truncated=False))
         canada_sample=dict(sample_lead,notice_id="cb-1",source_url=canada_notice_url("cb-1"),
-            title="Synthetic CanadaBuys fixture",earliest_deadline_date="2026-12-01")
+            title="Synthetic CanadaBuys fixture",earliest_deadline_date="2026-12-01",
+            blockers=["DATASET_STALE", "EXACT_DEADLINE_TIMEZONE_UNVERIFIED"])
         canada_window=show_source_results(dict(format="nexus-canada-research-v1",returned=1,
             requests=0,leads=[canada_sample],truncated=False))
         spending_sample=dict(sample_lead,notice_id="CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-",
-            source_url=award_url("CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-"),title="Synthetic prime award")
+            source_url=award_url("CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-"),title="Synthetic prime award",
+            blockers=["HISTORICAL_AWARD_NOT_SOLICITATION", "CASH_EXPOSURE_UNKNOWN"])
         spending_window=show_source_results(dict(format="nexus-usaspending-research-v1",returned=1,
             requests=0,leads=[spending_sample],truncated=False))
         # Populate a synthetic local history row for the checklist smoke.
@@ -2240,6 +2359,17 @@ def main(*, data_directory=None, gui_smoke=False):
         def control(parent, kind, label):
             return next(widget for widget in descendants(parent)
                         if isinstance(widget, kind) and widget.cget("text") == label)
+
+        for pane, expected in ((ted_window, "each lot"), (fts_window, "incomplete"),
+                               (canada_window, "newest dataset"), (spending_window, "separate open notice")):
+            widget = next(w for w in descendants(pane) if isinstance(w, ScrolledText))
+            first = widget.get("1.0", "1.end")
+            if not first.startswith("Next check — ") or expected not in first or str(widget["state"]) != "disabled":
+                raise RuntimeError("Scout next check missing or editable")
+
+        ted_text = next(w for w in descendants(ted_window) if isinstance(w, ScrolledText))
+        if "OWNER_APPROVAL_REQUIRED" not in ted_text.get("1.0", "end"):
+            raise RuntimeError("Scout next check hid the owner hold")
 
         # Exercise the actual Atlas Tools pane with a user-selected synthetic manifest.
         atlas_path = directory / "atlas-smoke.json"
@@ -2595,6 +2725,11 @@ def main(*, data_directory=None, gui_smoke=False):
         hours = next(widget for widget in descendants(editor) if widget.winfo_name() == "hours")
         hours.delete(0, "end")
         hours.insert(0, "20")
+        for source in PUBLIC_SOURCES:
+            checkbox = control(editor, ttk.Checkbutton, SOURCE_LABELS[source])
+            if not checkbox.instate(["selected"]):
+                raise RuntimeError("Fresh search settings did not preselect public sources")
+            checkbox.invoke()
         control(editor, ttk.Checkbutton, "SAM.gov").invoke()
         control(editor, ttk.Button, "Save and return").invoke()
         declared = load_profile(directory, halt_check=stop.is_set)
@@ -2833,8 +2968,14 @@ def main(*, data_directory=None, gui_smoke=False):
 if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()
+    if "--recovery-self-test" in sys.argv:
+        if sys.argv[1:]!=["--recovery-self-test"]:
+            sys.exit(1)
+        from nexus_exchange.database_backup import run_recovery_self_test
+        run_recovery_self_test()
+        sys.exit(0)
     if "--genesis-self-test" in sys.argv:
-        from nexus_exchange.genesis_diagnostic import run_diagnostic
+        from nexus_exchange.genesis_diagnostic import run_desktop_diagnostic
         from nexus_exchange.preview_bundle import verify_genesis_self_test
         args=sys.argv[1:]
         prefix="--genesis-expected-sha256="
@@ -2844,7 +2985,7 @@ if __name__ == "__main__":
         elif args!=["--genesis-self-test"]:
             sys.exit(1)
         try:
-            verify_genesis_self_test(run_diagnostic(confirmed=True),expected_sha=expected)
+            verify_genesis_self_test(run_desktop_diagnostic(confirmed=True),expected_sha=expected)
         except ValueError:
             sys.exit(1)
         sys.exit(0)
@@ -2858,7 +2999,10 @@ if __name__ == "__main__":
                 sys.exit(1)
         sys.exit(0)
     if "--gui-self-test" in sys.argv:
+        from nexus_exchange.database_backup import run_recovery_self_test
         from tempfile import TemporaryDirectory
+        # Both source and frozen GUI smoke runs must pass closed-state recovery.
+        run_recovery_self_test()
         with TemporaryDirectory() as directory:
             main(data_directory=directory,gui_smoke=True)
         # Exercise a real on-disk legacy recovery rejection and owner release.

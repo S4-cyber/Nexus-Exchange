@@ -120,7 +120,8 @@ def _notice(raw, now):
         todo=[dict(key=key,notice_id=notice,instruction=text,status="needs independent evidence")
               for key,text in CHECKS])
 
-def search(query, api_key, *, approved=None, halt_check=None, transport=None, clock=None):
+def search(query, api_key, *, approved=None, halt_check=None, transport=None, clock=None,
+           request_limit=MAX_REQUESTS):
     """One owner-initiated search, at most three requests, never auto-executes."""
     def require_consent():
         halted = halt_check() if callable(halt_check) else None
@@ -128,6 +129,8 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
         if not decision.allowed:
             raise PermissionError(decision.reason)
     require_consent()
+    if type(request_limit) is not int or not 1 <= request_limit <= MAX_REQUESTS:
+        raise ValueError("invalid SAM request budget")
     if type(query) is not Query:
         raise ValueError("validated SAM query required")
     if type(api_key) is not str or not re.fullmatch("[A-Za-z0-9_-]{8,256}",api_key):
@@ -148,13 +151,20 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
     calls=0
     retried=False
     page_digests=[]
-    while calls<MAX_REQUESTS:
+    last_observed=now
+    while calls<request_limit:
         if calls:
             sleep(1)
         require_consent()
         calls+=1
         try:
             status,raw=request(dict(params,offset=offset),api_key)
+        except SearchError as error:
+            # Preserve only the fixed local response-validation reason, never provider text.
+            if (type(error) is SearchError and len(error.args) == 1 and
+                    type(error.args[0]) is str and error.args[0] == "SAM_RESPONSE_TOO_LARGE"):
+                raise SearchError("SAM_RESPONSE_TOO_LARGE") from None
+            raise SearchError("SAM_TRANSPORT_FAILURE") from None
         except Exception:
             raise SearchError("SAM_TRANSPORT_FAILURE") from None
         require_consent()
@@ -162,7 +172,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
             raise SearchError("SAM_NO_DATA_OR_NOT_FOUND")
         if status==429:
             raise SearchError("SAM_RATE_LIMIT_STOP")
-        if status in (500,502,503,504) and not retried and calls<MAX_REQUESTS:
+        if status in (500,502,503,504) and not retried and calls<request_limit:
             retried=True
             continue
         if status!=200:
@@ -190,7 +200,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
             if type(observed) is not datetime or observed.utcoffset() is None:
                 raise ValueError("invalid retrieval time")
             observed=observed.astimezone(timezone.utc)
-            if observed<now:
+            if observed<last_observed:
                 raise ValueError("clock moved backward")
             for item in page:
                 lead=_notice(item,observed)
@@ -199,6 +209,7 @@ def search(query, api_key, *, approved=None, halt_check=None, transport=None, cl
                 records[lead["notice_id"]]=lead
             total=count
             page_digests.append(hashlib.sha256(raw).hexdigest())
+            last_observed=observed
         except (ValueError,TypeError,KeyError,RecursionError,UnicodeError,OverflowError):
             raise SearchError("SAM_RESPONSE_INVALID_OR_INCONSISTENT") from None
         offset+=1

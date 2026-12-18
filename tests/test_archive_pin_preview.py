@@ -45,6 +45,10 @@ class ArchivePinPreviewTests(unittest.TestCase):
         self.assertFalse(any(r["key"] == self.new.opportunity.key and
                              r["retrieved_at"] == self.now.isoformat() for r in old["rows"]))
         self.assertIsNone(old_rows[0]["archive_observation_sha256"])
+        self.assertEqual([t["task"] for t in old_rows[0]["research_queue"]], ["CHECK_LATEST"])
+        self.assertNotIn("SUPERSEDED_ARCHIVE_OBSERVATION", old_rows[0]["reasons"])
+        self.assertTrue(all(r["research_queue"][0]["task"] != "CHECK_LATEST"
+                            for r in report["rows"] if r["archive_observation_sha256"]))
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_exported_pin_is_accepted_by_v2_and_rechecked(self):

@@ -1,4 +1,5 @@
 """Development-only verification harness: fake commands, no commercial runtime."""
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,6 +27,11 @@ def fake_runner(*, status='', head=PIN, fail=None, timeout=None, drift=False):
                 output = str(ROOT) + '\n'
             elif 'rev-parse' in args:
                 output = ('b' * 40 if drift and stages else head) + '\n'
+            elif 'ls-files' in args:
+                raw = (ROOT / 'tools' / 'owner_verify.py').read_bytes()
+                digest = hashlib.sha1(('blob %d\0' % len(raw)).encode('ascii') + raw,
+                                      usedforsecurity=False).hexdigest()
+                output = 'H 100644 ' + digest + ' 0\ttools/owner_verify.py\0'
             else:
                 output = status
             return subprocess.CompletedProcess(args, 0, output, '')
@@ -43,9 +49,9 @@ class OwnerVerifyTests(unittest.TestCase):
         self.assertEqual(report['status'], 'passed')
         self.assertEqual(report['commit'], PIN)
         self.assertEqual([s['name'] for s in report['checks']],
-                         ['source', 'unit', 'desktop', 'gui', 'fixture-process', 'genesis'])
+                         ['source', 'unit', 'desktop', 'gui', 'fixture-process', 'genesis', 'recovery'])
         self.assertTrue(all(x['status'] == 'passed' for x in report['checks']))
-        self.assertEqual(len(stages), 6)
+        self.assertEqual(len(stages), 7)
         self.assertTrue(all('-B' in args and '-s' in args and '-E' in args for args in stages))
         for call in run.call_args_list:
             if call.args[0][0] != 'git':
@@ -59,8 +65,36 @@ class OwnerVerifyTests(unittest.TestCase):
         run, stages, _ = fake_runner()
         report = verify(ROOT, PIN, platform='linux', run=run)
         self.assertEqual(report['status'], 'passed')
-        self.assertEqual(len(stages), 5)
+        self.assertEqual(len(stages), 6)
         self.assertIn({'name': 'gui', 'status': 'not_run_non_windows'}, report['checks'])
+        self.assertFalse(report['windows_native_checks_run'])
+
+    def test_recovery_is_required_even_without_gui(self):
+        for platform, count in (('win32', 7), ('linux', 6)):
+            for failure, status in (({'fail': count}, 'failed'), ({'timeout': count}, 'timed_out')):
+                with self.subTest(platform=platform, status=status):
+                    run, stages, _ = fake_runner(**failure)
+                    report = verify(ROOT, PIN, platform=platform, run=run)
+                    self.assertEqual(report['status'], 'failed')
+                    self.assertEqual(stages[-1][-2:], ('desktop.py', '--recovery-self-test'))
+                    self.assertEqual(report['checks'][-1]['name'], 'recovery')
+                    self.assertEqual(report['checks'][-1]['status'], status)
+                    self.assertFalse(report['windows_native_checks_run'])
+                    self.assertFalse(report['release_accepted'])
+
+    def test_checkout_drift_after_recovery_blocks_final_receipt(self):
+        run, stages, _ = fake_runner()
+
+        def drift_after_recovery(args, **kwargs):
+            if args[0] == 'git' and 'rev-parse' in args and '--verify' in args:
+                if stages and stages[-1][-1] == '--recovery-self-test':
+                    return subprocess.CompletedProcess(args, 0, 'b' * 40 + '\n', '')
+            return run(args, **kwargs)
+
+        report = verify(ROOT, PIN, platform='win32', run=drift_after_recovery)
+        self.assertEqual(report['status'], 'blocked')
+        self.assertEqual(report['reason'], 'CHECKOUT_CHANGED_DURING_VERIFICATION')
+        self.assertEqual(report['checks'][-1]['name'], 'recovery')
         self.assertFalse(report['windows_native_checks_run'])
 
     def test_dirty_or_wrong_pin_blocks_before_any_python_stage(self):
@@ -122,7 +156,7 @@ class RealFixtureTests(unittest.TestCase):
                 "import sys\nassert sys.argv[1:] == ['source', '.']\n", encoding='utf-8')
             (root / 'desktop.py').write_text(
                 "import sys\nassert sys.argv[1] in ('--self-test', '--gui-self-test', "
-                "'--fixture-process-self-test', '--genesis-self-test')\n", encoding='utf-8')
+                "'--fixture-process-self-test', '--genesis-self-test', '--recovery-self-test')\n", encoding='utf-8')
             (root / 'tests').mkdir()
             (root / 'tests' / 'test_fixture.py').write_text(
                 "import unittest\nclass T(unittest.TestCase):\n"
@@ -132,6 +166,7 @@ class RealFixtureTests(unittest.TestCase):
                     str(root / '.git' / 'disabled-hooks'), *args], cwd=root, check=True,
                     capture_output=True, text=True, timeout=20).stdout.strip()
             git('init', '-q')
+            git('config', 'core.autocrlf', 'false')
             git('add', '.')
             git('-c', 'user.name=Owned Fixture', '-c', 'user.email=fixture@example.invalid',
                 'commit', '-qm', 'synthetic fixture')
@@ -139,6 +174,7 @@ class RealFixtureTests(unittest.TestCase):
             receipt = verify(root, pin)
             self.assertEqual(receipt['status'], 'passed')
             self.assertFalse(receipt['release_accepted'])
+            self.assertIn({'name': 'recovery', 'status': 'passed', 'exit_code': 0}, receipt['checks'])
             (root / 'local-untracked.txt').write_text('fixture', encoding='utf-8')
             blocked = verify(root, pin)
             self.assertEqual(blocked['status'], 'blocked')

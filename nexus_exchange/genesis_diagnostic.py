@@ -7,10 +7,16 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from shutil import copytree
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from . import sam_search
+from .advisory_attempts import AdvisoryAttemptStore, DB_NAME as ADVISORY_DB
+from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 from .cash_feasibility import COSTS
+from .council_workspace import validate_advisory_completion
+from .correspondence_thread import _FLAGS as THREAD_FLAGS
 from .database_backup import create_backup, restore_backup, verify_backup
 from .checklist_store import context_for
 from .csv_workspace import CsvWorkspace
@@ -27,12 +33,12 @@ from .service_handoff import review_scope
 from .runtime_guard import RuntimeGuard
 from .scenario_evidence import ScenarioEvidenceStore, ASSUMPTION_FIELDS
 
-FORMAT="nexus-owned-genesis-diagnostic-v1"
+FORMAT="nexus-owned-genesis-diagnostic-v2"
 _START=datetime(2026,11,24,12,tzinfo=timezone.utc)
 _RAW=b"name,id,category\nBeta,002,Research\nAlpha,001,Design\n"
 _EXPECTED=b'"id","name","category"\r\n"001","Alpha","Design"\r\n"002","Beta","Research"\r\n'
 _TITLE="Owned synthetic CSV sorting work sample"
-_FLAGS=("actual_opportunity_verified","requirements_verified","buyer_accepted",
+_FLAGS=("model_executed","actual_opportunity_verified","requirements_verified","buyer_accepted",
         "contract_awarded","invoice_issued","payment_received","revenue_realized",
         "funds_available","zero_capital_verified","independently_verified",
         "execution_eligible","external_authority","reinvestment_authorized",
@@ -42,6 +48,15 @@ _FLAGS=("actual_opportunity_verified","requirements_verified","buyer_accepted",
 def _check(condition,code):
     if not condition:
         raise RuntimeError("GENESIS_DIAGNOSTIC_"+code)
+
+
+def selected_context(store, first, profile, now, halted):
+    lead = store._current(first["context"], profile, now, halted)
+    ctx = context_for(lead)
+    _check(ctx == first["context"] == first["operator_capability"]["context"]
+        and all(lead[key] == first[key] for key in ("title", "notice_id", "source", "source_url")),
+        "RANKED_CONTEXT")
+    return ctx
 
 
 def _denied(operation,exception):
@@ -56,7 +71,167 @@ def _false(record,keys):
     _check(all(record.get(k) is False for k in keys),"AUTHORITY")
 
 
+def _advisory_review(guard, plan_id, snapshot, now, pass_check):
+    """Exercise the same consent and collection path as the synthetic desktop review."""
+    try:
+        refused=guard.prepare_advisory_process(plan_id)
+        _denied(lambda:guard.start_prepared_advisory_process(
+            plan_id,refused["preview_id"],confirmed=False),PermissionError)
+        _denied(lambda:guard.start_prepared_advisory_process(
+            plan_id,refused["preview_id"],confirmed=True),PermissionError)
+        preview=guard.prepare_advisory_process(plan_id)
+        _false(preview,("external_authority","dispatch_enabled"))
+        pass_check("ADVISORY_CONSENT_REQUIRED",preview["synthetic_only"] is True
+                   and preview["next_attempt"]==1 and preview["plan_id"]==plan_id
+                   and preview["snapshot_sha256"]==snapshot["snapshot_sha256"]
+                   and preview["preview_id"]!=refused["preview_id"])
+        ticket=guard.start_prepared_advisory_process(plan_id,preview["preview_id"],confirmed=True)
+        _check(guard.advisory_process_pending() and guard.status()["advisory_cleanup_unconfirmed"]
+               and ticket["attempt"]==1 and ticket["plan_id"]==plan_id,"ADVISORY_RESERVATION")
+        # Advance only the synthetic clock. A replay of the launch snapshot
+        # must differ from an inspection made after the supervisor joins.
+        now[0]+=timedelta(seconds=1)
+        deadline=monotonic()+20
+        while True:
+            result=guard.poll_advisory_process()
+            if result is not None:
+                break
+            _check(monotonic()<deadline,"ADVISORY_TIMEOUT")
+            sleep(0.01)
+    finally:
+        if guard.advisory_process_pending():
+            guard.set()
+            guard.drain_advisory_process()
+    validate_advisory_completion(result,ticket)
+    current=guard.council_action("inspect",plan_id)
+    row=result["attempts"][0]
+    review=result["review"]
+    pass_check("ADVISORY_FRESH_REVIEW",not guard.status()["advisory_cleanup_unconfirmed"]
+               and row["model_sha256"]==FIXTURE_MODEL_SHA256
+               and row["snapshot_sha256"]==preview["snapshot_sha256"]
+               and row["snapshot_sha256"]!=current["snapshot_sha256"]
+               and review["current_snapshot_sha256"]==current["snapshot_sha256"]
+               and review["current_evaluated_at"]==current["evaluated_at"]
+               and {item["field"] for item in review["advice"]}==set(ASSUMPTION_FIELDS)
+               and all(item["reason"]=="REFERENCES_REQUIRE_VERIFICATION"
+                       for item in review["advice"]))
+    return {key:value for key,value in result.items() if key!="review"}
+
+
+def _check_recipient_file(guard, plan_id, scope, candidate, path, *, matches):
+    """Exercise the read-only comparison using only explicitly selected fixture files."""
+    result = guard.operator_action("recipient_evidence", plan_id, **scope,
+                                   evidence_path=path, confirmed=True)
+    _false(result, ("recipient_verified", "independently_verified", "contact_permission_verified",
+                    "execution_eligible", "send_enabled", "external_authority"))
+    _check(result["historical_only"] is True
+           and result["draft_id"] == scope["draft_id"]
+           and result["recipient_id"] == scope["recipient_id"]
+           and result["expected_reference"] == candidate["evidence_reference"]
+           and result["observed_reference"] == fingerprint(path, halted=guard.is_set())
+           and result["byte_match"] is matches
+           and result["status"] == ("BYTE_MATCH" if matches else "BYTE_MISMATCH"),
+           "RECIPIENT_EVIDENCE")
+
+
+def _exercise_restored_review(guard, epoch, subject, phrase, plan_id, draft, candidate, evidence, reply, thread):
+    """Exercise the private owner path only on an already provisioned synthetic restore."""
+    from .operator_recipients import render_correspondence
+    from .correspondence_workspace import preview_followup_snapshot
+    from .diplomat_followup import render_followup
+
+    ids = dict(plan_id=plan_id, draft_id=draft["draft_id"], recipient_id=candidate["recipient_id"])
+    selected = dict(**ids, evidence_path=evidence, selected=True)
+    expected = (render_correspondence(draft, candidate, halted=guard.is_set())
+                + "\n\nSelected file matches the saved evidence bytes.\n"
+                + candidate["evidence_reference"]
+                + "\nRecipient identity and permission to contact remain unverified.")
+
+    def historical(record):
+        _false(record, ("recipient_verified", "contact_permission_verified", "independently_verified",
+                        "execution_eligible", "send_enabled", "dispatch_enabled", "external_authority"))
+        _check(record["byte_match"] is True and record["historical_only"] is True, "OWNER_HISTORY")
+
+    def login():
+        session = guard._start_owner_review_with_passphrase(subject, phrase)
+        _false(session, ("external_authority", "dispatch_enabled"))
+        _check(session["local_review_session"] is True, "OWNER_SESSION")
+
+    def preview():
+        login()
+        record = guard._prepare_evidence_rfq_review(**selected)
+        historical(record)
+        _check(record["text"] == expected, "OWNER_PREVIEW")
+        return record["token"]
+
+    def confirm(token):
+        return guard._confirm_evidence_rfq_review(token, **selected, confirmed=True)
+
+    _denied(lambda: guard._prepare_evidence_rfq_review(**selected), PermissionError)
+    token = preview()
+    result = confirm(token)
+    historical(result)
+    _check(result["review_matched"] is True, "OWNER_MATCH")
+    _denied(lambda: confirm(token), PermissionError)
+    _check(guard._owner_review is None, "OWNER_REPLAY")
+
+    # Compare the restored view with the original pre-backup reply and draft.
+    followup = preview_followup_snapshot(draft, candidate, thread)
+    followup_ids = dict(**ids, expected_head=thread["head_sha256"],
+                        reply_event_sha256=thread["events"][0]["event_sha256"],
+                        evidence_path=reply, selected=True)
+    login()
+    shown = guard._prepare_followup_review(**followup_ids)
+    historical(shown)
+    followup_flags = ("reply_authenticated", "delivery_verified", "commitment_enabled")
+    _false(shown, followup_flags)
+    _check(shown["text"] == render_followup(followup), "OWNER_FOLLOWUP_PREVIEW")
+    matched = guard._confirm_followup_review(shown["token"], **followup_ids, confirmed=True)
+    historical(matched)
+    _false(matched, followup_flags)
+    _check(matched["review_matched"] is True, "OWNER_FOLLOWUP_MATCH")
+    _denied(lambda: guard._confirm_followup_review(shown["token"], **followup_ids, confirmed=True),
+            PermissionError)
+    _check(guard._owner_review is None, "OWNER_FOLLOWUP_REPLAY")
+
+    unconfirmed = preview()
+    _denied(lambda: guard._confirm_evidence_rfq_review(unconfirmed, **selected), PermissionError)
+    _check(guard._owner_review is None, "OWNER_CONFIRMATION")
+    _denied(lambda: confirm(unconfirmed), PermissionError)
+
+    login()
+    _denied(lambda: guard._prepare_evidence_rfq_review(
+        **ids, evidence_path=reply, selected=True), PermissionError)
+    _check(guard._owner_review is None, "OWNER_WRONG_EVIDENCE")
+
+    interrupted = preview()
+    guard.set()
+    _check(guard.is_set(), "OWNER_HALT")
+    _denied(lambda: confirm(interrupted), PermissionError)
+    guard.resume()
+    _denied(lambda: confirm(interrupted), PermissionError)
+    _check(guard._owner_review is None, "OWNER_RESUMED")
+    revoked = preview()
+    epoch.change(subject, expected=2, enabled=False)
+    _denied(lambda: confirm(revoked), PermissionError)
+    _check(guard._owner_review is None and epoch.current(subject) == (3, False), "OWNER_REVOKED")
+    return result["review_matched"]
+
+
+def run_desktop_diagnostic(*, confirmed=None):
+    """Require the extra restored-owner exercise before returning the portable v2 proof."""
+    report, reviewed = _run_diagnostic(confirmed=confirmed, desktop=True)
+    _check(reviewed is True, "OWNER_DRILL")
+    return report
+
+
 def run_diagnostic(*,confirmed=None):
+    """Run only the portable lifecycle without creating synthetic owner credentials."""
+    report, _ = _run_diagnostic(confirmed=confirmed, desktop=False)
+    return report
+
+
+def _run_diagnostic(*, confirmed, desktop):
     """Run the fixed local lifecycle, then delete all synthetic working files.
 
     Confirmation is exclusively for this owned temporary simulation.
@@ -73,6 +248,7 @@ def run_diagnostic(*,confirmed=None):
     first_day=issue+timedelta(days=10)
     final_day=due+timedelta(days=5)
     counts={"fixture_transport_calls":0,"external_requests":0}
+    reviewed_owner = None
     checks=[]
     def pass_check(name,condition=True):
         _check(condition,name)
@@ -133,9 +309,8 @@ def run_diagnostic(*,confirmed=None):
                     and first["operator_capability"]["state"]=="IMPLEMENTED_TITLE_HINT_ONLY"
                     and ranking["implemented_hint_count"]==1
                     and ranking["rows"][-1]["review_tier"]=="SOURCE_REVIEW_REQUIRED")
-                leads=store.browse(now=clock(),profile=profile,halted=guard.is_set())["leads"]
-                lead=next(row for row in leads if row["title"]==_TITLE)
-                ctx=context_for(lead)
+                # Resolve the actual ranked immutable context, never a title match.
+                ctx=selected_context(store,first,profile,clock(),guard.is_set())
                 plan_id=store.save(ctx,scenario,timing,profile=profile,now=clock(),halted=guard.is_set())
                 model=store.evaluate(plan_id,profile=profile,now=clock(),halted=guard.is_set())
                 pass_check("ZERO_EXPOSURE_MODEL",model["cash"]["modeled_cash_exposure"]==Decimal("0")
@@ -167,6 +342,7 @@ def run_diagnostic(*,confirmed=None):
             _false(reviewed,("commercial_facts_verified","execution_eligible","external_authority","release_eligible"))
             _denied(lambda:guard.council_action("run_once",plan_id),PermissionError)
             pass_check("COUNCIL_TERMINAL_NO_REPLAY")
+            advisory=_advisory_review(guard,plan_id,reviewed["snapshot"],now,pass_check)
 
             # Exercise exact draft -> recipient -> local evidence thread before
             # the fixture opportunity expires. No contact source is fetched.
@@ -186,6 +362,7 @@ def run_diagnostic(*,confirmed=None):
             saved=guard.operator_action("recipient_save",plan_id,**declaration,
                 expected_recipient_id=candidate["recipient_id"],confirmed=True)
             scope=dict(draft_id=draft_id,recipient_id=candidate["recipient_id"])
+            _check_recipient_file(guard, plan_id, scope, candidate, evidence, matches=True)
             pass_check("CORRESPONDENCE_SCOPE_PINNED",saved["candidate"]==candidate
                 and candidate["scope"]["draft_id"]==draft_id
                 and guard.operator_action("thread_history",plan_id,**scope) is None)
@@ -227,6 +404,16 @@ def run_diagnostic(*,confirmed=None):
                 and scoped["sample"]==preview and scoped["external_authority"] is False)
             scoped_pins=preview_pins(scoped["sample"])
             scoped_output=directory/"owned-scoped-output.csv"
+            # Negative controls exercise the real export boundary before any file is published.
+            denied_output=directory/"owned-denied-output.csv"
+            wrong_pins=dict(scoped_pins,expected_artifact="0"*64)
+            _denied(lambda:guard.export_scoped_service_files(plan_id,**scoped_args,
+                destination_path=denied_output,expected_pins=wrong_pins),ValueError)
+            _check(not denied_output.exists(),"SCOPED_CHANGED_PIN_NO_OUTPUT")
+            _denied(lambda:guard.export_scoped_service_files(plan_id,
+                **dict(scoped_args,confirmed=False),destination_path=denied_output,
+                expected_pins=scoped_pins),PermissionError)
+            _check(not denied_output.exists(),"SCOPED_UNCONFIRMED_NO_OUTPUT")
             receipt=guard.export_scoped_service_files(plan_id,**scoped_args,
                 destination_path=scoped_output,expected_pins=scoped_pins)
             pass_check("SCOPED_LOCAL_EXPORT",receipt["review_scope_sha256"]==service_scope
@@ -270,6 +457,16 @@ def run_diagnostic(*,confirmed=None):
         backup=root/"backup"
         restored=root/"restored"
         manifest=create_backup(directory,backup,confirmed=True)
+        # Exercise recovery rejection on a separate owned copy, leaving the
+        # original snapshot available for the positive restore below.
+        damaged=copytree(backup,root/"damaged-backup")
+        with (damaged/"events.sqlite3").open("ab") as handle:
+            handle.write(b"owned-diagnostic-corruption")
+        rejected=root/"rejected-restore"
+        _denied(lambda:verify_backup(damaged),ValueError)
+        _denied(lambda:restore_backup(damaged,rejected,confirmed=True),ValueError)
+        _check(not rejected.exists(),"DAMAGED_RESTORE_NO_OUTPUT")
+        _check(verify_backup(backup)==manifest,"ORIGINAL_BACKUP_UNCHANGED")
         recovery=restore_backup(backup,restored,confirmed=True)
         pass_check("CORRESPONDENCE_BACKUP_INVENTORY",
             {"operator.sqlite3","operator-recipients.sqlite3","operator-threads.sqlite3"}
@@ -288,10 +485,59 @@ def run_diagnostic(*,confirmed=None):
             pass_check("RESTART_REQUIRES_RESUME",reopened.is_set())
             _denied(lambda:reopened.simulated_invoice_action("find",plan_id),PermissionError)
             _denied(lambda:reopened.operator_action("thread_history",plan_id,**scope),PermissionError)
+            _denied(lambda:reopened.prepare_advisory_process(plan_id),PermissionError)
             reopened.resume()
+            with AdvisoryAttemptStore(restored/ADVISORY_DB,existing_only=True) as ledger:
+                restored_advisory=ledger.status(plan_id,halted=reopened.is_set())
+            pass_check("DURABLE_ADVISORY_AUDIT",restored_advisory==advisory
+                       and ADVISORY_DB in {row["name"] for row in manifest["files"]})
+            _denied(lambda:reopened.prepare_advisory_process(plan_id),PermissionError)
+            budget=reopened.council_action("advisory_status",plan_id)
+            _false(budget,("current_decision","execution_eligible","external_authority","dispatch_enabled",
+                           "independently_verified","commercial_facts_verified","release_eligible"))
+            pass_check("RESTORED_ADVISORY_NO_REPLAY",budget["historical_only"] is True
+                       and budget["state"]=="REVIEWED" and budget["attempts_used"]==1
+                       and budget["next_attempt"] is None and not reopened.advisory_process_pending())
             recovered_thread=reopened.operator_action("thread_history",plan_id,**scope)
             recovered_draft=reopened.operator_action("history",plan_id,draft_id=draft_id)
             recipients=reopened.operator_action("recipient_history",plan_id,draft_id=draft_id,limit=100)
+            # Restore the saved fingerprint only. Supply both files from outside the restore.
+            _check_recipient_file(reopened, plan_id, scope, candidate, evidence, matches=True)
+            _check_recipient_file(reopened, plan_id, scope, candidate, reply, matches=False)
+            restored_event = recovered_thread["events"][0]
+            event_review = reopened.operator_action("thread_scout", plan_id, **scope,
+                expected_head=thread["head_sha256"], event_sha256=restored_event["event_sha256"])
+            _false(event_review, (*THREAD_FLAGS, "execution_eligible"))
+            draft_review = event_review["draft_review"]
+            from .operator_scenarios import validate_draft_evidence
+            validate_draft_evidence(recovered_draft["draft"], draft_review)
+            _check(event_review["historical_only"] is True
+                   and event_review["draft_id"] == draft_review["draft_id"] == draft_id
+                   and event_review["recipient_id"] == candidate["recipient_id"]
+                   and event_review["recipient_reference"] == candidate["evidence_reference"]
+                   and event_review["thread_id"] == thread["thread_id"]
+                   and event_review["head_sha256"] == thread["head_sha256"]
+                   and event_review["event_sha256"] == restored_event["event_sha256"]
+                   and event_review["event_reference"] == restored_event["evidence_reference"]
+                   and draft_review["evidence"] == reopened.council_action("scout_evidence", plan_id)
+                   and "OWNER_APPROVAL_REQUIRED" in draft_review["evidence"]["blockers"],
+                   "RESTORED_EVENT_SCOUT")
+            for selected_file, matches in ((reply, True), (evidence, False)):
+                checked = reopened.operator_action("thread_evidence", plan_id, **scope,
+                    expected_head=thread["head_sha256"], event_sha256=restored_event["event_sha256"],
+                    evidence_path=selected_file, confirmed=True)
+                _false(checked, (*THREAD_FLAGS, "execution_eligible"))
+                _check(checked["historical_only"] is True and checked["byte_match"] is matches
+                       and checked["status"] == ("BYTE_MATCH" if matches else "BYTE_MISMATCH")
+                       and checked["draft_id"] == scope["draft_id"]
+                       and checked["recipient_id"] == scope["recipient_id"]
+                       and checked["thread_id"] == thread["thread_id"]
+                       and checked["event_sha256"] == restored_event["event_sha256"]
+                       and checked["head_sha256"] == thread["head_sha256"]
+                       and checked["expected_reference"] == restored_event["evidence_reference"]
+                       and checked["observed_reference"] == fingerprint(selected_file, halted=reopened.is_set(),
+                                                                       halt_check=reopened.is_set),
+                       "THREAD_EVIDENCE")
             pass_check("DURABLE_CORRESPONDENCE_HISTORY",recovered_thread==thread
                 and recovered_draft==rfq and len(recipients["rows"])==1
                 and recipients["rows"][0]==saved)
@@ -329,12 +575,36 @@ def run_diagnostic(*,confirmed=None):
             _false(allocation,("payment_received","revenue_realized","funds_available",
                                "reinvestment_authorized","external_authority","zero_capital_verified"))
             pass_check("FINAL_LEDGER_STABLE",finance.refresh()==final and output.read_bytes()==_EXPECTED)
+            if desktop:
+                # Only the owned scratch restore can receive this disposable legacy
+                # fixture. No owner identity or credential is supplied by the caller.
+                from secrets import token_hex
+                from .owner_authorization_epoch import OwnerAuthorizationEpoch
+                from .owner_passphrase import _initialize_disabled_owner
+                from .owner_runtime_review import OWNER_AUTHORIZATION_DB
+
+                stores = tuple(restored / name for name in
+                               ("operator.sqlite3", "operator-recipients.sqlite3", "operator-threads.sqlite3"))
+                before = tuple(path.read_bytes() for path in stores)
+                subject, phrase = token_hex(16), token_hex(24)
+                _initialize_disabled_owner(restored, subject, phrase)
+                epoch = OwnerAuthorizationEpoch(restored / OWNER_AUTHORIZATION_DB)
+                epoch.change(subject, expected=1, enabled=True)
+                try:
+                    reviewed_owner = _exercise_restored_review(
+                        reopened, epoch, subject, phrase, plan_id, rfq["draft"], candidate, evidence, reply, thread)
+                finally:
+                    if epoch.current(subject) == (2, True):
+                        epoch.change(subject, expected=2, enabled=False)
+                _check(before == tuple(path.read_bytes() for path in stores), "OWNER_HISTORY_CHANGED")
             payload=dict(format=FORMAT,mode="OWNED_OFFLINE_FIXTURE_ONLY",checks=checks,
                 fixture_transport_calls=counts["fixture_transport_calls"],external_requests=counts["external_requests"],
                 source_page_sha256=report["page_sha256"][0],plan_id=plan_id,
                 capability_catalog_sha256=ranking["capability_catalog_sha256"],
                 council_attempts=history["attempts_used"],
                 council_report_sha256=reviewed["report_sha256"],
+                advisory_attempts=restored_advisory["attempts_used"],
+                advisory_review_sha256=restored_advisory["attempts"][0]["review_sha256"],
                 assumption_references=reviewed["snapshot"]["referenced"],
                 restored_database_count=recovery["restored_files"],
                 correspondence_thread_id=recovered_thread["thread_id"],
@@ -354,7 +624,7 @@ def run_diagnostic(*,confirmed=None):
                 hypothetical_reinvestment_cents=allocation["modeled_reinvestment_cents"],
                 **dict.fromkeys(_FLAGS,False))
     # Return only after the isolated temporary directory was cleaned up.
-    return dict(payload,report_sha256=_digest(_json(payload)))
+    return dict(payload,report_sha256=_digest(_json(payload))), reviewed_owner
 
 
 if __name__=="__main__":

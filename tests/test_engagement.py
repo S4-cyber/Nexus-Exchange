@@ -58,6 +58,98 @@ class EngageTests(unittest.TestCase):
         self.assertTrue(all(row["next_step"] and row["url"].startswith("https://") for row in one["shortlist"]))
         self.assertEqual(sum(row["saved"] for row in two["sources"]), 0)
 
+    def test_shortlist_routes_real_archived_opportunities_by_resolution_priority(self):
+        from unittest.mock import Mock
+        from nexus_exchange import sam_search
+        from nexus_exchange.checklist_store import context_for
+        from nexus_exchange.engagement import compile_brief
+        from nexus_exchange.review_ranking import RankingStore
+        from test_cash_feasibility import scenario
+        from test_schedule_feasibility import plan
+        from test_owner_profile import profile
+        import test_sam_search as sam
+
+        declared = profile(sources=["sam"])
+        notices = [sam.notice(i, title="Synthetic digital services CSV sorting",
+                              active="No" if i == 4 else "Yes") for i in range(1, 5)]
+        report = sam_search.search(sam.QUERY, sam.KEY,
+            transport=Mock(return_value=(200, sam.page(notices))),
+            approved=True, halt_check=active, clock=lambda: NOW)
+        path = self.dir / "scout-leads.sqlite3"
+        keys = [notice["noticeId"] for notice in notices]
+        with RankingStore(path) as store:
+            store.record(report, now=NOW, halted=False)
+            leads = {lead["notice_id"]: lead for lead in store.browse(
+                now=NOW, profile=declared, source="sam", halted=False)["leads"]}
+            store.save(context_for(leads[keys[0]]), scenario(), plan(),
+                       profile=declared, now=NOW, halted=False)
+            store.save(context_for(leads[keys[1]]), scenario(compensation="0"), plan(),
+                       profile=declared, now=NOW, halted=False)
+            ranked = store.rank_review(profile=declared, now=NOW, operator_focus=True, halted=False)
+            expected_task = next(row["operator_capability"]["review_tasks"][0]
+                for row in ranked["rows"] if row["notice_id"] == keys[0])
+        brief = compile_brief(path, declared, None, NOW, active)
+        by_id = {row["notice_id"]: row for row in brief}
+        self.assertEqual([row["notice_id"] for row in brief], [keys[0], keys[2], keys[1], keys[3]])
+        self.assertEqual(by_id[keys[0]]["next_step"], expected_task)
+        self.assertEqual(by_id[keys[1]]["review"], "MODEL_DOES_NOT_FIT")
+        self.assertIn("Hold this scenario", by_id[keys[1]]["next_step"])
+        self.assertEqual(by_id[keys[2]]["review"], "MODEL_UNRESOLVED")
+        self.assertIn("Complete unresolved scenario assumptions", by_id[keys[2]]["next_step"])
+        self.assertEqual(by_id[keys[3]]["review"], "SOURCE_REVIEW_REQUIRED")
+        self.assertIn("Resolve the source hold", by_id[keys[3]]["next_step"])
+        unprofiled = {row["notice_id"]: row for row in compile_brief(path, None, None, NOW, active)}
+        self.assertEqual(unprofiled[keys[3]]["review"], "SOURCE_HELD")
+        self.assertEqual(unprofiled[keys[3]]["next_step"], by_id[keys[3]]["next_step"])
+
+    def test_shortlist_contradictory_capability_hold_and_unknown_state(self):
+        from nexus_exchange.engagement import compile_brief
+        declared = {"sources": ["sam"], "budget": "0.00"}
+        row = dict(title="Owned fixture", source="sam", notice_id="1", source_url="https://example.org/",
+                   review_tier="MODEL_FITS_UNVERIFIED",
+                   operator_capability=dict(state="SOURCE_HELD", review_tasks=["Unresolved work"]))
+        with patch("nexus_exchange.engagement.RankingStore") as factory:
+            rank = factory.return_value.__enter__.return_value.rank_review
+            rank.return_value = {"rows": [row]}
+            result = compile_brief(self.dir, declared, None, NOW, active)
+            self.assertEqual(result[0]["review"], "SOURCE_REVIEW_REQUIRED")
+            self.assertIn("Resolve the source hold", result[0]["next_step"])
+            row["review_tier"] = "UNKNOWN_TIER"
+            with self.assertRaises(ValueError):
+                compile_brief(self.dir, declared, None, NOW, active)
+
+    def test_shortlist_halt_before_store_and_after_ranking(self):
+        from nexus_exchange.engagement import compile_brief
+        declared = {"sources": ["sam"], "budget": "0.00"}
+        with patch("nexus_exchange.engagement.RankingStore") as factory:
+            with self.assertRaises(PermissionError):
+                compile_brief(self.dir, declared, None, NOW, lambda: None)
+            factory.assert_not_called()
+            factory.return_value.__enter__.return_value.rank_review.return_value = {"rows": []}
+            with self.assertRaises(PermissionError):
+                compile_brief(self.dir, declared, None, NOW, iter((False, True)).__next__)
+
+    def test_capacity_hold_precedes_provider_and_preserves_local_work(self):
+        from nexus_exchange.lead_store import LeadStore, MAX_BATCH
+        from unittest.mock import Mock
+        path = self.dir / "scout-leads.sqlite3"
+        with LeadStore(path) as store:
+            store.record(reports()[0], now=NOW, halted=False)
+            before = store.browse(now=NOW, halted=False)["leads"]
+        (folder(self.dir, INBOX) / "job.csv").write_bytes(b"id,value\n1,abc\n2,\n")
+        fetch = Mock(side_effect=AssertionError("Provider must not be called"))
+        with patch("nexus_exchange.lead_store.MAX_ROWS", MAX_BATCH):
+            brief = cycle(self.dir, active, lambda _: None, default_search=fetch, clock=lambda: NOW)
+        fetch.assert_not_called()
+        self.assertEqual(len(brief["sources"]), 2)
+        self.assertTrue(all(row["status"] == "Skipped" and row["found"] == 0
+                            and row["saved"] == 0 for row in brief["sources"]))
+        self.assertIn("Only 74 observation slots remain", brief["sources"][0]["detail"])
+        self.assertEqual(brief["jobs"]["produced"], 1)
+        self.assertEqual(brief["external_actions"], 0)
+        with LeadStore.open_read_only(path) as store:
+            self.assertEqual(store.browse(now=NOW, halted=False)["leads"], before)
+
     def test_cancel_keeps_prior_brief_and_blocks_next_source(self):
         (self.dir / BRIEF).write_text("prior")
         seen = []

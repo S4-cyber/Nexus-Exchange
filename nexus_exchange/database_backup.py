@@ -13,9 +13,11 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from tempfile import TemporaryDirectory
 
-from .runtime_guard import _lock, MAX_REVISION
+from .runtime_guard import _lock, MAX_REVISION, RuntimeGuard
 from .event_store import read_projection
+from .opportunity_archive import validate_observation_snapshot
 from .advisory_attempts import validate_ledger_snapshot
 from .quote_history_store import (DB_NAME as QUOTE_HISTORY_DB, MAX_DB_BYTES as MAX_QUOTE_HISTORY_DB_BYTES,
                                   validate_history_snapshot)
@@ -96,7 +98,12 @@ def _path(value):
 
 def _directory(value):
     path=_path(value)
-    if not path.is_dir() or path.is_symlink():
+    try:
+        info=path.lstat()
+    except OSError:
+        raise ValueError("existing local directory required") from None
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("existing local directory required")
     return path
 
@@ -111,7 +118,8 @@ def _destination(value,source):
 
 def _regular(path):
     info=path.lstat()
-    if not stat.S_ISREG(info.st_mode):
+    if (not stat.S_ISREG(info.st_mode)
+            or getattr(info,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ValueError("regular local backup file required")
     return info
 
@@ -195,20 +203,48 @@ def _state(raw):
     return raw
 
 
+def _read_runtime_rows(db):
+    """Bound the runtime row projection before values cross into Python."""
+    return db.execute("""
+        SELECT CASE WHEN typeof(slot)='integer' THEN slot END,
+               CASE WHEN typeof(state)='text' AND length(CAST(state AS BLOB))<=32 THEN state END,
+               CASE WHEN typeof(reason)='text' AND length(CAST(reason AS BLOB))<=32 THEN reason END,
+               CASE WHEN typeof(revision)='integer' THEN revision END,
+               CASE WHEN typeof(changed_at)='text' AND length(CAST(changed_at AS BLOB))<=128 THEN changed_at END
+        FROM main.runtime_guard_v1 LIMIT 2
+    """).fetchall()
+
+
+def _configure_snapshot_connection(db):
+    """Fail closed if SQLite does not enforce the required read policy."""
+    for pragma in ("trusted_schema", "ignore_check_constraints", "writable_schema", "read_uncommitted"):
+        db.execute(f"PRAGMA {pragma}=OFF")
+        if db.execute(f"PRAGMA {pragma}").fetchone() != (0,):
+            raise ValueError("SQLite snapshot connection policy mismatch")
+    db.execute("PRAGMA query_only=ON")
+    if db.execute("PRAGMA query_only").fetchone() != (1,):
+        raise ValueError("SQLite snapshot connection policy mismatch")
+
+
+def _require_snapshot_schema(db, required):
+    """Check only the known required names; never project arbitrary schema text."""
+    for name in required:
+        if db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' "
+                      "AND name COLLATE BINARY=? LIMIT 1", (name,)).fetchone() != (1,):
+            raise ValueError("SQLite snapshot schema mismatch")
+
+
 def _database(path,name,*,validate_journal=False):
     """Read only, with no SQLite sidecars. Requires a closed trusted snapshot."""
     uri=path.resolve(strict=True).as_uri()+"?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri,uri=True,timeout=5)) as db:
         try:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA query_only=ON")
+            _configure_snapshot_connection(db)
             if db.execute("PRAGMA quick_check(1)").fetchall()!=[("ok",)]:
                 raise ValueError("SQLite snapshot integrity failure")
-            tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not set(DATABASES[name])<=tables:
-                raise ValueError("SQLite snapshot schema mismatch")
+            _require_snapshot_schema(db, DATABASES[name])
             if name==REQUIRED:
-                rows=db.execute("SELECT slot,state,reason,revision,changed_at FROM runtime_guard_v1").fetchall()
+                rows=_read_runtime_rows(db)
                 if len(rows)!=1 or rows[0][0]!=1:
                     raise ValueError("invalid runtime state")
                 state=_state(dict(zip(("state","reason","revision","changed_at"),rows[0][1:])))
@@ -219,6 +255,9 @@ def _database(path,name,*,validate_journal=False):
                     validate_archive(db)
                     advisory_launch_marker.validate_snapshot(db)
                 return state
+            if name == "archive.sqlite3" and validate_journal:
+                db.execute("BEGIN")
+                validate_observation_snapshot(db)
             if name == "local-advisory.sqlite3" and validate_journal:
                 validate_ledger_snapshot(db)
             # Receipts need semantic validation in both backup formats.
@@ -277,11 +316,24 @@ def _validate_snapshot(path,name,*,validate_journal=False):
     return _database(path,name,validate_journal=validate_journal)
 
 
-def verify_backup(directory):
-    """Verify exact known file inventory, hashes, SQLite and halted state."""
+def _expected_manifest_pin(value):
+    if value is not None and (type(value) is not str or not re.fullmatch("[0-9a-f]{64}",value)):
+        raise ValueError("invalid expected backup manifest SHA-256")
+    return value
+
+
+def verify_backup(directory,*,expected_manifest_sha256=None):
+    """Verify exact known file inventory, hashes, SQLite and halted state.
+
+    An optional separately recorded digest selects one exact manifest; it
+    is a content identity, not authentication or authorization to restore.
+    """
+    pin=_expected_manifest_pin(expected_manifest_sha256)
     path=_directory(directory)
     _,raw=_stream(path/MANIFEST,MAX_MANIFEST_BYTES,retain=True)
     manifest=_metadata(raw)
+    if pin is not None and manifest["manifest_sha256"]!=pin:
+        raise ValueError("expected backup manifest SHA-256 mismatch")
     if _scan(path,backup=True,include_report=manifest["format"]==REPORT_FORMAT)!=[row["name"] for row in manifest["files"]]:
         raise ValueError("backup inventory mismatch")
     for row in manifest["files"]:
@@ -292,13 +344,35 @@ def verify_backup(directory):
                                  validate_journal=manifest["format"]==REPORT_FORMAT)
         if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
             raise ValueError("backup halt state mismatch")
+    # Semantic checks open SQLite separately from the first byte pass. Detect
+    # observed drift during those checks, including changes to earlier files.
+    # This is bounded revalidation, not an atomic hostile-filesystem snapshot.
+    for row in manifest["files"]:
+        observed,_=_stream(path/row["name"],_maximum(row["name"]))
+        if observed!={k:row[k] for k in ("bytes","sha256")}:
+            raise ValueError("backup file changed during verification")
+    _,final_raw=_stream(path/MANIFEST,MAX_MANIFEST_BYTES,retain=True)
+    if final_raw!=raw:
+        raise ValueError("backup manifest changed during verification")
+    if _scan(path,backup=True,include_report=manifest["format"]==REPORT_FORMAT)!=[row["name"] for row in manifest["files"]]:
+        raise ValueError("backup inventory changed during verification")
     return manifest
 
 
-def _copy_new(source,destination,expected=None):
-    """Create only a new file. Partial outputs are removed by the caller."""
+def _copy_new(source,destination,expected=None,*,created,remaining=None):
+    """Register ownership after exclusive creation; enforce the copy budget."""
+    maximum=_maximum(source.name)
+    # A restored file must never consume more than its verified manifest size.
+    # Reject growth before writing excess bytes, not after copying and hashing.
+    if expected is not None:
+        maximum=min(maximum,expected["bytes"])
+    if remaining is not None:
+        maximum=min(maximum,remaining)
+    if maximum<1:
+        raise ValueError("backup total size limit")
     with destination.open("xb") as handle:
-        observed,_=_stream(source,_maximum(source.name),output=handle)
+        created.append(destination)
+        observed,_=_stream(source,maximum,output=handle)
         handle.flush()
         os.fsync(handle.fileno())
     if expected is not None and observed!=expected:
@@ -338,10 +412,11 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         destination.mkdir(mode=0o700)
         try:
             files=[]
+            remaining=MAX_TOTAL_BYTES
             for name in names:
                 target=destination/name
-                created.append(target)
-                observed=_copy_new(source/name,target)
+                observed=_copy_new(source/name,target,created=created,remaining=remaining)
+                remaining-=observed["bytes"]
                 if _validate_snapshot(target,name,validate_journal=include_report)!= (state if name==REQUIRED else None):
                     raise ValueError("copied runtime state mismatch")
                 files.append(dict(name=name,**observed))
@@ -354,12 +429,15 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
                     raise ValueError("source changed during backup")
             manifest=_manifest(files,state,build_id)
             target=destination/MANIFEST
-            created.append(target)
             with target.open("xb") as handle:
+                created.append(target)
                 handle.write((_json(manifest)+"\n").encode("ascii"))
                 handle.flush()
                 os.fsync(handle.fileno())
-            return verify_backup(destination)
+            verified=verify_backup(destination)
+            if verified!=manifest:
+                raise ValueError("created backup manifest changed")
+            return verified
         except BaseException:
             _cleanup(destination,created)
             raise
@@ -367,19 +445,20 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         lock.close()
 
 
-def restore_backup(source,destination,*,confirmed=None):
+def restore_backup(source,destination,*,confirmed=None,expected_manifest_sha256=None):
     _confirm(confirmed)
+    pin=_expected_manifest_pin(expected_manifest_sha256)
     source=_directory(source)
     destination=_destination(destination,source)
-    manifest=verify_backup(source)
+    manifest=(verify_backup(source) if pin is None else
+              verify_backup(source,expected_manifest_sha256=pin))
     destination.mkdir(mode=0o700)
     created=[]
     try:
         for row in manifest["files"]:
             target=destination/row["name"]
-            created.append(target)
             expected={k:row[k] for k in ("bytes","sha256")}
-            _copy_new(source/row["name"],target,expected)
+            _copy_new(source/row["name"],target,expected,created=created)
             observed,_=_stream(target,_maximum(row["name"]))
             if observed!=expected:
                 raise ValueError("restored file digest mismatch")
@@ -389,6 +468,15 @@ def restore_backup(source,destination,*,confirmed=None):
                 raise ValueError("restored halt state mismatch")
         if verify_backup(source)!=manifest or _scan(destination,include_report=manifest["format"]==REPORT_FORMAT)!=[r["name"] for r in manifest["files"]]:
             raise ValueError("restore inventory changed")
+        # Later semantic checks and source revalidation can take time. Rehash
+        # every destination file before reporting success, not just at copy.
+        # Bounded drift detection on a cooperating filesystem, not isolation.
+        for row in manifest["files"]:
+            observed,_=_stream(destination/row["name"],_maximum(row["name"]))
+            if observed!={k:row[k] for k in ("bytes","sha256")}:
+                raise ValueError("restored file changed during verification")
+        if sorted(entry.name for entry in destination.iterdir())!=[r["name"] for r in manifest["files"]]:
+            raise ValueError("restore inventory changed")
         # Lock file is deliberately not copied; RuntimeGuard creates it on
         # first launch and persists halted startup before any operation.
         return dict(backup_manifest_sha256=manifest["manifest_sha256"],
@@ -397,6 +485,109 @@ def restore_backup(source,destination,*,confirmed=None):
     except BaseException:
         _cleanup(destination,created)
         raise
+
+
+def verify_restored_state(source, restored, *, confirmed=None, expected_manifest_sha256=None):
+    """Recheck an unused restoration against a separately recorded backup pin.
+
+    Only closed, trusted local directories are supported. No writes, launch,
+    authentication or permission to resume; after startup, bytes may differ.
+    """
+    _confirm(confirmed)
+    pin=_expected_manifest_pin(expected_manifest_sha256)
+    if pin is None:
+        raise ValueError("expected backup manifest SHA-256 required")
+    source=_directory(source)
+    restored=_directory(restored)
+    if source==restored or source in restored.parents or restored in source.parents:
+        raise ValueError("select distinct backup and restored directories")
+    manifest=verify_backup(source,expected_manifest_sha256=pin)
+    names={row["name"] for row in manifest["files"]}
+
+    def check_inventory():
+        seen=set()
+        for entry in restored.iterdir():
+            if entry.name not in names:
+                raise ValueError("restored inventory mismatch; verify before first launch")
+            seen.add(entry.name)
+        if seen!=names:
+            raise ValueError("restored inventory mismatch")
+
+    def check_digest(row):
+        observed,_=_stream(restored/row["name"],_maximum(row["name"]))
+        if observed!={k:row[k] for k in ("bytes","sha256")}:
+            raise ValueError("restored file digest mismatch")
+
+    check_inventory()
+    for row in manifest["files"]:
+        check_digest(row)
+        state=_validate_snapshot(restored/row["name"],row["name"],
+                                 validate_journal=manifest["format"]==REPORT_FORMAT)
+        if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
+            raise ValueError("restored halt state mismatch")
+    if verify_backup(source,expected_manifest_sha256=pin)!=manifest:
+        raise ValueError("backup changed during restored-state verification")
+    for row in manifest["files"]:
+        check_digest(row)
+    check_inventory()
+    return dict(backup_manifest_sha256=pin, verified_restored_files=len(names),
+                runtime_state=manifest["runtime_state"],exact_restored_state_verified=True,
+                **dict.fromkeys(_FLAGS,False))
+
+
+def run_recovery_self_test():
+    """Exercise closed-state recovery with owned synthetic data only."""
+    with TemporaryDirectory(prefix="nexus-recovery-self-test-") as temporary:
+        root=Path(temporary).resolve()
+        source,backup,restored=(root/name for name in ("source","backup","restored"))
+        stamp="2020-01-01T00:00:00Z"
+        with RuntimeGuard(source) as guard:
+            if not guard.is_set():
+                raise ValueError("recovery fixture did not start halted")
+            for task_id,states in (("recovery-fixture",("queued","running","succeeded")),
+                                   ("recovery-queued",("queued",)),
+                                   ("recovery-running",("queued","running"))):
+                for state in states:
+                    guard.events.append(dict(task_id=task_id,target="Synthetic recovery",
+                        state=state,timestamp=stamp))
+            journal=guard.events.read()
+        manifest=create_backup(source,backup,confirmed=True)
+        pin=manifest["manifest_sha256"]
+        result=restore_backup(backup,restored,confirmed=True,expected_manifest_sha256=pin)
+        checked=verify_restored_state(backup,restored,confirmed=True,expected_manifest_sha256=pin)
+        if (result.get("restored") is not True or result.get("backup_manifest_sha256")!=pin
+                or checked.get("exact_restored_state_verified") is not True
+                or checked.get("backup_manifest_sha256")!=pin
+                or checked.get("verified_restored_files")!=len(manifest["files"])):
+            raise ValueError("recovery fixture restored state not verified")
+        with RuntimeGuard(restored) as restarted:
+            status=restarted.status()
+            if (not restarted.is_set() or status["state"]!="halted"
+                    or status["persisted_state"]!="halted" or status["reason"]!="startup"
+                    or status["revision"]!=manifest["runtime_state"]["revision"]+1
+                    or status["external_authority"] is not False):
+                raise ValueError("recovery fixture halted first launch failed")
+            recovered=restarted.events.read()
+            tail=recovered[len(journal):]
+            if (restarted.recovered_count!=2 or len(journal)!=6
+                    or recovered[:len(journal)]!=journal or len(tail)!=2
+                    or {row["task_id"] for row in tail}!={"recovery-queued","recovery-running"}
+                    or any(row["state"]!="interrupted" or row["target"]!="Synthetic recovery"
+                           for row in tail)):
+                raise ValueError("recovery fixture interruption reconciliation failed")
+        with RuntimeGuard(restored) as repeated:
+            status=repeated.status()
+            if (not repeated.is_set() or status["state"]!="halted"
+                    or status["persisted_state"]!="halted" or status["reason"]!="startup"
+                    or status["revision"]!=manifest["runtime_state"]["revision"]+3
+                    or status["external_authority"] is not False
+                    or repeated.recovered_count!=0 or repeated.events.read()!=recovered):
+                raise ValueError("recovery fixture repeat launch changed reconciled state")
+        if verify_backup(backup,expected_manifest_sha256=pin)!=manifest:
+            raise ValueError("recovery fixture backup changed")
+        return dict(restored_files=len(manifest["files"]),journal_events=len(recovered),
+                    recovered_tasks=2,repeat_recovery_verified=True,
+                    halted_first_launch=True,external_authority=False)
 
 
 def main():
@@ -409,15 +600,28 @@ def main():
         cmd.add_argument("--confirm-offline",action="store_true")
         if name=="backup":
             cmd.add_argument("--build-id",help="Assert exact 40-character application commit; include latest Scout report")
+        else:
+            cmd.add_argument("--expected-manifest-sha256",help="Require a separately recorded backup manifest digest")
     cmd=sub.add_parser("verify")
     cmd.add_argument("source")
+    cmd.add_argument("--expected-manifest-sha256",help="Require a separately recorded backup manifest digest")
+    cmd=sub.add_parser("verify-restored")
+    cmd.add_argument("source")
+    cmd.add_argument("restored")
+    cmd.add_argument("--confirm-offline",action="store_true")
+    cmd.add_argument("--expected-manifest-sha256",required=True,
+                     help="Separately recorded backup manifest digest")
     args=parser.parse_args()
     if args.operation=="backup":
         result=create_backup(args.source,args.destination,confirmed=args.confirm_offline,build_id=args.build_id)
     elif args.operation=="restore":
-        result=restore_backup(args.source,args.destination,confirmed=args.confirm_offline)
+        result=restore_backup(args.source,args.destination,confirmed=args.confirm_offline,
+                              expected_manifest_sha256=args.expected_manifest_sha256)
+    elif args.operation=="verify-restored":
+        result=verify_restored_state(args.source,args.restored,confirmed=args.confirm_offline,
+                                     expected_manifest_sha256=args.expected_manifest_sha256)
     else:
-        result=verify_backup(args.source)
+        result=verify_backup(args.source,expected_manifest_sha256=args.expected_manifest_sha256)
     print(_json(result))
 
 

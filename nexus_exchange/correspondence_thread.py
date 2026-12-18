@@ -115,7 +115,7 @@ MAX_THREADS = 1000
 MAX_THREAD_PAYLOAD = 32768
 _TABLE = "operator_threads_v1"
 _THREAD_READ_COLUMNS = ", ".join(
-    f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} THEN {column} END"
+    f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<={limit} THEN CAST({column} AS BLOB) END"
     for column, limit in (("draft_id",64),("recipient_id",64),("thread_id",64),
                           ("head_sha256",64),("payload","?"),("digest",64)))
 
@@ -215,7 +215,12 @@ class ThreadStore:
             raise ValueError("duplicate correspondence thread identity")
         if not rows:
             return None
-        row = rows[0]
+        # Decode bounded raw bytes explicitly, so malformed SQLite TEXT never
+        # escapes as an OperationalError containing database content.
+        try:
+            row = tuple(value.decode("ascii") if type(value) is bytes else None for value in rows[0])
+        except UnicodeDecodeError:
+            raise ValueError("thread storage integrity mismatch") from None
         payload = row[4]
         if (any(type(value) is not str for value in row) or not payload.isascii()
                 or _digest(payload) != row[5]):

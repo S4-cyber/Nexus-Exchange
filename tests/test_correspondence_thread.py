@@ -246,3 +246,34 @@ class DurableCorrespondenceTests(unittest.TestCase):
             self.assertFalse(latest["reply_authenticated"])
         with ThreadStore(self.path,existing_only=True) as store:
             self.assertEqual(store.get(self.draft,self.recipient,halted=False),latest)
+
+    def test_invalid_utf8_in_thread_storage_is_sanitized_and_preserved(self):
+        from nexus_exchange.correspondence_thread import ThreadStore
+        with ThreadStore(self.path) as store:
+            opened = store.open(self.draft, self.recipient, now=NOW,
+                                confirmed=True, halted=False)
+            args = dict(kind="SIMULATED_REPLY", evidence_reference=REFERENCE,
+                        now=NOW, expected_head=opened["head_sha256"],
+                        confirmed=True, halted=False)
+            for column in ("thread_id", "head_sha256", "payload", "digest"):
+                with self.subTest(column=column):
+                    original = store.db.execute("SELECT "+column+
+                        " FROM main.operator_threads_v1").fetchone()[0]
+                    store.db.execute("UPDATE main.operator_threads_v1 SET "+column+
+                                     "=CAST(X'FF' AS TEXT)")
+                    try:
+                        for operation in (
+                            lambda: store.get(self.draft, self.recipient, halted=False),
+                            lambda: store.open(self.draft, self.recipient, now=NOW,
+                                               confirmed=True, halted=False),
+                            lambda: store.append(self.draft, self.recipient, **args),
+                        ):
+                            with self.assertRaisesRegex(ValueError, "^thread storage integrity mismatch$"):
+                                operation()
+                            self.assertFalse(store.db.in_transaction)
+                            self.assertEqual(store.db.execute("SELECT hex("+column+
+                                ") FROM main.operator_threads_v1").fetchone()[0], "FF")
+                    finally:
+                        store.db.execute("UPDATE main.operator_threads_v1 SET "+column+"=?",
+                                         (original,))
+            self.assertEqual(store.get(self.draft, self.recipient, halted=False), opened)

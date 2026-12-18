@@ -174,6 +174,13 @@ def open_scenario_window(parent,row,*,directory,halt_check,council_action=None,c
     ttk.Label(content,text="SCOUT — Hypothetical financial and delivery plan",
               font=("Segoe UI",18)).pack(pady=6)
     ttk.Label(content,text=row["title"],wraplength=1020).pack(padx=12)
+    if row.get("source_description_excerpt"):
+        ttk.Label(content,text="Source excerpt — historical, not independently verified requirements",
+                  wraplength=1020).pack(anchor="w",padx=12,pady=(4,0))
+        source_text=ScrolledText(content,height=3,width=1,wrap="word")
+        source_text.pack(fill="x",padx=12,pady=4)
+        source_text.insert("1.0",row["source_description_excerpt"])
+        source_text.configure(state="disabled")
     ttk.Label(content,text="Blank = unknown, not zero. All values are owner assumptions; no income, budget or authorization is verified.",
               wraplength=1020).pack(pady=4)
     values={key:tk.StringVar(master=window,value="") for key in KEYS}

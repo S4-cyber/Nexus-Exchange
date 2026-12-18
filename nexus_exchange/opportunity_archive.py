@@ -22,6 +22,81 @@ MAX_BATCH = 100
 # Bound the payload transferred to Python before decoding corrupt local rows.
 MAX_PAYLOAD_BYTES = 40_000
 
+def archive_capacity(connection, *, row_limit, batch_limit):
+    """Read a bounded count from the durable archive in the caller's snapshot."""
+    if (type(row_limit) is not int or not 1 <= row_limit <= 1_000_000
+            or type(batch_limit) is not int or not 1 <= batch_limit <= row_limit):
+        raise ValueError('invalid archive capacity limits')
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT 1 FROM main.observations_v1 LIMIT ?)''', (row_limit + 1,)).fetchone()[0]
+    remaining = max(0, row_limit - count)
+    if count > row_limit:
+        state = 'OVER_LIMIT'
+    elif count == row_limit:
+        state = 'FULL'
+    elif remaining < batch_limit:
+        state = 'NEAR_LIMIT'
+    else:
+        state = 'AVAILABLE'
+    return dict(observations_at_least=count, count_exact=count <= row_limit,
+                row_limit=row_limit, remaining=remaining, max_batch=batch_limit, state=state)
+
+
+def capacity_message(report):
+    """Format an internally generated snapshot; no raw observation content."""
+    count = str(report['observations_at_least'])
+    if not report['count_exact']:
+        count = 'at least ' + count
+    message = (f"Archive capacity: {count} / {report['row_limit']} observations; "
+               f"{report['remaining']} remaining.")
+    if report['state'] in ('FULL', 'OVER_LIMIT'):
+        message += ' Capacity review required; no automatic deletion.'
+    elif report['state'] == 'NEAR_LIMIT':
+        message += ' Less than one maximum batch remains; plan retention review.'
+    return message
+
+
+def archive_rollover_inventory(connection, *, row_limit=MAX_ROWS):
+    """Count release identities in a read-only snapshot; never authorize removal.
+
+    Additional observations are not deletion candidates. This does not inspect
+    evidence references, lineage, timestamps, payloads, or backup integrity.
+    """
+    if type(row_limit) is not int or not 1 <= row_limit <= MAX_ROWS:
+        raise ValueError('invalid rollover inventory limit')
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    capacity = archive_capacity(connection, row_limit=row_limit, batch_limit=1)
+    count = capacity['observations_at_least']
+    distinct = additional = None
+    if capacity['count_exact']:
+        total, valid, distinct = connection.execute('''WITH identities AS (
+            SELECT CASE WHEN typeof(opportunity_key)='text'
+                AND length(CAST(opportunity_key AS BLOB))=64
+                AND length(opportunity_key)=64
+                AND opportunity_key NOT GLOB '*[^0-9a-f]*'
+                THEN opportunity_key END AS valid_key
+            FROM main.observations_v1)
+            SELECT COUNT(*), COUNT(valid_key), COUNT(DISTINCT valid_key COLLATE BINARY)
+            FROM identities''').fetchone()
+        if total != count or valid != count:
+            raise ValueError('invalid archive observation identity')
+        additional = count - distinct
+    return dict(observations_at_least=count, count_exact=capacity['count_exact'],
+                distinct_release_count=distinct, additional_observation_count=additional,
+                reference_coverage_verified=False, backup_verified=False, removal_authorized=False)
+
+
+def rollover_message(report):
+    """Display internally generated counts without implying retention eligibility."""
+    if report['count_exact']:
+        message = (f"Distinct release identities: {report['distinct_release_count']}; "
+                   f"additional historical observations: {report['additional_observation_count']}.")
+    else:
+        message = 'Rollover inventory incomplete; archive exceeds its review limit.'
+    return message + ' Backup and reference coverage not verified. No removal authorized.'
+
+
 def _encode(item):
     if type(item) is not TenderObservation or type(item.opportunity) is not Opportunity:
         raise ValueError("normalized tender observation required")
@@ -54,6 +129,151 @@ def _encode(item):
     payload = json.dumps(dict(raw=raw,published_at=published.isoformat()),
         sort_keys=True,separators=(",",":"),allow_nan=False)
     return canonical.key, raw["retrieved_at"], payload
+
+_OBSERVATION_PROJECTION = """SELECT
+    CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+        THEN opportunity_key ELSE NULL END,
+    CASE WHEN typeof(retrieved_at)='text' AND length(CAST(retrieved_at AS BLOB))<=64
+        THEN retrieved_at ELSE NULL END,
+    CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
+        THEN payload ELSE NULL END
+    FROM main.observations_v1"""
+
+
+def _decode_stored_observation(key,stamp,payload):
+    if key is None or stamp is None or payload is None:
+        raise ValueError("invalid stored observation")
+    try:
+        data=json.loads(payload)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid stored observation") from exc
+    if (type(data) is not dict or set(data)!={"raw","published_at"}
+            or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
+        raise ValueError("invalid stored observation")
+    o=normalize(data["raw"])
+    item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
+    if _encode(item)!=(key,stamp,payload):
+        raise ValueError("invalid stored observation")
+    return item
+
+
+def inspect_archive_pins(connection, pins):
+    """Check supplied historical pins only, not discovery of all references.
+
+    Match exact key, normalized retrieval time and canonical payload digest.
+    A superseded observation can match; no current eligibility or removal
+    authority follows. Caller must provide a trusted query-only snapshot.
+    """
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if type(pins) not in (list, tuple) or not 1 <= len(pins) <= MAX_BATCH:
+        raise ValueError('bounded nonempty archive pin list required')
+    expected = {}
+    for pin in pins:
+        if type(pin) is not dict or set(pin) != {
+                'opportunity_key', 'retrieved_at', 'archive_observation_sha256'}:
+            raise ValueError('invalid archive pin schema')
+        key, digest = pin['opportunity_key'], pin['archive_observation_sha256']
+        if any(type(value) is not str or len(value) != 64 or
+               not re.fullmatch('[0-9a-f]{64}', value) for value in (key, digest)):
+            raise ValueError('invalid archive pin identity')
+        stamp = _timestamp(pin['retrieved_at']).isoformat(timespec='microseconds')
+        identity = (key, stamp)
+        if identity in expected:
+            raise ValueError('duplicate archive pin identity')
+        expected[identity] = digest
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT 1 FROM main.observations_v1 LIMIT ?)''', (MAX_ROWS + 1,)).fetchone()[0]
+    if count > MAX_ROWS:
+        raise ValueError('archive capacity review required')
+    matched = missing = mismatched = 0
+    for (key, stamp), digest in expected.items():
+        rows = connection.execute(_OBSERVATION_PROJECTION + '''
+            WHERE opportunity_key COLLATE BINARY=? AND retrieved_at COLLATE BINARY=? LIMIT 2''',
+            (MAX_PAYLOAD_BYTES, key, stamp)).fetchall()
+        if not rows:
+            missing += 1
+            continue
+        if len(rows) != 1:
+            raise ValueError('duplicate archive observation')
+        stored_key, stored_stamp, payload = rows[0]
+        _decode_stored_observation(stored_key, stored_stamp, payload)
+        if (stored_key, stored_stamp) != (key, stamp):
+            raise ValueError('archive pin scope mismatch')
+        if sha256(payload.encode('utf-8')).hexdigest() == digest:
+            matched += 1
+        else:
+            mismatched += 1
+    return dict(supplied=len(expected), matched=matched, missing=missing,
+                mismatched=mismatched, supplied_pins_matched=matched == len(expected),
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def validate_process_lineage_snapshot(connection, observed_keys):
+    """Validate stored lineage against already validated observation keys.
+
+    Legacy missing lineage is permitted; no source truth or coverage claim.
+    """
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    if type(observed_keys) is not set or len(observed_keys) > MAX_ROWS:
+        raise ValueError('invalid archive lineage observation scope')
+    objects = connection.execute("""SELECT type, name COLLATE BINARY='process_lineage_v1'
+        FROM main.sqlite_master WHERE name COLLATE NOCASE='process_lineage_v1' LIMIT 2""").fetchall()
+    if not objects:
+        return 0
+    if objects != [('table', 1)]:
+        raise ValueError('invalid archive lineage schema')
+    if connection.execute("""SELECT 1 FROM main.sqlite_master
+        WHERE type='trigger' AND tbl_name COLLATE NOCASE='process_lineage_v1' LIMIT 1""").fetchone() is not None:
+        raise ValueError('archive lineage mutation hooks not permitted')
+    seen = set()
+    scopes = {}
+    for key, publisher, ocid, release_id in connection.execute("""SELECT
+        CASE WHEN typeof(opportunity_key)='text' AND length(CAST(opportunity_key AS BLOB))=64
+            THEN opportunity_key END,
+        CASE WHEN typeof(publisher)='text' AND length(CAST(publisher AS BLOB))<=400
+            THEN publisher END,
+        CASE WHEN typeof(ocid)='text' AND length(CAST(ocid AS BLOB))<=1024 THEN ocid END,
+        CASE WHEN typeof(release_id)='text' AND length(CAST(release_id AS BLOB))<=1024 THEN release_id END
+        FROM main.process_lineage_v1 LIMIT ?""", (MAX_ROWS + 1,)):
+        try:
+            if _text(publisher, 100) != publisher or _text(ocid, 256) != ocid:
+                raise ValueError('noncanonical process scope')
+            expected = _opportunity_key(publisher, release_identity(publisher, {'ocid': ocid, 'id': release_id}))
+        except ValueError as exc:
+            raise ValueError('invalid archive lineage identity') from exc
+        if key != expected or key not in observed_keys or key in seen:
+            raise ValueError('invalid archive lineage reference')
+        seen.add(key)
+        scope = (publisher, ocid)
+        scopes[scope] = scopes.get(scope, 0) + 1
+        if scopes[scope] > MAX_BATCH:
+            raise ValueError('archive lineage capacity review required')
+    return len(seen)
+
+
+def validate_observation_snapshot(connection):
+    """Validate every bounded observation, not source truth or reference coverage."""
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+    count = connection.execute('''SELECT COUNT(*) FROM (
+        SELECT 1 FROM main.observations_v1 LIMIT ?)''', (MAX_ROWS + 1,)).fetchone()[0]
+    if count > MAX_ROWS:
+        raise ValueError('archive capacity review required')
+    seen = set()
+    for key, stamp, payload in connection.execute(_OBSERVATION_PROJECTION + ' LIMIT ?',
+                                                  (MAX_PAYLOAD_BYTES, MAX_ROWS + 1)):
+        _decode_stored_observation(key, stamp, payload)
+        identity = (key, stamp)
+        if identity in seen:
+            raise ValueError('duplicate archive observation')
+        seen.add(identity)
+    if len(seen) != count:
+        raise ValueError('archive observation count mismatch')
+    validate_process_lineage_snapshot(connection, {key for key, _ in seen})
+    return count
+
 
 class OpportunityArchive:
     # Use the durable namespace explicitly: connection-local TEMP objects
@@ -161,6 +381,14 @@ class OpportunityArchive:
         inserted = 0
         self.db.execute("BEGIN IMMEDIATE")
         try:
+            # Reject mutation hooks before a write can report nonexistent or
+            # altered evidence. Inspect both namespaces, without reading SQL bodies.
+            if self.db.execute("""SELECT 1 FROM main.sqlite_master
+                WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('observations_v1','process_lineage_v1')
+                UNION ALL SELECT 1 FROM temp.sqlite_master
+                WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('observations_v1','process_lineage_v1')
+                LIMIT 1""").fetchone() is not None:
+                raise ValueError("archive mutation hooks not permitted")
             count = self.db.execute("SELECT COUNT(*) FROM main.observations_v1").fetchone()[0]
             for key,stamp,payload in rows:
                 # Compare exact stored bytes in SQLite, never transfer a corrupt
@@ -176,7 +404,9 @@ class OpportunityArchive:
                     continue
                 if count+inserted>=MAX_ROWS:
                     raise ValueError("archive capacity review required")
-                self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
+                cursor = self.db.execute("INSERT INTO main.observations_v1 (opportunity_key,retrieved_at,payload) VALUES (?,?,?)",(key,stamp,payload))
+                if cursor.rowcount != 1:
+                    raise ValueError("archive observation write not confirmed")
                 inserted += 1
             for key,publisher,ocid,release_id in lineage:
                 prior = self.db.execute("""SELECT publisher=? AND ocid=? AND release_id=?
@@ -194,14 +424,24 @@ class OpportunityArchive:
                     (publisher,ocid,MAX_BATCH)).fetchone()[0]
                 if scope_count>=MAX_BATCH:
                     raise ValueError("process lineage capacity review required")
-                self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
+                cursor = self.db.execute("INSERT INTO main.process_lineage_v1 VALUES (?,?,?,?)",
                     (key,publisher,ocid,release_id))
+                if cursor.rowcount != 1:
+                    raise ValueError("archive lineage write not confirmed")
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
         return inserted
+
+    def capacity(self):
+        """Report observation capacity without reading payloads or granting writes."""
+        return archive_capacity(self.db, row_limit=MAX_ROWS, batch_limit=MAX_BATCH)
+
+    def rollover_inventory(self):
+        """Report historical identity counts within an existing read-only snapshot."""
+        return archive_rollover_inventory(self.db)
 
     def recent(self,*,now,limit=20):
         """Return historical observations, re-screened at explicit evaluation time."""
@@ -283,10 +523,10 @@ class OpportunityArchive:
         if opportunity_keys == ():
             return ()
         result=[]
-        query="""SELECT opportunity_key,retrieved_at,
-            CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=?
-                THEN payload ELSE NULL END
-            FROM main.observations_v1"""
+        # Bound all projected fields before materializing corrupt rows.
+        # Keep filtering/order on the stored identities and reject, not skip,
+        # an invalid selected row. Canonical re-encoding still decides validity.
+        query=_OBSERVATION_PROJECTION
         params=(MAX_PAYLOAD_BYTES,)
         if opportunity_keys is not None:
             query += " WHERE opportunity_key IN (" + ",".join("?" for _ in opportunity_keys) + ")"
@@ -294,18 +534,6 @@ class OpportunityArchive:
         query += " ORDER BY retrieved_at DESC,opportunity_key LIMIT ?"
         rows=self.db.execute(query,params+(limit,))
         for key,stamp,payload in rows:
-            if payload is None:
-                raise ValueError("invalid stored observation")
-            try:
-                data=json.loads(payload)
-            except (ValueError, RecursionError) as exc:
-                raise ValueError("invalid stored observation") from exc
-            if (type(data) is not dict or set(data)!={"raw","published_at"}
-                    or type(data["raw"]) is not dict or type(data["published_at"]) is not str):
-                raise ValueError("invalid stored observation")
-            o=normalize(data["raw"])
-            item=TenderObservation(o,o.external_id,_timestamp(data["published_at"]))
-            if _encode(item)!=(key,stamp,payload):
-                raise ValueError("invalid stored observation")
-            result.append(Review(item,screen(o,now=now)))
+            item=_decode_stored_observation(key,stamp,payload)
+            result.append(Review(item,screen(item.opportunity,now=now)))
         return tuple(result)

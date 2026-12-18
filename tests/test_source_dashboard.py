@@ -1,7 +1,7 @@
 import unittest
 from hashlib import sha256
 
-from nexus_exchange.source_dashboard import project_sources
+from nexus_exchange.source_dashboard import project_sources, latest_source_stages, source_status_hint
 
 LABELS = {"sam": "SAM.gov", "ted": "EU TED", "usaspending": "USAspending (historical awards)"}
 STAMP = "2026-12-02T00:00:00+00:00"
@@ -45,6 +45,19 @@ class SourceDashboardTests(unittest.TestCase):
         self.assertEqual(states, {"sam": "Engaged"})
         self.assertEqual(groups["sam"], [])
 
+    def test_latest_diagnostic_and_missing_detail(self):
+        older = ("a" * 32 + "/ted", "Completed", "EU TED", "old", STAMP)
+        newest = ("b" * 32 + "/ted", "Needs attention", "EU TED", "Provider timed out.", STAMP)
+        fake = ("journal/ted", "Needs attention", "EU TED", "not a source stage", STAMP)
+        latest = latest_source_stages([fake, newest, older], LABELS)
+        self.assertEqual(latest, {"ted": newest})
+        self.assertIn("Provider timed out.", source_status_hint("ted", latest, LABELS, True))
+        self.assertNotIn("old", source_status_hint("ted", latest, LABELS, True))
+        self.assertIn("No search recorded", source_status_hint("sam", latest, LABELS, True))
+        self.assertIn("unavailable", source_status_hint("ted", latest, LABELS, False))
+        hold = ("scout-activity-review-required", "Needs attention", "Unavailable", "", STAMP)
+        self.assertEqual(latest_source_stages([newest, hold], LABELS), {})
+
     def test_unclassified_legacy_row_not_misattributed(self):
         old = ("finding-legacy", "Finding", "Legacy", "No source identity", STAMP)
         groups, _, _, omitted = project_sources([old], LABELS)
@@ -64,8 +77,10 @@ class NativeSourceDashboardTests(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.root.geometry("800x550")
         self.opened = []
+        self.notice_opened = []
         self.board = SourceDashboard(self.root, LABELS, activity_factory=ActivityPanel,
-                                     on_browse=self.opened.append)
+                                     on_browse=self.opened.append,
+                                     on_notice=lambda source, notice: self.notice_opened.append((source, notice)))
         self.task = ("a" * 32 + "/sam", "Engaged", "SAM.gov", "", STAMP)
 
     def test_live_count_drilldown_selection_and_back(self):
@@ -94,6 +109,45 @@ class NativeSourceDashboardTests(unittest.TestCase):
         self.assertEqual(set(self.board.activity.visible), {self.task[0]})
         self.assertFalse(any(isinstance(w, __import__("tkinter").Toplevel)
                              for w in self.root.winfo_children()))
+
+    def test_open_selected_notice_uses_visible_exact_identity(self):
+        from types import SimpleNamespace
+        a, b = finding("sam", "1"), finding("ted", "2")
+        self.board.display([self.task, a, b], [self.task, a, b])
+        self.board.select("sam")
+        self.root.update()
+        tree = self.board.activity.tree
+        self.assertTrue(tree.bind("<Double-1>"))
+        self.assertTrue(tree.bind("<Return>"))
+        tree.selection_set(a[0])
+        self.board.open_finding()
+        self.assertEqual(self.notice_opened, [("sam", "1")])
+        tree.see(a[0])
+        self.root.update()
+        x, y, width, height = tree.bbox(a[0])
+        self.board.open_clicked(SimpleNamespace(x=x + min(5, width - 1), y=y + height // 2))
+        self.assertEqual(self.notice_opened, [("sam", "1"), ("sam", "1")])
+        self.board.open_finding(b[0])
+        self.board.select(None)
+        self.board.open_finding(self.task[0])
+        self.assertEqual(len(self.notice_opened), 2)
+
+    def test_hover_diagnostics_update_and_clear(self):
+        tile = self.board.tiles["ted"]
+        stage = ("b" * 32 + "/ted", "Needs attention", "EU TED", "Provider timed out.", STAMP)
+        self.board.display([stage], [stage])
+        self.root.update()
+        tile.event_generate("<Enter>")
+        self.root.update()
+        self.assertIn("Provider timed out.", self.board.hint.cget("text"))
+        updated = (*stage[:3], "Updated diagnostic.", STAMP)
+        self.board.display([updated], [updated])
+        self.assertIn("Updated diagnostic.", self.board.hint.cget("text"))
+        tile.event_generate("<Leave>")
+        self.root.update()
+        self.assertNotIn("Updated diagnostic.", self.board.hint.cget("text"))
+        self.board.select("ted")
+        self.assertIn("Updated diagnostic.", self.board.hint.cget("text"))
 
     def test_unavailable_clears_selected_findings(self):
         a = finding("sam", "1")

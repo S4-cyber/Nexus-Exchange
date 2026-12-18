@@ -44,6 +44,20 @@ def _scope(task, binding):
         raise ValueError('SAM_BINDING_SCOPE_INVALID')
 
 
+def _check_reservation_history(rows, stamp, task, binding):
+    """Shared admission predicate for structurally validated ledger rows."""
+    if len(rows) >= MAX_ROWS:
+        raise PermissionError('SAM_BUDGET_CAPACITY_EXHAUSTED')
+    if rows and (rows[-1][3] is None or stamp - rows[-1][3] < COOLDOWN):
+        raise PermissionError('SAM_BUDGET_OPEN_OR_COOLDOWN')
+    if sum(stamp - row[2] < WINDOW for row in rows) >= MAX_REQUESTS:
+        raise PermissionError('SAM_BUDGET_WINDOW_EXHAUSTED')
+    attempts = [row for row in rows if row[5] == task]
+    if attempts and (len(attempts) >= MAX_TASK_ATTEMPTS or attempts[-1][4] != 'FAILED'
+                     or attempts[-1][6] != binding):
+        raise PermissionError('SAM_BINDING_TASK_BLOCKED')
+
+
 class BoundRegistrationBudget(RegistrationBudget):
     """Single-use claim and three lifetime reservations per immutable task.
 
@@ -92,16 +106,7 @@ class BoundRegistrationBudget(RegistrationBudget):
         stamp = _stamp(now)
         with self._transaction() as db:
             rows = self._history(db)
-            if len(rows) >= MAX_ROWS:
-                raise PermissionError('SAM_BUDGET_CAPACITY_EXHAUSTED')
-            if rows and (rows[-1][3] is None or stamp - rows[-1][3] < COOLDOWN):
-                raise PermissionError('SAM_BUDGET_OPEN_OR_COOLDOWN')
-            if sum(stamp - row[2] < WINDOW for row in rows) >= MAX_REQUESTS:
-                raise PermissionError('SAM_BUDGET_WINDOW_EXHAUSTED')
-            attempts = [row for row in rows if row[5] == task]
-            if attempts and (len(attempts) >= MAX_TASK_ATTEMPTS or attempts[-1][4] != 'FAILED'
-                             or attempts[-1][6] != binding):
-                raise PermissionError('SAM_BINDING_TASK_BLOCKED')
+            _check_reservation_history(rows, stamp, task, binding)
             token = uuid.uuid4().hex
             _permit(approved, quota_confirmed, halt_check)
             db.execute('INSERT INTO main.reservations VALUES (?,?,?,NULL,NULL,?,?,NULL)',

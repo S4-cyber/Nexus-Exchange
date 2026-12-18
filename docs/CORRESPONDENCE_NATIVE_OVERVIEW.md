@@ -33,3 +33,58 @@ guarded errors also clear it. The shared black/green/purple style is retained.
   Supabase projects empty; skill registry empty. No new spending/resources.
 - Independent review and integrated visual/owner acceptance remain outstanding.
   All formal E01–E42 gates remain 0/42 accepted. No live commercial action.
+
+## 2026-12-17 — Compare a file against one saved event
+
+GRI-8 and GRI-10 · E16/E17/E25/E31/E32/E38/E40 · H03/H06/H07/H08
+
+In Operator, select an existing quotation and open **Local correspondence**.
+Leave the supplier form blank for read-only access. Choose the saved recipient,
+click **Inspect history**, then select a **Saved event** by sequence, kind and
+recorded time. Choose **Compare event file…** and select an original local file
+or an identical copy. **Compare evidence…** remains the separate check for the
+recipient declaration.
+
+The result shows both SHA-256 values and sizes, the event identifier, the
+inspected thread head, recipient and draft. It never displays the chosen path
+or document contents. A mismatch is a reason to locate the original file.
+A match establishes byte agreement only. It cannot authenticate a reply,
+verify delivery, grant permission to contact anyone or authorize an action.
+
+The runtime requires an explicit selection and an offline Governor decision.
+It reconstructs the bounded history before reading the file and compares
+the saved draft, recipient and entire thread again afterward. A stale head,
+missing event, changed selection, halt or changed history withholds the result.
+Inspect again after an append. These observations cannot rule out changes
+after the last read. The ordinary evidence limits apply, 1 byte to 16 MiB.
+No new database, file copy, external adapter or dispatch path is introduced.
+
+The restored Genesis exercise now compares the simulated reply and an
+unrelated file against the saved reply event. The portable 41-check format
+stays unchanged. Require the exact source revision and successful desktop
+smoke stage when assessing builds. Windows GUI smoke covers both the active
+form and read-only reopen.
+
+### Private verification
+
+- The original checkout at [d857a98](https://github.com/S4-cyber/Nexus-Exchange/commit/d857a98b7fcc238af95a09e78e45671c4a987fe6)
+  lacked the thread operation. Negative controls subsequently reproduced
+  acceptance of wrong thread identity or an unexpected contact permission
+  flag in the diagnostic. Both now fail closed. The 25 recipient and event
+  tests pass, including append during comparison and cancellation. Independent
+  review confirmed the fixes. All four headless desktop stages passed.
+- Python 3.13.5, 32 synthetic events, ten local comparisons per file during
+  regression. The first event (15 bytes) took 4.13 ms median, the last
+  (16 MiB) took 18.75 ms median. All three correspondence databases retained
+  identical bytes. These timings describe this Linux checkout only.
+- The [OCDS 1.1 Document schema](https://github.com/open-contracting/standard/blob/1e98b792b2d48dfc806d974b08fccc1c50df5740/schema/release-schema.json)
+  distinguishes document identity, URL and publication metadata. None is a
+  substitute for a saved byte reference. Reviewed the Apache-2.0 license and
+  documentation requirements. No code or dependency was imported.
+- The final private suite ran 3,781 tests in 112.448 seconds, 3,677 passed
+  and 104 skipped. The original 18 tests from the four advisory test files
+  on #109 and #110 also passed. Source checks found zero issues in 258 files.
+  Local GUI testing was unavailable because the display server could not open
+  a socket. Verify the successor Windows run and archive separately.
+  Trusted desktop login, installed recovery validation and independent
+  release review remain open. Formal acceptance remains 0/42.

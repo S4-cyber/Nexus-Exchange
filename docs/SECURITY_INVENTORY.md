@@ -76,3 +76,8 @@ failure (matching blob hashes); four integration tests added; exact full
 checkout DNS blocked and hosted candidate checks pending. No new runtime
 dependencies, external actions, cost, Operative changes or formal main
 acceptance (0/42).
+
+
+## 2026-12-15 — source inventory capacity and report parity
+
+The exact 2cad9a9 source tree contains 257 flat application Python files and exceeds the previous 256-file producer and consumer limits. Use the shared 320-file bound, retaining 512 KiB per file and 256 KiB per serialized report; explicitly reject aggregate source sizes over 128 MiB (the prior maximum). Both producer and preview verification use the same count/byte limits. No truncation, path exemption, relaxed finding policy or authority grant. The new fixture checks 257/320/321 files, a finding in the last file and aggregate-bound rejection. Previous CI failed at the inventory limit; successor hosted tests required. See LAUNCH_ACCEPTANCE.md for exact evidence and local harness limitations. Formal acceptance remains 0/42.

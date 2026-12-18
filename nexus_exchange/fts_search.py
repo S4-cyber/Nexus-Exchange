@@ -12,7 +12,7 @@ from .local_import import _pairs, _integer, _decimal, _constant
 from .ocds_identity import release_identity
 from .revenue_pathways import CHECKS
 from .sam_search import SearchError
-from .scout import _text, _timestamp
+from .scout import _text, _timestamp, plain_source_text, source_excerpt
 
 HOST = "www.find-tender.service.gov.uk"
 PATH = "/api/1.0/ocdsReleasePackages"
@@ -51,6 +51,8 @@ def notice_url(notice_id):
 def _request(params):
     try:
         return read_feed("uk_tender", params)[:2]
+    except ValueError:
+        raise SearchError("FTS_RESPONSE_TOO_LARGE_OR_INVALID") from None
     except Exception:
         raise SearchError("FTS_TRANSPORT_FAILURE") from None
 
@@ -132,13 +134,18 @@ def _notice(raw, now):
     blockers=reasons+["COMPLETE_PROCESS_HISTORY_UNVERIFIED","CURRENT_TENDER_STATE_UNVERIFIED",
         "REQUIREMENTS_UNVERIFIED","ELIGIBILITY_UNVERIFIED","DELIVERY_CAPABILITY_UNVERIFIED",
         "COMPENSATION_UNVERIFIED","CASH_EXPOSURE_UNKNOWN","OWNER_APPROVAL_REQUIRED"]
-    return dict(key=key,notice_id=notice,ocid=ocid,title=title,source_url=url,
+    lead = dict(key=key,notice_id=notice,ocid=ocid,title=title,source_url=url,
         retrieved_at=now.isoformat(),release_date=released.isoformat(),tags=tags,
         deadline=deadline.isoformat() if deadline else None,
         research_candidate=not reasons,execution_eligible=False,external_authority=False,
         cash_exposure=None,blockers=blockers,
         todo=[dict(key=k,notice_id=notice,instruction=t,status="needs independent evidence")
               for k,t in CHECKS])
+    excerpt = source_excerpt(plain_source_text(tender.get("description")))
+    if excerpt:
+        lead["source_description_excerpt"] = excerpt
+    return lead
+
 
 def _mark_latest(rows):
     groups={}
@@ -170,6 +177,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
     if type(now) is not datetime or now.utcoffset() is None:
         raise ValueError("aware clock required")
     now=now.astimezone(timezone.utc)
+    last_observed=now
     base=query.parameters(now)
     request=_request if transport is None else transport
     cursor=None
@@ -191,6 +199,12 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
             params["cursor"]=cursor
         try:
             status,raw=request(params)
+        except SearchError as error:
+            # Preserve only the fixed local response-validation reason, never provider text.
+            if (type(error) is SearchError and len(error.args) == 1 and
+                    type(error.args[0]) is str and error.args[0] == "FTS_RESPONSE_TOO_LARGE_OR_INVALID"):
+                raise SearchError("FTS_RESPONSE_TOO_LARGE_OR_INVALID") from None
+            raise SearchError("FTS_TRANSPORT_FAILURE") from None
         except Exception:
             raise SearchError("FTS_TRANSPORT_FAILURE") from None
         require_consent()
@@ -215,7 +229,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
             if type(observed) is not datetime or observed.utcoffset() is None:
                 raise ValueError("invalid retrieval time")
             observed=observed.astimezone(timezone.utc)
-            if observed<now:
+            if observed<last_observed:
                 raise ValueError("clock moved backward")
             for item in releases:
                 lead=_notice(item,observed)
@@ -235,6 +249,7 @@ def search(query,*,approved=None,halt_check=None,transport=None,clock=None):
                     raise ValueError("repeated or empty continuation")
                 seen_cursors.add(cursor)
             digests.append(hashlib.sha256(raw).hexdigest())
+            last_observed=observed
         except (ValueError,TypeError,KeyError,RecursionError,UnicodeError,OverflowError):
             raise SearchError("FTS_RESPONSE_INVALID_OR_INCONSISTENT") from None
         if cursor is None:

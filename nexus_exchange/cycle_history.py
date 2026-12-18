@@ -84,7 +84,7 @@ def _read(db, digest):
             THEN CAST(finished AS BLOB) END,
         CASE WHEN typeof(status)='text' AND length(CAST(status AS BLOB))<=256
             THEN CAST(status AS BLOB) END
-        FROM cycle_briefs WHERE digest COLLATE BINARY=? LIMIT 2""",
+        FROM main.cycle_briefs WHERE digest COLLATE BINARY=? LIMIT 2""",
                            (MAX_BYTES, digest)).fetchall()
     if len(rows) != 1:
         raise ValueError("Saved cycle report unavailable.")
@@ -99,14 +99,14 @@ def _read(db, digest):
 
 def validate_archive(db):
     """Validate all retained reports on a closed, read-only snapshot."""
-    entries = db.execute("SELECT type, name FROM sqlite_master WHERE name COLLATE NOCASE='cycle_briefs' LIMIT 2").fetchall()
+    entries = db.execute("SELECT type, name FROM main.sqlite_master WHERE name COLLATE NOCASE='cycle_briefs' LIMIT 2").fetchall()
     if not entries:
         return 0  # Legacy journal without a desktop archive.
     if entries != [("table", "cycle_briefs")]:
         raise ValueError("Invalid saved cycle archive schema.")
     keys = db.execute("""SELECT CASE WHEN typeof(digest)='text'
         AND length(CAST(digest AS BLOB))=64 THEN CAST(digest AS BLOB) END
-        FROM cycle_briefs LIMIT ?""", (KEEP_CYCLES + 1,)).fetchall()
+        FROM main.cycle_briefs LIMIT ?""", (KEEP_CYCLES + 1,)).fetchall()
     if len(keys) > KEEP_CYCLES:
         raise ValueError("Saved cycle archive exceeds the retention limit.")
     seen = set()
@@ -127,7 +127,7 @@ def validate_archive(db):
 class CycleHistory:
     def __init__(self, db):
         self.db = db
-        db.execute("""CREATE TABLE IF NOT EXISTS cycle_briefs (
+        db.execute("""CREATE TABLE IF NOT EXISTS main.cycle_briefs (
             digest TEXT PRIMARY KEY, finished TEXT NOT NULL, status TEXT NOT NULL, body BLOB NOT NULL)""")
 
     def earlier(self, current):
@@ -136,7 +136,7 @@ class CycleHistory:
         # alone is not evidence of the report's status or timestamp.
         keys = self.db.execute("""SELECT CASE WHEN typeof(digest)='text'
             AND length(CAST(digest AS BLOB))=64 THEN CAST(digest AS BLOB) END
-            FROM cycle_briefs WHERE digest != ? OR digest IS NULL
+            FROM main.cycle_briefs WHERE digest != ? OR digest IS NULL
             ORDER BY rowid DESC LIMIT ?""", (digest, KEEP_CYCLES - 1)).fetchall()
         results = []
         seen = set()
@@ -190,10 +190,10 @@ class CycleHistory:
                 expected = (sha256(old).hexdigest(), previous["finished"], previous["status"], old)
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
-                    self.db.execute("""INSERT INTO cycle_briefs VALUES (?,?,?,?)
+                    self.db.execute("""INSERT INTO main.cycle_briefs VALUES (?,?,?,?)
                         ON CONFLICT(digest) DO NOTHING""", expected)
-                    self.db.execute("""DELETE FROM cycle_briefs WHERE rowid IN
-                        (SELECT rowid FROM cycle_briefs ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+                    self.db.execute("""DELETE FROM main.cycle_briefs WHERE rowid IN
+                        (SELECT rowid FROM main.cycle_briefs ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
                                     (KEEP_CYCLES,))
                     check_active()
                     # A conflict, ignored insert or trigger must not silently
@@ -204,8 +204,8 @@ class CycleHistory:
                         AND typeof(finished)='text' AND finished COLLATE BINARY=?
                         AND typeof(status)='text' AND status COLLATE BINARY=?
                         AND typeof(body)='blob' AND body=? THEN 1 END)
-                        FROM cycle_briefs WHERE digest=?""", (*expected, expected[0])).fetchone()
-                    count = self.db.execute("SELECT count(*) FROM (SELECT 1 FROM cycle_briefs LIMIT ?)",
+                        FROM main.cycle_briefs WHERE digest=?""", (*expected, expected[0])).fetchone()
+                    count = self.db.execute("SELECT count(*) FROM (SELECT 1 FROM main.cycle_briefs LIMIT ?)",
                                             (KEEP_CYCLES + 1,)).fetchone()
                     if verified != (1, 1) or count[0] > KEEP_CYCLES:
                         raise ValueError("Saved cycle archive verification failed.")

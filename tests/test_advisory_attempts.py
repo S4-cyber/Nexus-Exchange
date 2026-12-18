@@ -212,7 +212,11 @@ class AdvisoryAttemptTests(unittest.TestCase):
                     self.assertEqual(seen, [])
                     self.assertFalse(store.db.in_transaction)
                     self.assertEqual(store.db.execute("SELECT COUNT(*) FROM advisory_attempts_v1").fetchone(), (2,))
-                    self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
+                    if value == PLAN.encode("ascii"):
+                        with self.assertRaises(ValueError):
+                            store.status(PLAN, halted=False)
+                    else:
+                        self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
 
 
     def test_ignored_insert_does_not_issue_phantom_reservation(self):
@@ -243,6 +247,46 @@ class AdvisoryAttemptTests(unittest.TestCase):
                     self.assertEqual(store.status(PLAN, halted=False)["state"], "RESERVED")
                     store.db.execute("DROP TRIGGER faulty_update")
             self.assertEqual(self.fail(store, ticket)["state"], "FAILED")
+
+    def test_blob_only_escalated_plan_never_gets_fresh_budget(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            for n in range(1, 4):
+                ticket = self.reserve(store)["ticket"]
+                self.fail(store, ticket)
+            self.assertEqual(store.status(PLAN, halted=False)["state"], "ESCALATED")
+            store.db.execute("UPDATE advisory_attempts_v1 SET plan_id=CAST(plan_id AS BLOB)")
+            before = store.db.execute("SELECT plan_id,payload,digest FROM advisory_attempts_v1").fetchall()
+        with AdvisoryAttemptStore(self.path, existing_only=True) as store:
+            for operation in (lambda: store.preview_budget(PLAN, halted=False),
+                              lambda: store.status(PLAN, halted=False),
+                              lambda: self.reserve(store)):
+                with self.assertRaisesRegex(ValueError, "ambiguous advisory ledger identity"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+                self.assertEqual(store.db.execute(
+                    "SELECT plan_id,payload,digest FROM advisory_attempts_v1").fetchall(), before)
+
+    def test_text_and_blob_alias_block_reads_and_mutations(self):
+        with AdvisoryAttemptStore(self.path) as store:
+            reserved = self.reserve(store)
+            ticket = reserved["ticket"]
+            store.db.execute("INSERT INTO advisory_attempts_v1 "
+                             "SELECT CAST(plan_id AS BLOB),payload,digest FROM advisory_attempts_v1")
+            before = store.db.execute("SELECT plan_id,payload,digest FROM advisory_attempts_v1 ORDER BY plan_id").fetchall()
+            for operation in (lambda: store.preview_budget(PLAN, halted=False),
+                              lambda: store.status(PLAN, halted=False),
+                              lambda: self.reserve(store),
+                              lambda: self.fail(store, ticket),
+                              lambda: store.complete(ticket, reserved["request"], self.snapshot,
+                                  b"owned fixture response", now=NOW, approved=True,
+                                  halted=False, worker_drained=True),
+                              lambda: store.recover_interrupted(PLAN, now=NOW, halted=True,
+                                  exclusive_owner=True, worker_drained=True)):
+                with self.assertRaisesRegex(ValueError, "ambiguous advisory ledger identity"):
+                    operation()
+                self.assertFalse(store.db.in_transaction)
+                self.assertEqual(store.db.execute("SELECT plan_id,payload,digest "
+                    "FROM advisory_attempts_v1 ORDER BY plan_id").fetchall(), before)
 
     def test_duplicate_plan_rows_are_not_silently_selected(self):
         with AdvisoryAttemptStore(self.path) as store:

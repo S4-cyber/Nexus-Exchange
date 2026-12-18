@@ -9,7 +9,7 @@ import re
 from .economics import assess_deal
 from .governor import Action, decide
 from .local_import import _pairs, _constant, _integer, _decimal
-from .opportunity_archive import OpportunityArchive
+from .opportunity_archive import OpportunityArchive, inspect_archive_pins
 from .scout import _timestamp
 
 FORMAT = "nexus-deal-scenario-v1"
@@ -141,7 +141,7 @@ def evaluate_scenario(path, archive_path, *, halted=None, now=None):
     return _evaluate_scenario_bytes(raw, archive_path, halted=halted, now=now)
 
 
-def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
+def _parse_scenario_bytes(raw):
     if len(raw)>MAX_BYTES:
         raise ValueError("scenario file exceeds limit")
     try:
@@ -182,6 +182,225 @@ def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
         if counterparty_assertions_sha256(data["buyer"], data["supplier"],
                 opportunity_key=key, archive_observation_sha256=expected) != party_pin:
             raise ValueError("counterparty assertions fingerprint changed")
+    return data, key, stamp, expected
+
+
+def _check_reference_scope(connection, halted):
+    decision = decide(Action.RESEARCH_LOCAL, halted=halted)
+    if not decision.allowed:
+        raise PermissionError(decision.reason)
+    if not connection.in_transaction or connection.execute('PRAGMA query_only').fetchone() != (1,):
+        raise ValueError('read-only archive snapshot required')
+
+
+def _collect_scenario_references(manifests):
+    if (type(manifests) not in (list, tuple) or not 1 <= len(manifests) <= 32
+            or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in manifests)
+            or sum(map(len, manifests)) > 8 * MAX_BYTES):
+        raise ValueError('bounded scenario reference batch required')
+    pins = {}
+    unpinned = 0
+    for raw in manifests:
+        _, key, stamp, digest = _parse_scenario_bytes(raw)
+        if digest is None:
+            unpinned += 1
+            continue
+        identity = (key, stamp.isoformat(timespec='microseconds'))
+        if identity in pins and pins[identity] != digest:
+            raise ValueError('conflicting scenario archive pins')
+        pins[identity] = digest
+    return pins, unpinned
+
+
+def _count_archive_references(connection, pins):
+    counts = dict(matched=0, missing=0, mismatched=0)
+    if pins:
+        report = inspect_archive_pins(connection, [
+            dict(opportunity_key=key, retrieved_at=stamp, archive_observation_sha256=digest)
+            for (key, stamp), digest in pins.items()])
+        counts = {name: report[name] for name in counts}
+    return counts
+
+
+def inspect_scenario_references(connection, manifests, *, halted=None):
+    """Inspect explicitly supplied scenario bytes, not all durable references.
+
+    Structural and content-pin validation is shared with scenario evaluation;
+    no deal evaluation, file discovery, current eligibility or removal follows.
+    Legacy unpinned manifests prevent even supplied-reference completeness.
+    """
+    _check_reference_scope(connection, halted)
+    pins, unpinned = _collect_scenario_references(manifests)
+    counts = _count_archive_references(connection, pins)
+    return dict(manifests=len(manifests), unpinned_manifests=unpinned,
+                distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def _prepared_reference_manifests(bundles):
+    if (type(bundles) not in (list, tuple) or not 1 <= len(bundles) <= 8
+            or any(type(raw) is not bytes or len(raw) > 8 * MAX_BYTES for raw in bundles)
+            or sum(map(len, bundles)) > 16 * MAX_BYTES):
+        raise ValueError('bounded prepared bundle batch required')
+    manifests = []
+    for raw in bundles:
+        try:
+            bundle = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError('invalid prepared bundle JSON') from exc
+        if (type(bundle) is not dict or set(bundle) != {
+                'format', 'scope', 'external_authority', 'manifest_json', 'report'}
+                or bundle['format'] != 'nexus-prepared-deal-v1'
+                or bundle['scope'] != 'Offline declarations; unverified assumptions; no commercial authority'
+                or bundle['external_authority'] is not False
+                or type(bundle['manifest_json']) is not str):
+            raise ValueError('invalid prepared bundle schema')
+        try:
+            manifest = bundle['manifest_json'].encode('ascii')
+        except UnicodeError as exc:
+            raise ValueError('invalid prepared manifest encoding') from exc
+        data, key, stamp, digest = _parse_scenario_bytes(manifest)
+        report = bundle['report']
+        if (data['format'] != FULL_PINNED_FORMAT or type(report) is not dict
+                or set(report) != {'format', 'scope', 'evaluated_at', 'input_sha256',
+                    'observation', 'assessment', 'archive_observation_sha256',
+                    'counterparty_assertions_sha256', 'scenario_assertions_sha256'}
+                or report['format'] != 'nexus-deal-report-v4'
+                or report['scope'] != 'Historical scenario; unverified assumptions; no commercial authority'
+                or report['input_sha256'] != hashlib.sha256(manifest).hexdigest()
+                or report['archive_observation_sha256'] != digest
+                or report['counterparty_assertions_sha256'] != data['counterparty_assertions_sha256']
+                or report['scenario_assertions_sha256'] != data['scenario_assertions_sha256']):
+            raise ValueError('prepared report reference mismatch')
+        observation = report['observation']
+        opportunity = observation.get('opportunity') if type(observation) is dict else None
+        assessment = report['assessment']
+        if (type(opportunity) is not dict or opportunity.get('key') != key
+                or _timestamp(opportunity.get('retrieved_at')) != stamp
+                or type(assessment) is not dict or assessment.get('external_authority') is not False):
+            raise ValueError('prepared report reference scope mismatch')
+        manifests.append(manifest)
+    return manifests
+
+
+def inspect_prepared_scenario_references(connection, bundles, *, halted=None):
+    """Inspect selected prepared bundles; not assessment or global coverage proof."""
+    _check_reference_scope(connection, halted)
+    manifests = _prepared_reference_manifests(bundles)
+    result = inspect_scenario_references(connection, manifests, halted=halted)
+    return dict(result, bundles=len(bundles), report_assessments_verified=False)
+
+
+def _collect_report_references(reports):
+    if (type(reports) not in (list, tuple) or not 1 <= len(reports) <= 32
+            or any(type(raw) is not bytes or len(raw) > MAX_BYTES for raw in reports)
+            or sum(map(len, reports)) > 8 * MAX_BYTES):
+        raise ValueError('bounded scenario report batch required')
+    versions = ('nexus-deal-report-v1', 'nexus-deal-report-v2',
+                'nexus-deal-report-v3', 'nexus-deal-report-v4')
+    pin_fields = ('archive_observation_sha256', 'counterparty_assertions_sha256',
+                  'scenario_assertions_sha256')
+    pins = {}
+    unpinned = 0
+    for raw in reports:
+        try:
+            report = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError('invalid scenario report JSON') from exc
+        if type(report) is not dict or report.get('format') not in versions:
+            raise ValueError('invalid scenario report format')
+        fields = pin_fields[:versions.index(report['format'])]
+        if (set(report) != {'format', 'scope', 'evaluated_at', 'input_sha256',
+                           'observation', 'assessment'} | set(fields)
+                or report['scope'] != 'Historical scenario; unverified assumptions; no commercial authority'):
+            raise ValueError('invalid scenario report schema')
+        for field in ('input_sha256',) + fields:
+            value = report[field]
+            if type(value) is not str or not re.fullmatch('[0-9a-f]{64}', value):
+                raise ValueError('invalid scenario report fingerprint')
+        _timestamp(report['evaluated_at'])
+        assessment, observation = report['assessment'], report['observation']
+        opportunity = observation.get('opportunity') if type(observation) is dict else None
+        if (type(assessment) is not dict or assessment.get('external_authority') is not False
+                or type(opportunity) is not dict):
+            raise ValueError('offline report reference required')
+        key = opportunity.get('key')
+        if type(key) is not str or not re.fullmatch('[0-9a-f]{64}', key):
+            raise ValueError('invalid report opportunity key')
+        stamp = _timestamp(opportunity.get('retrieved_at')).isoformat(timespec='microseconds')
+        if not fields:
+            unpinned += 1
+            continue
+        identity = (key, stamp)
+        digest = report['archive_observation_sha256']
+        if identity in pins and pins[identity] != digest:
+            raise ValueError('conflicting scenario report archive pins')
+        pins[identity] = digest
+    return pins, unpinned
+
+
+def inspect_scenario_report_references(connection, reports, *, halted=None):
+    """Inspect declared historical pins, not report authenticity or assessment validity."""
+    _check_reference_scope(connection, halted)
+    pins, unpinned = _collect_report_references(reports)
+    counts = _count_archive_references(connection, pins)
+    return dict(reports=len(reports), unpinned_reports=unpinned,
+                distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def inspect_mixed_scenario_references(connection, *, manifests=(), bundles=(),
+                                      reports=(), halted=None):
+    """Inspect explicitly selected carriers in one query-only snapshot.
+
+    Retain the existing per-carrier limits and cap the combined selection at
+    32 documents and 4 MiB. Deduplicate exact historical pins across carriers
+    and reject conflicting identities before archive lookup. This does not
+    authenticate assessments, discover other references or authorize removal.
+    """
+    _check_reference_scope(connection, halted)
+    groups = (manifests, bundles, reports)
+    if (any(type(group) not in (list, tuple) for group in groups)
+            or not 1 <= sum(map(len, groups)) <= 32
+            or len(bundles) > 8
+            or any(type(raw) is not bytes for group in groups for raw in group)
+            or sum(len(raw) for group in groups for raw in group) > 16 * MAX_BYTES):
+        raise ValueError('bounded mixed scenario reference batch required')
+    pins = {}
+    unpinned = 0
+    collected = []
+    if manifests:
+        collected.append(_collect_scenario_references(manifests))
+    if bundles:
+        collected.append(_collect_scenario_references(_prepared_reference_manifests(bundles)))
+    if reports:
+        collected.append(_collect_report_references(reports))
+    for group_pins, legacy in collected:
+        unpinned += legacy
+        for identity, digest in group_pins.items():
+            if identity in pins and pins[identity] != digest:
+                raise ValueError('conflicting mixed scenario archive pins')
+            pins[identity] = digest
+    counts = _count_archive_references(connection, pins)
+    return dict(manifests=len(manifests), bundles=len(bundles), reports=len(reports),
+                unpinned_documents=unpinned, distinct_pins=len(pins), **counts,
+                supplied_references_matched=unpinned == 0 and counts['matched'] == len(pins),
+                report_inputs_verified=False, report_assessments_verified=False,
+                reference_coverage_verified=False, removal_authorized=False)
+
+
+def _evaluate_scenario_bytes(raw, archive_path, *, halted, now):
+    data, key, stamp, expected = _parse_scenario_bytes(raw)
+    pinned = expected is not None
+    party_pinned = data["format"] in (PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT)
+    full_pinned = data["format"] == FULL_PINNED_FORMAT
+    party_pin = data.get("counterparty_assertions_sha256")
+    full_pin = data.get("scenario_assertions_sha256")
     # Scope before limiting: unrelated observations must not displace or
     # invalidate the selected release. Never fall back to an older snapshot.
     # Use the existing read-only snapshot; evaluation must never initialize
@@ -235,3 +454,54 @@ def prepare_scenario_file(path, archive_path, *, halted=None, now=None):
                 scope="Offline declarations; unverified assumptions; no commercial authority",
                 external_authority=False, manifest_json=manifest.decode("ascii"),
                 report=report)
+
+
+def inspect_scenario_files(paths, archive_path, *, halted=None, halt_check=None):
+    """Read only the selected trusted local JSON files; never scan directories."""
+    def check():
+        live = halt_check() if callable(halt_check) else False if halt_check is None else None
+        if not decide(Action.RESEARCH_LOCAL, halted=halted).allowed or live is not False:
+            raise PermissionError('HALTED_OR_UNKNOWN')
+
+    check()
+    from .deliverable_files import read_selected_json
+
+    if type(paths) not in (list, tuple) or not 1 <= len(paths) <= 32:
+        raise ValueError('bounded selected reference file list required')
+    groups = dict(manifests=[], bundles=[], reports=[])
+    remaining = 16 * MAX_BYTES
+    for path in paths:
+        check()
+        if remaining <= 0:
+            raise ValueError('selected reference byte budget exceeded')
+        raw = read_selected_json(path, maximum=min(8 * MAX_BYTES, remaining),
+                                 halted=halted, halt_check=halt_check)
+        remaining -= len(raw)
+        try:
+            document = json.loads(raw.decode('utf-8'), object_pairs_hook=_pairs,
+                parse_constant=_constant, parse_int=_integer, parse_float=_decimal)
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError('invalid selected reference JSON') from exc
+        fmt = document.get('format') if type(document) is dict else None
+        if fmt in (FORMAT, PINNED_FORMAT, PARTY_PINNED_FORMAT, FULL_PINNED_FORMAT):
+            kind = 'manifests'
+        elif fmt == 'nexus-prepared-deal-v1':
+            kind = 'bundles'
+        elif fmt in ('nexus-deal-report-v1', 'nexus-deal-report-v2',
+                     'nexus-deal-report-v3', 'nexus-deal-report-v4'):
+            kind = 'reports'
+        else:
+            raise ValueError('unsupported selected reference format')
+        groups[kind].append(raw)
+        # Reject per-carrier limits before reading another file. The shared
+        # inspector independently enforces them and all semantic checks.
+        maximum = 8 * MAX_BYTES if kind == 'bundles' else MAX_BYTES
+        budget = 16 * MAX_BYTES if kind == 'bundles' else 8 * MAX_BYTES
+        if (len(raw) > maximum or sum(map(len, groups[kind])) > budget
+                or (kind == 'bundles' and len(groups[kind]) > 8)):
+            raise ValueError('selected reference carrier limit exceeded')
+    check()
+    with OpportunityArchive.open_read_only(Path(archive_path).absolute()) as archive:
+        result = inspect_mixed_scenario_references(archive.db, halted=halted, **groups)
+    check()
+    return result

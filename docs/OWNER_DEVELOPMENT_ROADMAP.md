@@ -9,28 +9,29 @@
 
 ~~~powershell
 Set-Location $HOME
-git clone --branch review/licensing-acquisition-planner --single-branch https://github.com/S4-cyber/Nexus-Exchange.git Nexus-Exchange-QA
+git clone --config core.autocrlf=false --branch review/ollama-captured-council-review --single-branch https://github.com/S4-cyber/Nexus-Exchange.git Nexus-Exchange-QA
 Set-Location "$HOME\Nexus-Exchange-QA"
 git status --short
 git rev-parse HEAD
 ~~~
 
-- [ ] Check [PR #119](https://github.com/S4-cyber/Nexus-Exchange/pull/119) and its exact head checks. Wait for the approved review candidate to be identified in the sprint report; do not execute arbitrary pending or unreviewed code. Select the published full SHA and keep a clean detached checkout. Do not run git reset --hard or delete files to make tests pass.
+- [ ] Check [PR #120](https://github.com/S4-cyber/Nexus-Exchange/pull/120) and its exact head checks. Wait for the approved review candidate to be identified in the sprint report; do not execute arbitrary pending or unreviewed code. Select the published full SHA and keep a clean detached checkout. Do not run git reset --hard or delete files to make tests pass.
 
 ~~~powershell
-git fetch origin review/licensing-acquisition-planner
+git fetch origin review/ollama-captured-council-review
 $ExpectedCommit = Read-Host "Reviewed full 40-character commit SHA"
 git switch --detach $ExpectedCommit
 git status --short
 py -3.12 -B tools/owner_verify.py --expected-commit $ExpectedCommit
 ~~~
 
-- [ ] Copy only the final line beginning NEXUS_OWNER_VERIFY into the project conversation (after inspecting it). If the helper is blocked or fails, provide the safe reason/stage and a redacted error excerpt, not raw full logs, environment variables or secrets. This helper checks ordinary Git cleanliness and the expected HEAD before and after every successful stage. It invokes fixed source/unit/desktop/GUI/fixture-process/Genesis checks without packaging, network provisioning or account setup. GUI is explicitly skipped on non-Windows. It does not isolate arbitrary code, authenticate commits or receipts, detect all ignored/hidden changes or contain subprocess descendants. Use only a trusted, clean development checkout and separate account. Do not place an in-repo virtual environment or local private data there; if Git reports changes, inspect rather than automatically removing them. Full Windows packaging and independent acceptance remain separate gates.
+- [ ] Copy only the final line beginning NEXUS_OWNER_VERIFY into the project conversation (after inspecting it). If the helper is blocked or fails, provide the safe reason/stage and a redacted error excerpt, not raw full logs, environment variables or secrets. This helper checks ordinary Git cleanliness and the expected HEAD before and after every successful stage. It invokes fixed source/unit/desktop/GUI/fixture-process/Genesis/recovery checks without packaging, network provisioning or account setup. GUI is explicitly skipped on non-Windows; recovery is required on both platforms. A receipt without the recovery stage is not evidence of the new recovery check. It does not isolate arbitrary code, authenticate commits or receipts, detect all ignored/hidden changes or contain subprocess descendants. Use only a trusted, clean development checkout and separate account. Do not place an in-repo virtual environment or local private data there; if Git reports changes, inspect rather than automatically removing them. Full Windows packaging and independent acceptance remain separate gates.
 - [ ] If you prefer the already configured Codex Cloud, confirm repository access and existing usage entitlement before delegating scoped tasks. Use a dedicated workspace and review branch. A local Codex session can inspect AGENTS.md and run the above helper. Chat access to the GitHub connector does not grant access to the owner's terminal. Do not run a persistent self-hosted Actions runner on the public repository, provide session URLs, share tokens, or disable approval controls. Codespaces is optional: check https://github.com/settings/billing and included compute/storage; stop the Codespace when not using it, and do not provision paid resources. No new subscription is necessary.
 
 ## Phase 2 — owner acceptance of the interface
 
 - [ ] Download the latest verified unsigned preview from the sprint report. For the baseline at acf398d30f4d2d132eaeb10e2e5cd19a5ea64cca use https://github.com/S4-cyber/Nexus-Exchange/actions/runs/47481946800/artifacts/15916309877 . Verify the downloaded ZIP against the published Actions artifact digest or packaged SHA256.txt for the extracted EXE. Do not turn off Windows security or bypass a warning you cannot verify.
+- [ ] For a reviewed v3 preview, follow the pinned owner packaged smoke receipt in [LAUNCH_ACCEPTANCE.md](LAUNCH_ACCEPTANCE.md#owner-packaged-preview-smoke-receipt-e17e31e38e40-2026-12-15). Use the dedicated offline account and independently recorded CI pins; share only the NEXUS_OWNER_PREVIEW line. A passing receipt does not establish release acceptance. On failure or timeout stop and inspect before retry.
 - [ ] Open the preview using a separate test Windows account or otherwise isolated non-commercial test environment. Inspect Home, Accounts, Licensing, Reports and Help; test tab navigation, Emergency Halt, offline resume and synthetic licensing records. Report only version/commit, observed problem, expected behavior, and a redacted screenshot if useful. Do not connect production credentials or start live outreach, bids or other commitments.
 - [ ] Provide the hardware capacity needed for local AI: CPU model, RAM, GPU model and dedicated VRAM, free fixed-drive space. Task Manager > Performance is enough. Optional existing tools/Measure-NexusHardware.ps1 takes a local model directory and emits a limited capacity report; review it before sharing and use normal Windows execution policy. No driver install or model download until hardware and license/worker admission are reviewed.
 

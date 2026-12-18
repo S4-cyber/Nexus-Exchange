@@ -56,17 +56,21 @@ def _model(model):
         raise ValueError('unsupported advisory model')
 
 
+def _validate_inventory_pin(expected_model, expected_sha256):
+    _model(expected_model)
+    if (type(expected_sha256) is not str or
+            not re.fullmatch('[0-9a-f]{64}', expected_sha256) or
+            expected_sha256 == '0' * 64):
+        raise ValueError('full nonzero manifest digest required')
+
+
 def require_inventory_pin(raw, expected_model, expected_sha256):
     """Check bounded /api/tags or /api/ps JSON against an existing pin.
 
     Do not derive approval from the response or accept shortened CLI IDs.
     Duplicate or inconsistent aliases are rejected even if one row matches.
     """
-    _model(expected_model)
-    if (type(expected_sha256) is not str or
-            not re.fullmatch('[0-9a-f]{64}', expected_sha256) or
-            expected_sha256 == '0' * 64):
-        raise ValueError('full nonzero manifest digest required')
+    _validate_inventory_pin(expected_model, expected_sha256)
     value = _object(raw)
     rows = value.get('models')
     if set(value) != {'models'} or type(rows) is not list or len(rows) > 256:
@@ -103,3 +107,27 @@ def extract_completion(raw, expected_model):
     if not 1 <= len(response) <= MAX_COMPLETION_BYTES:
         raise ValueError('completion byte budget exceeded')
     return response
+
+
+def review_captured_advice(raw, request, snapshot, *, expected_model,
+                           expected_model_sha256, inventory_before,
+                           inventory_after, now, approved=None, halted=None,
+                           history_pin=None):
+    """Check captured inventories and reply, then revalidate Council scope.
+
+    The trusted caller supplies an independently selected manifest pin and
+    consent. Captured inventories are assertions, not proof of freshness,
+    model identity, execution or weight integrity. No transport is performed.
+    """
+    from .local_advisory import _permit, review_response
+    from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
+
+    _permit(approved, halted)
+    if (expected_model_sha256 == FIXTURE_MODEL_SHA256 or type(request) is not dict or
+            request.get('model_sha256') != expected_model_sha256):
+        raise ValueError('advisory model pin mismatch')
+    require_inventory_pin(inventory_before, expected_model, expected_model_sha256)
+    require_inventory_pin(inventory_after, expected_model, expected_model_sha256)
+    inner = extract_completion(raw, expected_model)
+    return review_response(inner, request, snapshot, now=now, approved=approved,
+                           halted=halted, history_pin=history_pin)

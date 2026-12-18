@@ -29,6 +29,25 @@ def supplier_digest(party):
     return _digest(_json(value))
 
 
+def validate_draft_evidence(draft, report):
+    """Bind locally generated Council evidence to a single scoped quotation."""
+    from .operator_drafts import _FLAGS, _validated
+    from .council_scout import validate_evidence
+
+    request = _validated(draft)['request']
+    if ('supplier_profile_sha256' not in request or type(report) is not dict
+            or set(report) != {'draft_id', 'evidence', *_FLAGS}
+            or any(report[field] is not False for field in _FLAGS)
+            or report['draft_id'] != draft['draft_id']):
+        raise ValueError('invalid Operator evidence scope')
+    snapshot = validate_evidence(report['evidence'])['snapshot']
+    if (snapshot['plan_id'] != request['plan_id']
+            or any(snapshot['context'][field] != request[field]
+                   for field in ('observation_sha256', 'profile_revision'))):
+        raise ValueError('Scout evidence outside saved draft scope')
+    return report
+
+
 class OperatorScenario:
     """Trusted local adapter; explicit inputs, fixed current archive, no dispatch.
 
@@ -144,6 +163,24 @@ class OperatorScenario:
             raise ValueError('saved draft outside selected plan')
         return self._history_view(result)
 
+    def scout_evidence(self, plan_id, *, draft_id):
+        """Read current holds even when the historical draft can no longer be created."""
+        from .operator_drafts import _FLAGS
+        from .scenario_council import ScenarioCouncil
+
+        record = self.history(plan_id, draft_id)
+        if not record['supplier_scope_pinned']:
+            raise ValueError('scoped draft required for Scout review')
+        council = ScenarioCouncil(self.directory, halt_check=self.halt_check, clock=self.clock)
+        report = dict(draft_id=draft_id, evidence=council.scout_evidence(plan_id),
+                      **dict.fromkeys(_FLAGS, False))
+        validate_draft_evidence(record['draft'], report)
+        # Separate databases. Withhold the view on observed draft or state drift.
+        if self.history(plan_id, draft_id) != record:
+            raise ValueError('draft changed during Scout review')
+        self._allowed()
+        return report
+
     def history_list(self, plan_id, *, limit=100):
         self._allowed()
         _hash(plan_id)
@@ -248,6 +285,23 @@ class OperatorScenario:
         self._allowed()
         return draft,record["candidate"]
 
+    def recipient_evidence(self, plan_id, draft_id, recipient_id, evidence_path, *, confirmed=None):
+        """Compare one selected file with a saved declaration without opening a thread."""
+        from .evidence import verify_reference
+        from .operator_recipients import _FLAGS_EXTRA
+        self._allowed()
+        if confirmed is not True:
+            raise PermissionError("explicit local evidence selection required")
+        scope = self._thread_scope(plan_id, draft_id, recipient_id)
+        candidate = scope[1]
+        match = verify_reference(evidence_path, candidate["evidence_reference"],
+                                 halted=self.halt_check(), halt_check=self.halt_check)
+        if self._thread_scope(plan_id, draft_id, recipient_id) != scope:
+            raise ValueError("saved recipient changed during evidence comparison")
+        self._allowed()
+        return dict(dict.fromkeys(_FLAGS_EXTRA, False), **match, historical_only=True,
+                    draft_id=draft_id, recipient_id=recipient_id)
+
     def correspondence_snapshot(self, plan_id, draft_id, recipient_id):
         """Exact existing local history; no new records, contact or dispatch."""
         from .correspondence_thread import ThreadStore
@@ -260,6 +314,54 @@ class OperatorScenario:
         if thread is None:
             raise ValueError("existing correspondence thread required")
         return dict(draft=draft, recipient=recipient, thread=thread)
+
+    def _event_snapshot(self, scope, expected_head, event_sha256):
+        _hash(expected_head)
+        _hash(event_sha256)
+        before = self.correspondence_snapshot(*scope)
+        thread = before["thread"]
+        event = next((row for row in thread["events"] if row["event_sha256"] == event_sha256), None)
+        if thread["head_sha256"] != expected_head or event is None:
+            raise ValueError("thread or event changed; inspect again")
+        return before, event
+
+    def thread_scout(self, plan_id, *, draft_id, recipient_id, expected_head, event_sha256):
+        """Join one saved event to current local source holds without reading evidence files."""
+        from .correspondence_thread import _flags
+
+        self._allowed()
+        scope = (plan_id, draft_id, recipient_id)
+        before, event = self._event_snapshot(scope, expected_head, event_sha256)
+        review = self.scout_evidence(plan_id, draft_id=draft_id)
+        validate_draft_evidence(before["draft"], review)
+        if self.correspondence_snapshot(*scope) != before:
+            raise ValueError("correspondence changed during Scout inspection")
+        self._allowed()
+        return dict(_flags(), historical_only=True, execution_eligible=False,
+                    draft_review=review, draft_id=draft_id, recipient_id=recipient_id,
+                    recipient_reference=before["recipient"]["evidence_reference"],
+                    thread_id=before["thread"]["thread_id"], head_sha256=expected_head,
+                    event_sha256=event_sha256, event_reference=event["evidence_reference"])
+
+    def thread_evidence(self, plan_id, draft_id, recipient_id, expected_head, event_sha256,
+                        evidence_path, *, confirmed=None):
+        """Read one selected file against an event in the exact inspected history."""
+        from .correspondence_thread import _flags
+        from .evidence import verify_reference
+        self._allowed()
+        if confirmed is not True:
+            raise PermissionError("explicit local evidence selection required")
+        scope = (plan_id, draft_id, recipient_id)
+        before, event = self._event_snapshot(scope, expected_head, event_sha256)
+        thread = before["thread"]
+        match = verify_reference(evidence_path, event["evidence_reference"],
+                                 halted=self.halt_check(), halt_check=self.halt_check)
+        if self.correspondence_snapshot(*scope) != before:
+            raise ValueError("correspondence changed during evidence comparison")
+        self._allowed()
+        return dict(_flags(), **match, historical_only=True, draft_id=draft_id,
+                    recipient_id=recipient_id, thread_id=thread["thread_id"],
+                    head_sha256=expected_head, event_sha256=event_sha256)
 
     def thread_history(self,plan_id,draft_id,recipient_id):
         from .correspondence_thread import ThreadStore
