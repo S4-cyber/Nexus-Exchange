@@ -3442,3 +3442,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-15: E11/E12/E33/E38 truthful source coverage summary, explicit validated category breakdown and incomplete-return warning; [candidate evidence](LAUNCH_ACCEPTANCE.md#source-coverage-truthfulness-e11e12e33e38-2026-12-15). Focused red/green passed; successor hosted verification and independent acceptance pending (0/42).
 
 - 2026-12-17 · GRI-5 / GRI-8 · E07, E12, E14, E18, E33, E38 · [Scout evidence checks](SCOUT_RESEARCH_QUEUE.md) now cover six provider fixtures, saved lead details and filtered archive exports. Research guidance only. H01–H08 preserved. Formal acceptance remains 0/42.
+
+- 2026-12-17 · GRI-8 · E06/E07/E12–E16/E18/E34/E38 · [Council inspection of Scout evidence](SCOUT_RESEARCH_QUEUE.md#council-handoff-for-one-saved-plan) preserves provider holds on one saved observation, without consuming a review attempt. H01/H03/H04/H06/H07 candidate evidence. Formal acceptance remains 0/42.

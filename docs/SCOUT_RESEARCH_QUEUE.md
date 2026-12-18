@@ -63,3 +63,60 @@ Full private regression on the final code and tests ran 3,809 occurrences
 in 139.786 seconds, with 3,705 passed and 104 skipped. Local partition
 verification accounted for every occurrence exactly once across four groups.
 The 3,782 distinct test IDs exclude 27 previously documented repeated IDs.
+
+## Council handoff for one saved plan
+
+December 17, 2026 · GRI-8 · E06, E07, E12–E16, E18, E34 and E38
+
+Open Council from a saved scenario and choose **Scout evidence**. The view
+refreshes the selected plan against the existing local archive. It shows
+the next check and all Scout holds, the source and notice ID, the recorded
+URL, collection and evaluation times, collection page SHA-256 values and
+the selected observation, profile, plan and Council fingerprints. UK records
+also show the process ID and release time. A collection page can cover
+multiple notices. Its digest does not show which page contained the notice.
+
+The read-only operation uses one Scout transaction for the observation,
+saved plan, evidence references and current Council assessment. It checks
+the declared profile revision around the transaction. Missing or superseded
+records, profile drift, an unavailable runtime or a halt withhold the result.
+The desktop clears the previous display on failure. There is no automatic
+refresh, network lookup, retry, ledger reservation or new approval.
+The existing three-attempt rule and historical snapshots are unchanged.
+
+A truncated collection or excluded provider needs explicit attention.
+Award, closure and notice-type holds still take priority. Model assumptions
+and missing reference fields remain in the Council assessment, separate
+from Scout's reported blockers. Provider descriptions, titles and free-form
+instructions are excluded from this view.
+
+### Limits and verification
+
+The desktop trusts its local runtime. Report hashes detect accidental drift.
+They cannot authenticate a publisher, verify the original page bytes, detect
+coordinated local rewrites or make the profile and Scout databases atomic.
+Reopen the view after a change. No indication here clears a commercial hold.
+
+The [OCDS release schema](https://github.com/open-contracting/standard/blob/1e98b792b2d48dfc806d974b08fccc1c50df5740/schema/release-schema.json)
+distinguishes process ID, release ID and release date. The UK view uses
+the existing archive fields. No upstream code or dependencies were added.
+The frozen candidate and advisory contracts remain unchanged.
+
+Private tests first reproduced absent inspection, then incomplete status
+guidance, omitted reassessed holds and missing UK release details. All eight
+new tests passed after implementation. The local integration selection ran
+99 tests with one display skip. The 18 original #109 and #110 tests passed.
+All four headless desktop stages passed. Source review found zero issues in
+260 runtime files. Independent code review included the UK schema checks.
+
+On Python 3.13.5, 100 read-and-format trials with a fixed synthetic plan
+produced one identical view, with median 2.910 ms and maximum 6.088 ms.
+The three fixture databases remained byte-identical, no Council ledger was
+created and the Python network tripwire detected no attempt. The benchmark
+excludes native rendering. Verify the new button on source and packaged
+Windows GUI smoke runs for the successor to
+[d5c0d94](https://github.com/S4-cyber/Nexus-Exchange/commit/d5c0d944c775b22ce3c0c4212714f81dd27e440f).
+
+Full Python 3.13.5 regression ran 3,817 test occurrences in 126.484 seconds,
+with 3,713 passes and 104 skips. Local group sizes 889, 969, 973 and 986
+account for each occurrence once, including 27 pre-existing repeated IDs.

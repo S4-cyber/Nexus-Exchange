@@ -771,7 +771,7 @@ class RuntimeGuard(OwnerRuntimeReview):
         self._require_idle()
         if self._faulted or self.is_set():
             raise PermissionError("Council unavailable while halted or faulted")
-        if type(action) is not str or action not in ("inspect","register","run_once","history","advisory_status"):
+        if type(action) is not str or action not in ("inspect","register","run_once","history","advisory_status","scout_evidence"):
             raise ValueError("unsupported Council action")
         self._reserve_local_action(Action.EVALUATE)
         try:
@@ -781,7 +781,9 @@ class RuntimeGuard(OwnerRuntimeReview):
             if action=="run_once" and self._council_pending():
                 self.set()
                 raise PermissionError("outstanding Council reservation requires halted recovery")
-            if action=="advisory_status":
+            if action == "scout_evidence":
+                result = adapter.scout_evidence(plan_id)
+            elif action=="advisory_status":
                 snapshot=adapter.inspect(plan_id)
                 path=self._advisory_path()
                 budget=dict(state="NOT_STARTED",attempts_used=0,next_attempt=1)
