@@ -1166,6 +1166,8 @@ class RuntimeGuard(OwnerRuntimeReview):
                 "recipient_history":{"draft_id","limit"},
                 "recipient_evidence":{"draft_id","recipient_id","evidence_path","confirmed"},
                 "thread_history":{"draft_id","recipient_id"},
+                "thread_evidence":{"draft_id","recipient_id","expected_head","event_sha256",
+                                   "evidence_path","confirmed"},
                 "quote_compare":{"entries","confirmed"},
                 "followup_retain":{"draft_id","recipient_id","expected","confirmed"},
                 "followup_recall":{"draft_id","recipient_id","expected","confirmed"},
@@ -1188,10 +1190,17 @@ class RuntimeGuard(OwnerRuntimeReview):
                         "recipient_preview":adapter.recipient_preview,"recipient_save":adapter.recipient_save,
                         "recipient_history":adapter.recipient_history,
                         "recipient_evidence":adapter.recipient_evidence,
+                        "thread_evidence":adapter.thread_evidence,
                         "thread_history":adapter.thread_history,"thread_open":adapter.thread_open,
                         "quote_compare":adapter.quote_compare,
                         "thread_append":adapter.thread_append}
+            if action == "thread_evidence":
+                self._require_offline_policy(Action.DRAFT)
+                self._require_offline_policy(Action.RESEARCH_LOCAL)
             result=operations[action](plan_id,**inputs)
+            if action == "thread_evidence":
+                self._require_offline_policy(Action.RESEARCH_LOCAL)
+                self._require_offline_policy(Action.DRAFT)
             if self.is_set():
                 raise PermissionError("Operator result withheld after halt")
             return result

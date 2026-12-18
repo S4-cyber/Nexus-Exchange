@@ -278,6 +278,31 @@ class OperatorScenario:
             raise ValueError("existing correspondence thread required")
         return dict(draft=draft, recipient=recipient, thread=thread)
 
+    def thread_evidence(self, plan_id, draft_id, recipient_id, expected_head, event_sha256,
+                        evidence_path, *, confirmed=None):
+        """Read one selected file against an event in the exact inspected history."""
+        from .correspondence_thread import _flags
+        from .evidence import verify_reference
+        self._allowed()
+        if confirmed is not True:
+            raise PermissionError("explicit local evidence selection required")
+        _hash(expected_head)
+        _hash(event_sha256)
+        scope = (plan_id, draft_id, recipient_id)
+        before = self.correspondence_snapshot(*scope)
+        thread = before["thread"]
+        event = next((row for row in thread["events"] if row["event_sha256"] == event_sha256), None)
+        if thread["head_sha256"] != expected_head or event is None:
+            raise ValueError("thread or event changed; inspect again")
+        match = verify_reference(evidence_path, event["evidence_reference"],
+                                 halted=self.halt_check(), halt_check=self.halt_check)
+        if self.correspondence_snapshot(*scope) != before:
+            raise ValueError("correspondence changed during evidence comparison")
+        self._allowed()
+        return dict(_flags(), **match, historical_only=True, draft_id=draft_id,
+                    recipient_id=recipient_id, thread_id=thread["thread_id"],
+                    head_sha256=expected_head, event_sha256=event_sha256)
+
     def thread_history(self,plan_id,draft_id,recipient_id):
         from .correspondence_thread import ThreadStore
         draft,recipient=self._thread_scope(plan_id,draft_id,recipient_id)

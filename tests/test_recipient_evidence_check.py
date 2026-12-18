@@ -19,7 +19,7 @@ from offline_tripwire import forbid_python_network
 from test_operator_workspace import NOW, PLAN, draft, fields
 
 
-class RecipientEvidenceChecks(TestCase):
+class EvidenceFixture(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -46,6 +46,8 @@ class RecipientEvidenceChecks(TestCase):
             self.record = store.save(self.draft, candidate, confirmed=True, now=NOW, halted=False)
         self.ids = dict(draft_id=self.draft['draft_id'], recipient_id=candidate['recipient_id'])
 
+
+class RecipientEvidenceChecks(EvidenceFixture):
     def compare(self, **overrides):
         args = dict(self.ids, evidence_path=self.file, confirmed=True)
         return self.guard.operator_action('recipient_evidence', PLAN, **dict(args, **overrides))
@@ -241,3 +243,189 @@ class RestoredRecipientEvidenceTests(TestCase):
         with patch.object(OperatorScenario, 'recipient_evidence', always_matches):
             with self.assertRaisesRegex(RuntimeError, 'GENESIS_DIAGNOSTIC_.*EVIDENCE'):
                 run_diagnostic(confirmed=True)
+
+
+class ThreadEvidenceChecks(EvidenceFixture):
+    def setUp(self):
+        super().setUp()
+        from nexus_exchange.correspondence_thread import ThreadStore
+        self.db = self.file.parent / 'operator-threads.sqlite3'
+        self.reply = self.file.parent / 'private-response.txt'
+        self.reply.write_bytes(b'synthetic reply')
+        candidate = self.record['candidate']
+        with ThreadStore(self.db) as store:
+            thread = store.open(self.draft, candidate, now=NOW, confirmed=True, halted=False)
+            for kind, path in [('SIMULATED_REPLY', self.reply), ('LOCAL_FOLLOWUP_DRAFT', self.file)]:
+                thread = store.append(self.draft, candidate, kind=kind,
+                    evidence_reference=evidence.fingerprint(path, halted=False),
+                    expected_head=thread['head_sha256'], now=NOW, confirmed=True, halted=False)
+        self.thread = thread
+        self.event = thread['events'][0]['event_sha256']
+
+    def compare(self, **changes):
+        args = dict(self.ids, expected_head=self.thread['head_sha256'], event_sha256=self.event,
+                    evidence_path=self.reply, confirmed=True)
+        return self.guard.operator_action('thread_evidence', PLAN, **dict(args, **changes))
+
+    def test_history_only_matches_older_reply_and_newer_followup_without_writes(self):
+        from nexus_exchange.correspondence_thread import _FLAGS
+        paths = (self.drafts, self.recipients, self.db)
+        before = [p.read_bytes() for p in paths]
+        history = correspondence_workspace.correspondence_for_selection(
+            self.workspace, self.draft, dict.fromkeys(fields(), ''))
+        self.assertTrue(history.history_only)
+        with forbid_python_network():
+            for index, file, matches in [(0, self.reply, True), (0, self.file, False), (1, self.file, True)]:
+                event = self.thread['events'][index]
+                result = history.compare_event(self.record, self.thread, event['event_sha256'], file)
+                self.assertIs(result['byte_match'], matches)
+                self.assertEqual(result['expected_reference'], event['evidence_reference'])
+                self.assertEqual(result['event_sha256'], event['event_sha256'])
+                self.assertEqual(result['head_sha256'], self.thread['head_sha256'])
+                self.assertIs(result['historical_only'], True)
+                for key in (*_FLAGS, 'execution_eligible'):
+                    self.assertIs(result[key], False)
+                headline, details = correspondence_workspace.event_comparison_text(event, result)
+                self.assertIn('matches' if matches else 'differs', headline)
+                self.assertIn(event['kind'], details)
+                self.assertIn(event['event_sha256'], details)
+                self.assertNotIn(file.name, repr((result, details)))
+                self.assertNotIn(file.read_text(), repr((result, details)))
+        self.assertEqual(before, [p.read_bytes() for p in paths])
+
+    def test_wrong_event_head_scope_or_missing_confirmation_denies_before_read(self):
+        with patch.object(evidence, 'verify_reference') as read:
+            for wrong in (dict(confirmed=1), dict(expected_head=self.event),
+                          dict(event_sha256='a'*64), dict(recipient_id='0'*64),
+                          dict(event_sha256=True), dict(extra=True)):
+                with self.subTest(fields=list(wrong)), self.assertRaises((PermissionError, ValueError)):
+                    self.compare(**wrong)
+            read.assert_not_called()
+
+    def test_thread_change_during_read_withholds_result(self):
+        original = evidence.verify_reference
+
+        def change(*a, **kw):
+            result = original(*a, **kw)
+            self.db.unlink()
+            return result
+
+        with patch.object(evidence, 'verify_reference', change):
+            with self.assertRaises((ValueError, OSError)):
+                self.compare()
+        self.assertFalse(self.db.exists())
+        self.assertFalse(self.guard._operator_active)
+
+    def test_halt_after_fingerprint_withholds_result(self):
+        original = evidence.verify_reference
+
+        def interrupt(*a, **kw):
+            result = original(*a, **kw)
+            self.guard.set()
+            return result
+
+        with patch.object(evidence, 'verify_reference', interrupt):
+            with self.assertRaises(PermissionError):
+                self.compare()
+        self.assertTrue(self.guard.is_set())
+        self.assertFalse(self.guard._operator_active)
+
+    def test_rejects_authority_claim_or_scope_drift_in_adapter_result(self):
+        result = self.compare()
+        for wrong in (dict(reply_authenticated=True), dict(commitment_enabled=0),
+                      dict(byte_match=1), dict(event_sha256='a'*64), dict(head_sha256=self.event),
+                      dict(observed_reference=self.reference), dict(extra='unexpected')):
+            with self.subTest(fields=list(wrong)), patch.object(
+                    self.workspace, 'action', return_value=dict(result, **wrong)):
+                with self.assertRaises(ValueError):
+                    self.controller.compare_event(self.record, self.thread, self.event, self.reply)
+
+    def test_restored_diagnostic_rejects_false_reply_match(self):
+        original = OperatorScenario.thread_evidence
+        seen = []
+
+        def changed(adapter, *args, **kwargs):
+            result = original(adapter, *args, **kwargs)
+            if adapter.directory.name == 'restored':
+                seen.append(result['byte_match'])
+                return dict(result, byte_match=True)
+            return result
+
+        with patch.object(OperatorScenario, 'thread_evidence', changed):
+            with self.assertRaisesRegex(RuntimeError, 'THREAD_EVIDENCE'):
+                run_diagnostic(confirmed=True)
+        self.assertEqual(seen, [True, False])
+
+    def test_event_picker_cancel_or_changed_selection_does_not_read(self):
+        for file, checks in (('', [True, True]), (self.reply, [True, False])):
+            with patch.object(evidence, 'verify_reference') as read:
+                def request():
+                    return correspondence_workspace.request_evidence_comparison(
+                        self.controller, self.record, choose=lambda: file, still_current=Mock(side_effect=checks),
+                        thread=self.thread, event_sha256=self.event)
+                if file:
+                    with self.assertRaises(ValueError):
+                        request()
+                else:
+                    self.assertIsNone(request())
+                read.assert_not_called()
+
+    def test_event_picker_withholds_changed_selection_and_rejects_partial_binding(self):
+        for extra in (dict(thread=self.thread), dict(event_sha256=self.event)):
+            choose = Mock(return_value=self.reply)
+            with self.assertRaises(ValueError):
+                correspondence_workspace.request_evidence_comparison(
+                    self.controller, self.record, choose=choose, still_current=lambda: True, **extra)
+            choose.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'selection changed'):
+            correspondence_workspace.request_evidence_comparison(
+                self.controller, self.record, choose=lambda: self.reply,
+                still_current=Mock(side_effect=[True, True, False]),
+                thread=self.thread, event_sha256=self.event)
+
+    def test_inconsistent_research_policy_denies_before_read(self):
+        from nexus_exchange import governor
+        decide = governor.decide
+
+        def inconsistent(action, **kwargs):
+            if action is governor.Action.RESEARCH_LOCAL:
+                return governor.Decision(True, 'OFFLINE_ONLY', external_authority=True)
+            return decide(action, **kwargs)
+
+        with patch.object(governor, 'decide', inconsistent), patch.object(evidence, 'verify_reference') as read:
+            with self.assertRaises(PermissionError):
+                self.compare()
+            read.assert_not_called()
+
+    def test_valid_append_during_read_invalidates_comparison(self):
+        from nexus_exchange.correspondence_thread import ThreadStore
+        original = evidence.verify_reference
+
+        def append(*a, **kw):
+            result = original(*a, **kw)
+            other = self.file.parent / 'third.txt'
+            other.write_bytes(b'additional local declaration')
+            with ThreadStore(self.db, existing_only=True) as store:
+                store.append(self.draft, self.record['candidate'], kind='LOCAL_EVIDENCE_DECLARATION',
+                             evidence_reference=evidence.fingerprint(other, halted=False),
+                             expected_head=self.thread['head_sha256'], now=NOW, confirmed=True, halted=False)
+            return result
+
+        with patch.object(evidence, 'verify_reference', append):
+            with self.assertRaisesRegex(ValueError, 'changed during evidence comparison'):
+                self.compare()
+        self.assertEqual(len(self.controller.thread(self.record)['events']), 3)
+        with patch.object(evidence, 'verify_reference') as read:
+            with self.assertRaises(ValueError):
+                self.compare()
+            read.assert_not_called()
+
+    def test_restored_diagnostic_rejects_another_thread_or_unearned_authority(self):
+        original = OperatorScenario.thread_evidence
+        for altered in (dict(thread_id='0'*64), dict(contact_permission_verified=True)):
+            def change(adapter, *a, **kw):
+                return dict(original(adapter, *a, **kw), **altered)
+
+            with self.subTest(fields=list(altered)), patch.object(OperatorScenario, 'thread_evidence', change):
+                with self.assertRaisesRegex(RuntimeError, 'GENESIS_DIAGNOSTIC_(THREAD_EVIDENCE|AUTHORITY)'):
+                    run_diagnostic(confirmed=True)

@@ -16,6 +16,7 @@ from .advisory_attempts import AdvisoryAttemptStore, DB_NAME as ADVISORY_DB
 from .advisory_fixture_transcript import FIXTURE_MODEL_SHA256
 from .cash_feasibility import COSTS
 from .council_workspace import validate_advisory_completion
+from .correspondence_thread import _FLAGS as THREAD_FLAGS
 from .database_backup import create_backup, restore_backup, verify_backup
 from .checklist_store import context_for
 from .csv_workspace import CsvWorkspace
@@ -482,6 +483,23 @@ def _run_diagnostic(*, confirmed, desktop):
             # Restore the saved fingerprint only. Supply both files from outside the restore.
             _check_recipient_file(reopened, plan_id, scope, candidate, evidence, matches=True)
             _check_recipient_file(reopened, plan_id, scope, candidate, reply, matches=False)
+            restored_event = recovered_thread["events"][0]
+            for selected_file, matches in ((reply, True), (evidence, False)):
+                checked = reopened.operator_action("thread_evidence", plan_id, **scope,
+                    expected_head=thread["head_sha256"], event_sha256=restored_event["event_sha256"],
+                    evidence_path=selected_file, confirmed=True)
+                _false(checked, (*THREAD_FLAGS, "execution_eligible"))
+                _check(checked["historical_only"] is True and checked["byte_match"] is matches
+                       and checked["status"] == ("BYTE_MATCH" if matches else "BYTE_MISMATCH")
+                       and checked["draft_id"] == scope["draft_id"]
+                       and checked["recipient_id"] == scope["recipient_id"]
+                       and checked["thread_id"] == thread["thread_id"]
+                       and checked["event_sha256"] == restored_event["event_sha256"]
+                       and checked["head_sha256"] == thread["head_sha256"]
+                       and checked["expected_reference"] == restored_event["evidence_reference"]
+                       and checked["observed_reference"] == fingerprint(selected_file, halted=reopened.is_set(),
+                                                                       halt_check=reopened.is_set),
+                       "THREAD_EVIDENCE")
             pass_check("DURABLE_CORRESPONDENCE_HISTORY",recovered_thread==thread
                 and recovered_draft==rfq and len(recipients["rows"])==1
                 and recipients["rows"][0]==saved)

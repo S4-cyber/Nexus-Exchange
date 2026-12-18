@@ -76,7 +76,7 @@ class SavedRecipientHistory:
         self.scope = _scope(self.draft)
 
     def _call(self, operation, **inputs):
-        if self.history_only and operation not in ('recipient_history', 'recipient_evidence', 'thread_history'):
+        if self.history_only and operation not in ('recipient_history', 'recipient_evidence', 'thread_history', 'thread_evidence'):
             raise PermissionError('saved correspondence is read-only')
         self.workspace._permit()
         result=self.workspace.action(operation,self.workspace.plan_id,
@@ -129,6 +129,35 @@ class SavedRecipientHistory:
                 or result['byte_match'] is not same
                 or result['status'] != ('BYTE_MATCH' if same else 'BYTE_MISMATCH')):
             raise ValueError('inconsistent recipient evidence comparison')
+        self.workspace._permit()
+        return result
+
+    def compare_event(self, record, thread, event_sha256, path):
+        """Compare a selected file to one previously inspected local event."""
+        from .correspondence_thread import _FLAGS
+        from .operator_drafts import _hash
+        self.workspace._permit()
+        candidate = self._record(record)['candidate']
+        current = validate_thread(self.draft, candidate, thread, halted=False)
+        _hash(event_sha256)
+        event = next((e for e in current['events'] if e['event_sha256'] == event_sha256), None)
+        if event is None:
+            raise ValueError('select a saved thread event')
+        result = self._call('thread_evidence', recipient_id=current['recipient_id'],
+                            expected_head=current['head_sha256'], event_sha256=event_sha256,
+                            evidence_path=path, confirmed=True)
+        _shape(result, {'status', 'byte_match', 'expected_reference', 'observed_reference',
+                        'historical_only', 'execution_eligible', 'draft_id', 'recipient_id',
+                        'thread_id', 'head_sha256', 'event_sha256', *_FLAGS})
+        parse_reference(result['observed_reference'])
+        expected = event['evidence_reference']
+        same = result['observed_reference'] == expected
+        if (any(result[k] != current[k] for k in ('draft_id', 'recipient_id', 'thread_id', 'head_sha256'))
+                or result['event_sha256'] != event_sha256 or result['expected_reference'] != expected
+                or result['historical_only'] is not True or result['execution_eligible'] is not False
+                or any(result[k] is not False for k in _FLAGS) or result['byte_match'] is not same
+                or result['status'] != ('BYTE_MATCH' if same else 'BYTE_MISMATCH')):
+            raise ValueError('inconsistent event evidence comparison')
         self.workspace._permit()
         return result
 
@@ -274,19 +303,25 @@ class CorrespondenceWorkspace(SavedRecipientHistory):
         return event
 
 
-def request_evidence_comparison(controller, record, *, choose, still_current):
+def request_evidence_comparison(controller, record, *, choose, still_current,
+                                thread=None, event_sha256=None):
     """Keep the saved selection fixed across the file dialog and comparison."""
     def check():
         controller.workspace._permit()
         if still_current() is not True:
             raise ValueError('saved selection changed')
 
+    if (thread is None) != (event_sha256 is None):
+        raise ValueError('complete event selection required')
     check()
     selected_file = choose()
     check()
     if not selected_file:
         return None
-    result = controller.compare_evidence(record, selected_file)
+    if thread is None:
+        result = controller.compare_evidence(record, selected_file)
+    else:
+        result = controller.compare_event(record, thread, event_sha256, selected_file)
     check()
     return result
 
@@ -310,6 +345,24 @@ def evidence_comparison_text(record, result):
         f'Selected SHA-256  ·  {observed_size:,} bytes', actual, '',
         'Recipient record', result['recipient_id'], 'Quotation draft', result['draft_id']))
     return headline, details
+
+
+def event_comparison_text(event, result):
+    """Render the exact historical selection without a filename or file contents."""
+    if (event['event_sha256'] != result['event_sha256'] or event['thread_id'] != result['thread_id']
+            or event['evidence_reference'] != result['expected_reference']):
+        raise ValueError('event evidence selection changed')
+    expected, size = parse_reference(result['expected_reference'])
+    observed, actual_size = parse_reference(result['observed_reference'])
+    headline = ('Selected file matches the saved event.' if result['byte_match']
+                else 'Selected file differs from the saved event. Check the original file.')
+    return headline, '\n'.join((
+        headline, 'Only file contents were compared. This does not verify a reply or delivery.',
+        '', f"Event {event['sequence']}  ·  {event['kind']}  ·  {event['recorded_at']}",
+        f'Saved SHA-256  ·  {size:,} bytes', expected,
+        f'Selected SHA-256  ·  {actual_size:,} bytes', observed,
+        'Event ID', result['event_sha256'], 'Thread head', result['head_sha256'],
+        'Recipient record', result['recipient_id'], 'Quotation draft', result['draft_id']))
 
 
 def open_correspondence_window(parent, controller, *, smoke=False):
@@ -340,6 +393,10 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     form.columnconfigure(1,weight=1)
     path=None; prepared=None; prepared_review=None; pending_event=None; pending_followup=None; records={}; timer=None; closed=False
     selection_revision=0
+    inspected = None
+    event_choice = tk.StringVar(master=window)
+    event_row = ttk.Frame(content)
+    event_picker = ttk.Combobox(event_row, textvariable=event_choice, state='disabled')
     status=ttk.Label(content,text='Choose evidence and preview before saving.',wraplength=850)
     status.pack(fill='x',padx=10,pady=3)
     selected=tk.StringVar(master=window)
@@ -352,7 +409,12 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         output.insert('end',value); output.configure(state='disabled')
     def invalidate(*_):
         nonlocal prepared,prepared_review,pending_event,pending_followup,selection_revision
+        nonlocal inspected
         selection_revision+=1
+        inspected = None
+        event_choice.set('')
+        event_picker.configure(values=(), state='disabled')
+        compare_event_button.configure(state='disabled')
         prepared=None; prepared_review=None; pending_event=None; pending_followup=None; write('')
         overview.clear()
         status.configure(text='Selection or preview cleared; review exact local history again.')
@@ -370,6 +432,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             path=value; invalidate(); status.configure(text='Evidence selected; preview required.')
     def preview():
         nonlocal prepared,prepared_review
+        invalidate()
         contact,file=args()
         candidate=controller.preview(contact,file)
         review=controller.review_recipient_history(candidate)
@@ -398,8 +461,27 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             contact = record['candidate']['recipient']
             status.configure(text=contact['organization_name'] + '  |  ' + contact['email']
                              + '  |  Recorded ' + record['recorded_at'])
-    def compare_file(file=None):
-        invalidate()
+    def event_changed(*_):
+        nonlocal selection_revision
+        if inspected is None:
+            return
+        selection_revision += 1
+        write('')
+        compare_event_button.configure(state='normal' if event_choice.get() else 'disabled')
+        status.configure(text='Select a file to check against this saved event. No message will be sent.')
+
+    def compare_file(file=None, *, event_mode=False):
+        thread = event = None
+        if event_mode:
+            index = event_picker.current()
+            if inspected is None or not 0 <= index < len(inspected['events']):
+                raise ValueError('inspect history and select a saved event')
+            thread = inspected
+            event = thread['events'][index]
+            write('')
+            status.configure(text='Choose a local file to compare with this saved event.')
+        else:
+            invalidate()
         key = selected.get()
         record = records.get(key)
         if record is None:
@@ -415,11 +497,13 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             if smoke and file is not None:
                 return file
             return filedialog.askopenfilename(parent=window,
-                title='Compare a local file with saved recipient evidence (up to 16 MiB)')
+                title=('Compare a local file with saved event evidence (up to 16 MiB)' if event_mode
+                       else 'Compare a local file with saved recipient evidence (up to 16 MiB)'))
 
         try:
             result = request_evidence_comparison(controller, record, choose=pick_file,
-                                                 still_current=still_current)
+                                                 still_current=still_current, thread=thread,
+                                                 event_sha256=event['event_sha256'] if event else None)
         except EvidenceError:
             controller.workspace._permit()
             if still_current():
@@ -429,7 +513,10 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         if result is None:
             status.configure(text='Comparison cancelled. No file was checked.')
             return
-        headline, details = evidence_comparison_text(record, result)
+        if event_mode:
+            headline, details = event_comparison_text(event, result)
+        else:
+            headline, details = evidence_comparison_text(record, result)
         write(details)
         status.configure(text=headline)
         return result
@@ -447,6 +534,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         refresh(expected['recipient_id'])
         return result
     def inspect(create=False,auto=False):
+        nonlocal inspected
         invalidate()
         key=selected.get()
         if key not in records: raise ValueError('select exact saved recipient')
@@ -461,6 +549,14 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         if thread is None:
             lines.append('No saved thread.')
         else:
+            if thread['events']:
+                inspected = thread
+                labels = tuple(f"{e['sequence']}  ·  {e['kind']}  ·  {e['recorded_at']}"
+                               for e in thread['events'])
+                event_picker.configure(values=labels, state='readonly')
+                status.configure(text='Choose a saved event to compare its original evidence with a local file.')
+            else:
+                status.configure(text='This thread has no saved events yet.')
             lines.extend(('Thread: '+thread['thread_id'],'Head: '+thread['head_sha256']))
             for event in thread['events']:
                 lines.append(f"{event['sequence']} | {event['kind']} | {event['recorded_at']} | {event['evidence_reference']}")
@@ -613,6 +709,13 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         side='right', padx=(6, 0))
     controls=ttk.Frame(content); controls.pack(before=form, pady=3)
     ttk.Button(controls,text='Inspect history',command=guarded(inspect)).pack(side='left',padx=3)
+    event_row.pack(before=form, fill='x', padx=10, pady=3)
+    ttk.Label(event_row, text='Saved event').pack(side='left', padx=(0, 6))
+    event_picker.pack(side='left', fill='x', expand=True)
+    compare_event_button = ttk.Button(event_row, text='Compare event file…', state='disabled',
+                                      command=guarded(lambda: compare_file(event_mode=True)))
+    compare_event_button.pack(side='right', padx=(6, 0))
+    event_choice.trace_add('write', event_changed)
     if controller.history_only:
         form.pack_forget()
     else:
@@ -665,6 +768,11 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                 selected.set(next(iter(records)))
                 if not compare_file(str(file))['byte_match'] or inspect() is None:
                     raise RuntimeError('recipient evidence failed after reopening with a blank form')
+                reply = Path(temp) / 'owned-reopened-reply.txt'
+                reply.write_bytes(b'Synthetic simulated reply; not an external message')
+                event_picker.current(0)
+                if compare_file(str(reply), event_mode=True)['byte_match'] is not True:
+                    raise RuntimeError('saved reply failed in read-only history')
                 return window
             path=str(file)
             fields['email'].set('quotes@example.org')
@@ -733,9 +841,21 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                     registered['events'][-1]['kind']!='LOCAL_FOLLOWUP_DRAFT' or
                     registered['events'][-1]['evidence_reference']!=export_event['evidence']):
                 raise RuntimeError('correspondence GUI follow-up registration failed')
+            event_picker.current(0)
+            if (compare_event_button.instate(['disabled'])
+                    or compare_file(str(reply), event_mode=True)['byte_match'] is not True
+                    or reply.name in output.get('1.0','end')):
+                raise RuntimeError('saved reply comparison failed')
+            event_picker.current(1)
+            if (output.get('1.0','end-1c')
+                    or compare_file(str(reply), event_mode=True)['byte_match'] is not False
+                    or compare_file('', event_mode=True) is not None or output.get('1.0','end-1c')):
+                raise RuntimeError('event comparison mismatch or cancellation failed')
             if tuple(label.cget('text') for label in overview.values)!=thread_values(registered):
                 raise RuntimeError('correspondence GUI thread overview mismatch')
             selected.set('')
+            if not compare_event_button.instate(['disabled']) or event_picker.get():
+                raise RuntimeError('stale event controls after recipient change')
             if any(label.cget('text') for label in overview.values):
                 raise RuntimeError('correspondence GUI selection did not clear overview')
     return window
