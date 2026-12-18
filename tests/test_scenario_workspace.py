@@ -61,6 +61,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(result["execution_eligible"])
         self.assertIn("UNVERIFIED",summary_text(result))
         self.assertIn("120",summary_text(result))
+        self.assertIn("Minimum modeled compensation for positive net (USD) 0.01",summary_text(result))
+        self.assertIn("Upfront budget shortfall (USD) 0.00",summary_text(result))
         self.now+=timedelta(days=7)
         late=self.workspace.evaluate(key)
         self.assertFalse(late["schedule"]["modeled_submission_fit"])

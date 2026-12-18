@@ -29,6 +29,27 @@ def _bounded(value,maximum):
         raise ValueError("bounded nonnegative integer or unknown required")
     return value
 
+def _thresholds(exposure, budget, fee, delivery, payment):
+    """Use validated inputs under the same exact decimal context as assess."""
+    def usd(cents):
+        return f"{cents // 100}.{cents % 100:02d}"
+
+    gap = None if exposure is None else usd(max(0, int((exposure - budget) * 100)))
+    result = dict(state="UNKNOWN", minimum_fee_usd=None, fee_gap_usd=None, budget_gap_usd=gap)
+    if delivery == 0 or payment == 0:
+        result["state"] = "ZERO_PROBABILITY"
+    elif None not in (exposure, delivery, payment):
+        # Fee in cents * both basis-point probabilities must strictly exceed
+        # exposure in cents * 10,000 squared. Equality is zero modeled net.
+        minimum = int(exposure * 100) * 100_000_000 // (delivery * payment) + 1
+        if minimum >= 10**14:
+            result["state"] = "OUTSIDE_RANGE"
+        else:
+            result.update(state="CALCULATED", minimum_fee_usd=usd(minimum),
+                          fee_gap_usd=None if fee is None else usd(max(0, minimum - int(fee * 100))))
+    return result
+
+
 def assess(*,lead,profile,scenario,halted=None):
     decision=decide(Action.SIMULATE,halted=halted)
     if not decision.allowed:
@@ -59,7 +80,9 @@ def assess(*,lead,profile,scenario,halted=None):
         exposure=None if None in costs.values() else sum(costs.values(),Decimal(0))
         expected=None if None in (fee,delivery,payment,exposure) else (
             fee*Decimal(delivery)*Decimal(payment)/Decimal(100000000)-exposure)
-        budget_fit=None if exposure is None else exposure<=Decimal(profile["budget"])
+        budget=Decimal(profile["budget"])
+        budget_fit=None if exposure is None else exposure<=budget
+        thresholds=_thresholds(exposure,budget,fee,delivery,payment)
         # Compare integer hour-days to avoid rounding and ambient decimal context.
         hours_fit=None if None in (hours,days) else hours*7<=profile["hours_per_week"]*days
         if budget_fit is False:
@@ -78,7 +101,7 @@ def assess(*,lead,profile,scenario,halted=None):
         reasons.append("SOURCE_BLOCKERS_REQUIRE_REVIEW")
     payload=json.dumps(dict(context=context,scenario=normalized),sort_keys=True,separators=(",",":"),ensure_ascii=True)
     return dict(context=context,scenario_sha256=hashlib.sha256(payload.encode("ascii")).hexdigest(),
-        modeled_cash_exposure=exposure,modeled_expected_net=expected,modeled_budget_fit=budget_fit,
+        modeled_thresholds=thresholds,modeled_cash_exposure=exposure,modeled_expected_net=expected,modeled_budget_fit=budget_fit,
         modeled_hours_fit=hours_fit,modeled_days_to_payment=None if None in (days,paydays) else days+paydays,
         reasons=tuple(reasons),independently_verified=False,genesis_verified=False,
         execution_eligible=False,external_authority=False)
