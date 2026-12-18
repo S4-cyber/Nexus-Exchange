@@ -56,3 +56,5 @@ aider --model ollama_chat/qwen3:4b --chat-mode ask --map-tokens 0 --no-auto-comm
 Ask for a missing boundary test, the exact input, and the outcome that should remain blocked. Review proposed code before applying it. Require a failing test before the fix and run the full suite after it. Measure accepted tests and review time before trying [Qwen3 Coder 30B](https://ollama.com/library/qwen3-coder:30b), a roughly 19 GB download. Neither Aider nor the coding model is installed by these workflows.
 
 See [boundary tests and the optional coding model](BOUNDARY_LAB.md) for reproducible synthetic cases, solver checks and interpretation.
+
+See [source history checks](SOURCE_REPLAY.md) for the independent SQL replay and offline fixtures.
