@@ -505,6 +505,23 @@ def _run_diagnostic(*, confirmed, desktop):
             _check_recipient_file(reopened, plan_id, scope, candidate, evidence, matches=True)
             _check_recipient_file(reopened, plan_id, scope, candidate, reply, matches=False)
             restored_event = recovered_thread["events"][0]
+            event_review = reopened.operator_action("thread_scout", plan_id, **scope,
+                expected_head=thread["head_sha256"], event_sha256=restored_event["event_sha256"])
+            _false(event_review, (*THREAD_FLAGS, "execution_eligible"))
+            draft_review = event_review["draft_review"]
+            from .operator_scenarios import validate_draft_evidence
+            validate_draft_evidence(recovered_draft["draft"], draft_review)
+            _check(event_review["historical_only"] is True
+                   and event_review["draft_id"] == draft_review["draft_id"] == draft_id
+                   and event_review["recipient_id"] == candidate["recipient_id"]
+                   and event_review["recipient_reference"] == candidate["evidence_reference"]
+                   and event_review["thread_id"] == thread["thread_id"]
+                   and event_review["head_sha256"] == thread["head_sha256"]
+                   and event_review["event_sha256"] == restored_event["event_sha256"]
+                   and event_review["event_reference"] == restored_event["evidence_reference"]
+                   and draft_review["evidence"] == reopened.council_action("scout_evidence", plan_id)
+                   and "OWNER_APPROVAL_REQUIRED" in draft_review["evidence"]["blockers"],
+                   "RESTORED_EVENT_SCOUT")
             for selected_file, matches in ((reply, True), (evidence, False)):
                 checked = reopened.operator_action("thread_evidence", plan_id, **scope,
                     expected_head=thread["head_sha256"], event_sha256=restored_event["event_sha256"],

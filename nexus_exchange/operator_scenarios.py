@@ -315,6 +315,34 @@ class OperatorScenario:
             raise ValueError("existing correspondence thread required")
         return dict(draft=draft, recipient=recipient, thread=thread)
 
+    def _event_snapshot(self, scope, expected_head, event_sha256):
+        _hash(expected_head)
+        _hash(event_sha256)
+        before = self.correspondence_snapshot(*scope)
+        thread = before["thread"]
+        event = next((row for row in thread["events"] if row["event_sha256"] == event_sha256), None)
+        if thread["head_sha256"] != expected_head or event is None:
+            raise ValueError("thread or event changed; inspect again")
+        return before, event
+
+    def thread_scout(self, plan_id, *, draft_id, recipient_id, expected_head, event_sha256):
+        """Join one saved event to current local source holds without reading evidence files."""
+        from .correspondence_thread import _flags
+
+        self._allowed()
+        scope = (plan_id, draft_id, recipient_id)
+        before, event = self._event_snapshot(scope, expected_head, event_sha256)
+        review = self.scout_evidence(plan_id, draft_id=draft_id)
+        validate_draft_evidence(before["draft"], review)
+        if self.correspondence_snapshot(*scope) != before:
+            raise ValueError("correspondence changed during Scout inspection")
+        self._allowed()
+        return dict(_flags(), historical_only=True, execution_eligible=False,
+                    draft_review=review, draft_id=draft_id, recipient_id=recipient_id,
+                    recipient_reference=before["recipient"]["evidence_reference"],
+                    thread_id=before["thread"]["thread_id"], head_sha256=expected_head,
+                    event_sha256=event_sha256, event_reference=event["evidence_reference"])
+
     def thread_evidence(self, plan_id, draft_id, recipient_id, expected_head, event_sha256,
                         evidence_path, *, confirmed=None):
         """Read one selected file against an event in the exact inspected history."""
@@ -323,14 +351,9 @@ class OperatorScenario:
         self._allowed()
         if confirmed is not True:
             raise PermissionError("explicit local evidence selection required")
-        _hash(expected_head)
-        _hash(event_sha256)
         scope = (plan_id, draft_id, recipient_id)
-        before = self.correspondence_snapshot(*scope)
+        before, event = self._event_snapshot(scope, expected_head, event_sha256)
         thread = before["thread"]
-        event = next((row for row in thread["events"] if row["event_sha256"] == event_sha256), None)
-        if thread["head_sha256"] != expected_head or event is None:
-            raise ValueError("thread or event changed; inspect again")
         match = verify_reference(evidence_path, event["evidence_reference"],
                                  halted=self.halt_check(), halt_check=self.halt_check)
         if self.correspondence_snapshot(*scope) != before:

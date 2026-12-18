@@ -1168,6 +1168,7 @@ class RuntimeGuard(OwnerRuntimeReview):
                 "recipient_history":{"draft_id","limit"},
                 "recipient_evidence":{"draft_id","recipient_id","evidence_path","confirmed"},
                 "thread_history":{"draft_id","recipient_id"},
+                "thread_scout":{"draft_id","recipient_id","expected_head","event_sha256"},
                 "thread_evidence":{"draft_id","recipient_id","expected_head","event_sha256",
                                    "evidence_path","confirmed"},
                 "quote_compare":{"entries","confirmed"},
@@ -1194,12 +1195,14 @@ class RuntimeGuard(OwnerRuntimeReview):
                         "recipient_history":adapter.recipient_history,
                         "recipient_evidence":adapter.recipient_evidence,
                         "thread_evidence":adapter.thread_evidence,
+                        "thread_scout":adapter.thread_scout,
                         "thread_history":adapter.thread_history,"thread_open":adapter.thread_open,
                         "quote_compare":adapter.quote_compare,
                         "thread_append":adapter.thread_append}
             policies = {
                 "thread_evidence": (Action.DRAFT, Action.RESEARCH_LOCAL),
                 "scout_evidence": (Action.DRAFT, Action.RESEARCH_LOCAL, Action.EVALUATE),
+                "thread_scout": (Action.DRAFT, Action.RESEARCH_LOCAL, Action.EVALUATE),
             }.get(action, ())
             for policy in policies:
                 self._require_offline_policy(policy)

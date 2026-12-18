@@ -162,3 +162,55 @@ including newly stale and elapsed-deadline holds. No Council ledger appeared.
 Native source and packaged GUI checks exercise selection, read-only display,
 clearing and subsequent local acknowledgment. Verify these on the new build.
 Independent installed recovery and formal acceptance remain open.
+
+## Check a correspondence event against Scout
+
+In **Local correspondence**, select a saved recipient, choose **Inspect
+history**, select a saved event, then choose **Scout evidence**. This also
+works when reopening saved history without filling in the supplier form.
+The event can be an earlier simulated reply even when the most recent entry
+is a local follow-up draft.
+
+The check ties the event and declaration fingerprints to the selected
+recipient, quotation draft, thread and current head. The same draft review
+used by Operator checks the plan, profile, observation and current Council
+source holds. If the thread changes during review, inspect history again.
+Changing the selection or halting clears the displayed review. Repeat the
+check for a fresh assessment. The local stores do not share a transaction.
+
+The report omits mailbox addresses, contact URLs, local paths and file
+contents. It displays the archived notice URL without opening it.
+**Compare event file** is a separate, explicit byte comparison. Neither
+operation authenticates a reply or grants contact permission. No message,
+Council attempt, file comparison or new history record results from reading
+Scout evidence. Local Governor approval for drafting, research and evaluation
+is required on entry and return.
+
+### Event review verification
+
+Seven tests in `tests/test_thread_scout.py` cover exact references, stale
+and superseded context, changed history, authority mismatches, halt and
+restored evidence. The existing Genesis correspondence recovery check now
+requires the restored event to match its recipient and the fresh Council
+evidence. It retains the portable report format and gate count. The native
+GUI smoke exercises both read-only and editable forms.
+
+Private Python 3.12 regression passed 48 focused cases. On Python 3.13,
+100 synthetic reads under the parent Python network tripwire produced one
+identical view and unchanged bytes in six databases. Median read and format
+time was 8.93 ms, maximum 18.18 ms, excluding GUI rendering. Three fresh
+sessions denied reads before resume. Both event views retained owner holds
+and reflected elapsed time after resume. No live communications were used.
+
+The [ERPNext quotation workflow](https://github.com/frappe/erpnext/blob/48ea14d87844fd182c9b4346abb31f75b118dabe/erpnext/buying/doctype/request_for_quotation/request_for_quotation.py)
+was reviewed as a reference only. The pinned checkout uses GPLv3, requires
+Python 3.14 or newer and couples supplier handling to Frappe email services.
+No code or dependency was imported. Transitive dependency clearance remains
+outstanding for any future adoption.
+
+The first private run had six missing-behavior errors. All seven new
+cases passed after implementation. Full Python 3.13.5 discovery ran 3,831
+test occurrences with 3,727 passes and 104 skips. The original 18 cases
+from advisory PRs #109 and #110 also passed. Independent review included
+selection drift and restoration of the previous selection during a check.
+Confirm native rendering on the Windows preview for this revision.

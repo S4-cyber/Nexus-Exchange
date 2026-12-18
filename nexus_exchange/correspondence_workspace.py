@@ -77,7 +77,7 @@ class SavedRecipientHistory:
         self.scope = _scope(self.draft)
 
     def _call(self, operation, **inputs):
-        if self.history_only and operation not in ('recipient_history', 'recipient_evidence', 'thread_history', 'thread_evidence'):
+        if self.history_only and operation not in ('recipient_history', 'recipient_evidence', 'thread_history', 'thread_evidence', 'thread_scout'):
             raise PermissionError('saved correspondence is read-only')
         self.workspace._permit()
         result=self.workspace.action(operation,self.workspace.plan_id,
@@ -133,9 +133,7 @@ class SavedRecipientHistory:
         self.workspace._permit()
         return result
 
-    def compare_event(self, record, thread, event_sha256, path):
-        """Compare a selected file to one previously inspected local event."""
-        from .correspondence_thread import _FLAGS
+    def _selected_event(self, record, thread, event_sha256):
         from .operator_drafts import _hash
         self.workspace._permit()
         candidate = self._record(record)['candidate']
@@ -144,6 +142,41 @@ class SavedRecipientHistory:
         event = next((e for e in current['events'] if e['event_sha256'] == event_sha256), None)
         if event is None:
             raise ValueError('select a saved thread event')
+        return candidate, current, event
+
+    def event_scout_text(self, record, thread, event_sha256):
+        """Only fingerprints and local guidance, never a saved mailbox or reply body."""
+        from .correspondence_thread import _FLAGS
+        from .council_scout import evidence_text
+        from .operator_scenarios import validate_draft_evidence
+
+        candidate, current, event = self._selected_event(record, thread, event_sha256)
+        report = self._call('thread_scout', recipient_id=current['recipient_id'],
+                            expected_head=current['head_sha256'], event_sha256=event_sha256)
+        pins = {k: current[k] for k in ('draft_id', 'recipient_id', 'thread_id', 'head_sha256')}
+        pins.update(event_sha256=event_sha256, event_reference=event['evidence_reference'],
+                    recipient_reference=candidate['evidence_reference'])
+        _shape(report, {*pins, *_FLAGS, 'draft_review', 'historical_only', 'execution_eligible'})
+        if (any(report[k] != value for k, value in pins.items())
+                or report['historical_only'] is not True or report['execution_eligible'] is not False
+                or any(report[k] is not False for k in _FLAGS)):
+            raise ValueError('correspondence source review mismatch')
+        review = validate_draft_evidence(self.draft, report['draft_review'])
+        text = evidence_text(review['evidence'])
+        self.workspace._permit()
+        return '\n'.join([
+            f"Saved event {event['sequence']} · {event['kind']} · {event['recorded_at']}",
+            'Recipient and reply unverified. No file checked or message sent.',
+            text, '', 'Quotation draft: ' + pins['draft_id'],
+            'Recipient: ' + pins['recipient_id'], 'Declaration evidence: ' + pins['recipient_reference'],
+            'Thread: ' + pins['thread_id'], 'Head: ' + pins['head_sha256'],
+            'Event: ' + event_sha256, 'Event evidence: ' + pins['event_reference'],
+        ])
+
+    def compare_event(self, record, thread, event_sha256, path):
+        """Compare a selected file to one previously inspected local event."""
+        from .correspondence_thread import _FLAGS
+        _, current, event = self._selected_event(record, thread, event_sha256)
         result = self._call('thread_evidence', recipient_id=current['recipient_id'],
                             expected_head=current['head_sha256'], event_sha256=event_sha256,
                             evidence_path=path, confirmed=True)
@@ -414,6 +447,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         event_choice.set('')
         event_picker.configure(values=(), state='disabled')
         compare_event_button.configure(state='disabled')
+        scout_button.configure(state='disabled')
         prepared=None; prepared_review=None; pending_event=None; pending_followup=None; write('')
         overview.clear()
         status.configure(text='Selection or preview cleared; review exact local history again.')
@@ -466,8 +500,30 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             return
         selection_revision += 1
         write('')
-        compare_event_button.configure(state='normal' if event_choice.get() else 'disabled')
-        status.configure(text='Select a file to check against this saved event. No message will be sent.')
+        state = 'normal' if event_choice.get() else 'disabled'
+        compare_event_button.configure(state=state)
+        scout_button.configure(state=state)
+        status.configure(text='Check the saved source or compare a local file. No message will be sent.')
+
+    def inspect_event_source():
+        write('')
+        index = event_picker.current()
+        key = selected.get()
+        record = records.get(key)
+        revision = selection_revision
+        thread = inspected
+        if (thread is None or not 0 <= index < len(thread['events']) or record is None
+                or record['candidate']['recipient_id'] != key):
+            raise ValueError('select a saved recipient and event')
+        event = thread['events'][index]
+        text = controller.event_scout_text(record, thread, event['event_sha256'])
+        controller.workspace._permit()
+        if (closed or revision != selection_revision or selected.get() != key
+                or records.get(key) is not record or inspected is not thread
+                or event_picker.current() != index):
+            raise ValueError('correspondence selection changed')
+        write(text)
+        status.configure(text='Local snapshot only. Check again for updated holds. Sending disabled.')
 
     def compare_file(file=None, *, event_mode=False):
         thread = event = None
@@ -553,7 +609,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                 labels = tuple(f"{e['sequence']}  ·  {e['kind']}  ·  {e['recorded_at']}"
                                for e in thread['events'])
                 event_picker.configure(values=labels, state='readonly')
-                status.configure(text='Choose a saved event to compare its original evidence with a local file.')
+                status.configure(text='Choose a saved event to check Scout evidence or compare a local file.')
             else:
                 status.configure(text='This thread has no saved events yet.')
             lines.extend(('Thread: '+thread['thread_id'],'Head: '+thread['head_sha256']))
@@ -712,6 +768,9 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     compare_event_button = ttk.Button(event_row, text='Compare event file…', state='disabled',
                                       command=guarded(lambda: compare_file(event_mode=True)))
     compare_event_button.pack(side='right', padx=(6, 0))
+    scout_button = ttk.Button(event_row, text='Scout evidence', state='disabled',
+                              command=guarded(inspect_event_source))
+    scout_button.pack(side='right', padx=(6, 0))
     event_choice.trace_add('write', event_changed)
     if controller.history_only:
         form.pack_forget()
@@ -757,6 +816,17 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from datetime import datetime, timezone
+        def check_event_view():
+            scout_button.invoke()
+            shown = output.get('1.0', 'end')
+            if inspected is None or not inspected['events']:
+                raise RuntimeError('event inspection lost selection')
+            event = inspected['events'][0]
+            if (any(pin not in shown for pin in (selected.get(), inspected['head_sha256'],
+                    event['event_sha256'], event['evidence_reference'], 'OWNER_APPROVAL_REQUIRED'))
+                    or 'quotes@example.org' in shown or str(output.cget('state')) != 'disabled'):
+                raise RuntimeError('event source inspection failed')
+
         with TemporaryDirectory() as temp:
             file=Path(temp)/'owned-contact.txt'; file.write_bytes(b'Synthetic contact declaration only')
             if controller.history_only:
@@ -768,6 +838,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                 reply = Path(temp) / 'owned-reopened-reply.txt'
                 reply.write_bytes(b'Synthetic simulated reply; not an external message')
                 event_picker.current(0)
+                check_event_view()
                 if compare_file(str(reply), event_mode=True)['byte_match'] is not True:
                     raise RuntimeError('saved reply failed in read-only history')
                 return window
@@ -846,6 +917,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                     or compare_file(str(reply), event_mode=True)['byte_match'] is not True
                     or reply.name in output.get('1.0','end')):
                 raise RuntimeError('saved reply comparison failed')
+            check_event_view()
             event_picker.current(1)
             if (output.get('1.0','end-1c')
                     or compare_file(str(reply), event_mode=True)['byte_match'] is not False
@@ -854,7 +926,8 @@ def open_correspondence_window(parent, controller, *, smoke=False):
             if tuple(label.cget('text') for label in overview.values)!=thread_values(registered):
                 raise RuntimeError('correspondence GUI thread overview mismatch')
             selected.set('')
-            if not compare_event_button.instate(['disabled']) or event_picker.get():
+            if (not compare_event_button.instate(['disabled']) or not scout_button.instate(['disabled'])
+                    or event_picker.get() or output.get('1.0', 'end-1c')):
                 raise RuntimeError('stale event controls after recipient change')
             if any(label.cget('text') for label in overview.values):
                 raise RuntimeError('correspondence GUI selection did not clear overview')
