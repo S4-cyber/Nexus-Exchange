@@ -139,6 +139,12 @@ class ScenarioWorkspace:
 def summary_text(result):
     cash=result["cash"]
     timing=result["schedule"]
+    thresholds=cash["modeled_thresholds"]
+    minimum=thresholds["minimum_fee_usd"]
+    if minimum is None:
+        minimum={"ZERO_PROBABILITY":"Unreachable with zero delivery or payment probability",
+                 "OUTSIDE_RANGE":"Above the scenario input limit",
+                 "UNKNOWN":"Unknown until costs and probabilities are specified"}[thresholds["state"]]
     def value(raw):
         return "Unknown" if raw is None else str(raw)
     def fit(raw):
@@ -148,6 +154,10 @@ def summary_text(result):
         "Plan: "+result["plan_id"],"Evaluated UTC: "+result["evaluated_at"],
         "Modeled pre-payment exposure (USD): "+value(cash["modeled_cash_exposure"]),
         "Modeled expected net (USD): "+value(cash["modeled_expected_net"]),
+        "Minimum modeled compensation for positive net (USD) "+minimum,
+        "Compensation shortfall (USD) "+value(thresholds["fee_gap_usd"]),
+        "Upfront budget shortfall (USD) "+value(thresholds["budget_gap_usd"]),
+        "A higher fee cannot fund costs due before payment.",
         "Declared budget: "+fit(cash["modeled_budget_fit"]),
         "Submission timing: "+fit(timing["modeled_submission_fit"]),
         "Delivery timing: "+fit(timing["modeled_delivery_deadline_fit"]),
