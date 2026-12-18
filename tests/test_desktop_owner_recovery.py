@@ -17,7 +17,7 @@ class DesktopOwnerRecoveryTests(unittest.TestCase):
                 genesis.run_desktop_diagnostic(confirmed=True, directory=".")
             scratch.assert_not_called()
 
-    def test_real_restored_logins_single_match_and_cleanup_preserve_portable_report(self):
+    def test_real_restored_logins_and_cleanup_preserve_portable_report(self):
         login = RuntimeGuard._start_owner_review_with_passphrase
         confirm = RuntimeGuard._confirm_evidence_rfq_review
         roots, outcomes = [], []
@@ -47,7 +47,7 @@ class DesktopOwnerRecoveryTests(unittest.TestCase):
             self.assertEqual(roots, [])
             desktop = genesis.run_desktop_diagnostic(confirmed=True)
         self.assertEqual(portable, desktop)
-        self.assertEqual(len(roots), 5)
+        self.assertEqual(len(roots), 6)
         self.assertEqual(len(set(roots)), 1)
         self.assertFalse(roots[0].parent.exists())
         self.assertEqual(outcomes, ["matched", "denied", "unconfirmed", "denied",
@@ -96,3 +96,25 @@ class DesktopOwnerRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "AUTHORITY"):
                 genesis.run_desktop_diagnostic(confirmed=True)
             confirm.assert_not_called()
+
+    def test_restored_followup_requires_exact_text_before_confirmation(self):
+        prepare = RuntimeGuard._prepare_followup_review
+
+        def changed(guard, **kwargs):
+            return dict(prepare(guard, **kwargs), text="changed")
+
+        with patch.object(RuntimeGuard, "_prepare_followup_review", changed), \
+             patch.object(RuntimeGuard, "_confirm_followup_review") as confirm:
+            with self.assertRaisesRegex(RuntimeError, "OWNER_FOLLOWUP_PREVIEW"):
+                genesis.run_desktop_diagnostic(confirmed=True)
+            confirm.assert_not_called()
+
+    def test_restored_followup_cannot_assert_authentication(self):
+        confirm = RuntimeGuard._confirm_followup_review
+
+        def changed(guard, *args, **kwargs):
+            return dict(confirm(guard, *args, **kwargs), reply_authenticated=True)
+
+        with patch.object(RuntimeGuard, "_confirm_followup_review", changed):
+            with self.assertRaisesRegex(RuntimeError, "AUTHORITY"):
+                genesis.run_desktop_diagnostic(confirmed=True)

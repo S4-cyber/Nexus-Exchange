@@ -108,3 +108,71 @@ without replacing newer modules or certifying either entire branch.
 Formal acceptance remains 0/42. Check the exact successor Windows job,
 source parity and archive pins separately. Trusted desktop identity, protected
 owner recovery and independent installed validation remain open.
+
+## December 17 — Review a simulated reply and its local follow-up together
+
+GRI-8 and GRI-10 · E16/E17/E24/E25/E31/E32/E36/E38/E40 · H03/H06/H07/H08
+
+In Local correspondence, **Preview local follow-up** now displays the full
+text that would be exported or retained. The preview includes the draft,
+recipient, thread, head, simulated reply event and reply evidence reference.
+The shared renderer preserves the previous UTF-8 export and protected archive
+format. Compare the saved reply file separately using **Inspect history** and
+**Compare event file…**. These controls do not log in or approve an action.
+
+### Private controller contract
+
+1. A trusted controller must independently establish identity, select the
+   saved plan, draft and recipient, and obtain the inspected head and latest
+   simulated reply event ID. Require a separate, explicit local file selection.
+   An intervening declared evidence event is allowed. A follow-up already
+   recorded after that reply blocks another preview.
+2. Start a fresh local owner session. Call `_prepare_followup_review` with
+   those IDs, `expected_head`, `reply_event_sha256`, the selected absolute
+   `evidence_path` and literal `selected=True`. Display the returned text
+   verbatim. Keep the token local. Log out on dismissal or selection change.
+3. Only on explicit confirmation call `_confirm_followup_review` with the same
+   selection, the token and literal `confirmed=True`. The consent binds the
+   rendered payload, recipient and a distinct follow-up task. Quotation,
+   evidence-only quotation and generic reviews cannot substitute for it.
+   A successful match is local metadata. It creates no file, event, retained
+   draft, delivery evidence, contact permission or authorization to send.
+
+The preserved draft wording about unread content describes the composer,
+which never interprets the simulated reply. The private comparison reads
+the explicitly selected file for SHA-256 and size twice at preview and
+twice at confirmation. It checks saved history around those reads. Identical
+copies match. A stale head, changed bytes, revocation, halt or invalid consent
+withholds the result. These are separate observations, with no protection
+against changes after the final check. Both quotation and follow-up paths
+now reject expired or absent pending consent before the initial confirmation
+read. A wrong token while another same-kind preview is still pending can
+reach the first comparison before consumption rejects it.
+
+### Evidence and limits
+
+The desktop Genesis stage now matches the restored follow-up to the original
+synthetic thread and rejects replay under a fresh disposable legacy login.
+The portable 41-check report remains unchanged. Require source revision
+and desktop smoke evidence together. The GUI smoke compares displayed UTF-8
+text directly with the bytes of an owned export.
+
+Private red tests exposed missing endpoints and missing restore coverage.
+Independent review prompted additional tests that reproduced a redundant
+read on consumed or expired previews. After correction, all 100 focused tests,
+the four headless desktop stages and the 18 original advisory tests passed.
+Ten Linux trials with a 32-event thread and a 16 MiB synthetic reply took
+235.87 ms median and 255.22 ms maximum for preview plus confirmation after
+login during concurrent regression. Each used four fingerprints, with no
+additional read on immediate replay or changes to the three history databases.
+
+The [OCDS ContactPoint schema](https://github.com/open-contracting/standard/blob/1e98b792b2d48dfc806d974b08fccc1c50df5740/schema/release-schema.json)
+describes declared contact details. It provides no mailbox proof or consent.
+Reviewed the Apache-2.0 license and documentation dependencies, including
+a branch-tracking theme. No code, data or package imported.
+
+The final private Python 3.13 regression ran 3,794 tests, with 3,690 passed
+and 104 skipped. Source checks found zero issues in 258 files. Verify the
+Windows GUI and packaged executable in successor CI. Protected enrollment,
+independent owner-machine validation and rollback remain open. Formal
+acceptance remains 0/42. Keep all live actions disabled.

@@ -6,6 +6,7 @@ from .correspondence_thread import validate_thread, MAX_EVENTS, _KINDS
 from .evidence import EvidenceError, fingerprint, parse_reference
 from .operator_workspace import SUPPLIER_FIELDS, parse_supplier
 from .followup_export import write_reviewed_text
+from .diplomat_followup import render_followup
 from .thread_overview import ThreadOverview, thread_values
 
 
@@ -292,9 +293,7 @@ class CorrespondenceWorkspace(SavedRecipientHistory):
         current=self.preview_followup(record)
         if type(expected) is not dict or current!=expected:
             raise ValueError('follow-up changed; preview again')
-        payload=current['body']+'\n\n'+ '\n'.join(
-            key+': '+current[key] for key in ('draft_id','recipient_id','thread_id','head',
-                                              'reply_event_sha256','evidence_reference'))+'\n'
+        payload = render_followup(current)
         reference=write_reviewed_text(path,payload,permit=self.workspace._permit)
         event=self.preview_event(record,'LOCAL_FOLLOWUP_DRAFT',path)
         if (event['head']!=current['head'] or event['thread_id']!=current['thread_id'] or
@@ -570,9 +569,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         if key not in records: raise ValueError('select exact saved recipient')
         result=controller.preview_followup(records[key])
         pending_followup=(key,result)
-        write(result['body']+'\n\nThread: '+result['thread_id']+'\nReviewed head: '+result['head']
-              +'\nSimulated reply event: '+result['reply_event_sha256']
-              +'\nEvidence: '+result['evidence_reference'])
+        write(render_followup(result))
         status.configure(text='Historical local preview only; no saved draft, message or authority.')
         return result
     def archive_operation(action,auto=False):
@@ -832,7 +829,10 @@ def open_correspondence_window(parent, controller, *, smoke=False):
                     raise RuntimeError('archive deletion changed local thread')
                 draft_preview=followup()
             exported=Path(temp).resolve()/'owned-followup.txt'
+            displayed = output.get('1.0', 'end-1c')
             export_event=export_followup(str(exported),auto=True)
+            if displayed.encode('utf-8') != exported.read_bytes():
+                raise RuntimeError('follow-up display and export differ')
             if (export_event['head']!=draft_preview['head'] or
                     export_event['evidence']!=fingerprint(exported,halted=False)):
                 raise RuntimeError('correspondence GUI follow-up export failed')

@@ -134,9 +134,11 @@ def _check_recipient_file(guard, plan_id, scope, candidate, path, *, matches):
            "RECIPIENT_EVIDENCE")
 
 
-def _exercise_restored_review(guard, epoch, subject, phrase, plan_id, draft, candidate, evidence, reply):
+def _exercise_restored_review(guard, epoch, subject, phrase, plan_id, draft, candidate, evidence, reply, thread):
     """Exercise the private owner path only on an already provisioned synthetic restore."""
     from .operator_recipients import render_correspondence
+    from .correspondence_workspace import preview_followup_snapshot
+    from .diplomat_followup import render_followup
 
     ids = dict(plan_id=plan_id, draft_id=draft["draft_id"], recipient_id=candidate["recipient_id"])
     selected = dict(**ids, evidence_path=evidence, selected=True)
@@ -172,6 +174,25 @@ def _exercise_restored_review(guard, epoch, subject, phrase, plan_id, draft, can
     _check(result["review_matched"] is True, "OWNER_MATCH")
     _denied(lambda: confirm(token), PermissionError)
     _check(guard._owner_review is None, "OWNER_REPLAY")
+
+    # Compare the restored view with the original pre-backup reply and draft.
+    followup = preview_followup_snapshot(draft, candidate, thread)
+    followup_ids = dict(**ids, expected_head=thread["head_sha256"],
+                        reply_event_sha256=thread["events"][0]["event_sha256"],
+                        evidence_path=reply, selected=True)
+    login()
+    shown = guard._prepare_followup_review(**followup_ids)
+    historical(shown)
+    followup_flags = ("reply_authenticated", "delivery_verified", "commitment_enabled")
+    _false(shown, followup_flags)
+    _check(shown["text"] == render_followup(followup), "OWNER_FOLLOWUP_PREVIEW")
+    matched = guard._confirm_followup_review(shown["token"], **followup_ids, confirmed=True)
+    historical(matched)
+    _false(matched, followup_flags)
+    _check(matched["review_matched"] is True, "OWNER_FOLLOWUP_MATCH")
+    _denied(lambda: guard._confirm_followup_review(shown["token"], **followup_ids, confirmed=True),
+            PermissionError)
+    _check(guard._owner_review is None, "OWNER_FOLLOWUP_REPLAY")
 
     unconfirmed = preview()
     _denied(lambda: guard._confirm_evidence_rfq_review(unconfirmed, **selected), PermissionError)
@@ -554,7 +575,7 @@ def _run_diagnostic(*, confirmed, desktop):
                 epoch.change(subject, expected=1, enabled=True)
                 try:
                     reviewed_owner = _exercise_restored_review(
-                        reopened, epoch, subject, phrase, plan_id, rfq["draft"], candidate, evidence, reply)
+                        reopened, epoch, subject, phrase, plan_id, rfq["draft"], candidate, evidence, reply, thread)
                 finally:
                     if epoch.current(subject) == (2, True):
                         epoch.change(subject, expected=2, enabled=False)

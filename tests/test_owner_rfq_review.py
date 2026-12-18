@@ -17,7 +17,7 @@ from nexus_exchange.runtime_guard import RuntimeGuard
 from test_operator_recipients import NOW, REFERENCE, contact, draft
 
 
-class SavedRFQReviewTests(TestCase):
+class OwnerHistoryFixture(TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -49,6 +49,8 @@ class SavedRFQReviewTests(TestCase):
             store.save(self.draft, candidate, confirmed=True, now=NOW, halted=False)
         return candidate
 
+
+class SavedRFQReviewTests(OwnerHistoryFixture):
     def prepare(self):
         return self.guard._prepare_saved_rfq_review(**self.ids)
 
@@ -331,8 +333,10 @@ class SavedRFQReviewTests(TestCase):
                          'execution_eligible', 'send_enabled', 'external_authority', 'dispatch_enabled'):
                 self.assertIs(record[flag], False)
         self.assertIs(result['review_matched'], True)
-        with self.assertRaises(PermissionError):
-            self.guard._confirm_evidence_rfq_review(preview['token'], **args, confirmed=True)
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(preview['token'], **args, confirmed=True)
+            read.assert_not_called()
         self.assertEqual(before, [p.read_bytes() for p in (self.drafts, self.recipients)])
         self.assertFalse((self.root / 'operator-threads.sqlite3').exists())
 
@@ -506,3 +510,210 @@ class SavedRFQReviewTests(TestCase):
                     self.guard._prepare_evidence_rfq_review(**args)
             read.assert_not_called()
         self.assertIsNone(self.guard._owner_review)
+
+
+class FollowupOwnerReviewTests(OwnerHistoryFixture):
+    def setUp(self):
+        super().setUp()
+        from nexus_exchange.correspondence_thread import ThreadStore
+        self.db = self.root / 'operator-threads.sqlite3'
+        self.path = self.root / 'private-synthetic-reply.txt'
+        with ThreadStore(self.db) as store:
+            self.thread = store.open(self.draft, self.candidate, now=NOW, confirmed=True, halted=False)
+        self.append('SIMULATED_REPLY', b'private test reply')
+        self.reply = self.thread['events'][-1]
+        self.append('LOCAL_EVIDENCE_DECLARATION', b'additional declaration')
+        self.args = dict(self.ids, evidence_path=self.path, selected=True,
+                         expected_head=self.thread['head_sha256'], reply_event_sha256=self.reply['event_sha256'])
+
+    def append(self, kind, data):
+        from nexus_exchange.correspondence_thread import ThreadStore
+        ref = 'sha256:' + sha256(data).hexdigest() + ';bytes:' + str(len(data))
+        with ThreadStore(self.db, existing_only=True) as store:
+            self.thread = store.append(self.draft, self.candidate, kind=kind, evidence_reference=ref,
+                                       expected_head=self.thread['head_sha256'], confirmed=True,
+                                       now=NOW, halted=False)
+        if kind == 'SIMULATED_REPLY':
+            self.path.write_bytes(data)
+
+    def prepare(self, **updates):
+        return self.guard._prepare_followup_review(**dict(self.args, **updates))
+
+    def confirm(self, token, **updates):
+        return self.guard._confirm_followup_review(token, **dict(self.args, confirmed=True, **updates))
+
+    def test_review_binds_local_document_and_canonical_draft_without_writes(self):
+        from nexus_exchange.correspondence_workspace import preview_followup_snapshot
+        from offline_tripwire import forbid_python_network
+        paths = [self.db, self.drafts, self.recipients]
+        before = [p.read_bytes() for p in paths]
+        preview = preview_followup_snapshot(self.draft, self.candidate, self.thread)
+        keys = ('draft_id', 'recipient_id', 'thread_id', 'head', 'reply_event_sha256', 'evidence_reference')
+        expected = preview['body'] + '\n\n' + ''.join(k + ': ' + preview[k] + '\n' for k in keys)
+        with forbid_python_network():
+            shown = self.prepare()
+            self.assertEqual(shown['text'], expected)
+            copy = self.root / 'identical.txt'
+            copy.write_bytes(self.path.read_bytes())
+            result = self.confirm(shown['token'], evidence_path=copy)
+            self.assertIs(result['review_matched'], True)
+            for record in (shown, result):
+                self.assertNotIn(self.path.name, repr(record))
+                self.assertNotIn('private test reply', repr(record))
+                self.assertIs(record['historical_only'], True)
+                self.assertIs(record['byte_match'], True)
+                for flag in ('external_authority', 'dispatch_enabled', 'execution_eligible',
+                             'send_enabled', 'contact_permission_verified', 'recipient_verified',
+                             'reply_authenticated', 'delivery_verified', 'commitment_enabled'):
+                    self.assertIs(record[flag], False)
+            with self.assertRaises(PermissionError):
+                self.confirm(shown['token'])
+        self.assertEqual(before, [p.read_bytes() for p in paths])
+
+    def test_wrong_pins_or_nonliteral_selection_rejected_before_read(self):
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            for i, change in enumerate((dict(expected_head='0'*64),
+                                        dict(reply_event_sha256=self.thread['head_sha256']),
+                                        dict(recipient_id='f'*64), dict(selected=1), dict(evidence_path=None))):
+                if i:
+                    self.login(i+1)
+                with self.subTest(change=list(change)), self.assertRaises(PermissionError):
+                    self.prepare(**change)
+                self.assertIsNone(self.guard._owner_review)
+            read.assert_not_called()
+
+    def test_only_latest_reply_can_be_reviewed_and_recorded_followup_blocks_reuse(self):
+        self.append('SIMULATED_REPLY', b'newer reply')
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.prepare(expected_head=self.thread['head_sha256'])
+            self.login(2)
+            latest = self.thread['events'][-1]['event_sha256']
+            self.append('LOCAL_FOLLOWUP_DRAFT', b'registered draft')
+            with self.assertRaises(PermissionError):
+                self.prepare(expected_head=self.thread['head_sha256'], reply_event_sha256=latest)
+            read.assert_not_called()
+
+    def test_different_evidence_or_missing_document_denied_without_path(self):
+        for i in range(2):
+            if i:
+                self.login(2)
+            self.path.write_bytes(b'private test reply')
+            token = self.prepare()['token']
+            if i:
+                self.path.unlink()
+            else:
+                self.path.write_bytes(b'private test wrong')
+            with self.assertRaisesRegex(PermissionError, '^OWNER_RUNTIME_REVIEW_UNAVAILABLE$'):
+                self.confirm(token)
+            self.assertIsNone(self.guard._owner_review)
+
+    def test_different_thread_head_invalidates_token_even_with_current_pins(self):
+        token = self.prepare()['token']
+        self.append('LOCAL_EVIDENCE_DECLARATION', b'late declaration')
+        with self.assertRaises(PermissionError):
+            self.confirm(token, expected_head=self.thread['head_sha256'])
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_missing_confirmation_and_cross_mode_rejected_before_read(self):
+        token = self.prepare()['token']
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_followup_review(token, **self.args)
+            read.assert_not_called()
+        self.login(2)
+        token = self.prepare()['token']
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.guard._confirm_evidence_rfq_review(token, **self.ids, evidence_path=self.path,
+                                                         selected=True, confirmed=True)
+            read.assert_not_called()
+        self.login(3)
+        other = self.guard._prepare_saved_rfq_review(**self.ids)
+        with patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.confirm(other['token'])
+            read.assert_not_called()
+
+    def test_final_readback_detects_thread_append_during_fingerprint(self):
+        from nexus_exchange import evidence
+        real = evidence.fingerprint
+        token = self.prepare()['token']
+        calls = []
+
+        def change(*args, **kwargs):
+            value = real(*args, **kwargs)
+            calls.append(value)
+            if len(calls) == 2:
+                self.append('LOCAL_EVIDENCE_DECLARATION', b'late change')
+            return value
+
+        with patch.object(evidence, 'fingerprint', change), self.assertRaises(PermissionError):
+            self.confirm(token)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(self.guard._owner_review)
+
+    def test_revocation_during_render_denies_before_read(self):
+        from nexus_exchange import correspondence_workspace as workspace
+        real = workspace.preview_followup_snapshot
+        token = self.prepare()['token']
+
+        def revoke(*args, **kwargs):
+            value = real(*args, **kwargs)
+            self.epoch.change(self.subject, expected=2, enabled=False)
+            return value
+
+        with patch.object(workspace, 'preview_followup_snapshot', revoke), \
+             patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+            read.assert_not_called()
+
+    def test_halt_after_preview_or_denied_policy_withholds_confirmation(self):
+        token = self.prepare()['token']
+        with patch.object(governor, 'decide', return_value=Decision(True, 'OFFLINE_ONLY', True)), \
+             patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+            read.assert_not_called()
+        self.login(2)
+        token = self.prepare()['token']
+        self.guard.set()
+        self.guard.resume()
+        with self.assertRaises(PermissionError):
+            self.confirm(token)
+
+    def test_replayed_or_expired_confirmation_never_reopens_reply(self):
+        for i, replay in enumerate((True, False)):
+            if i:
+                self.login(i+1)
+            stamp = 0
+            self.guard._owner_review._consent._clock = lambda: stamp
+            token = self.prepare()['token']
+            if replay:
+                self.confirm(token)
+            else:
+                stamp = 31_000_000_000
+            with self.subTest(replay=replay), patch('nexus_exchange.evidence.fingerprint') as read:
+                with self.assertRaises(PermissionError):
+                    self.confirm(token)
+                read.assert_not_called()
+
+    def test_expiry_during_confirmation_render_skips_reply_read(self):
+        from nexus_exchange import correspondence_workspace as workspace
+        stamp = 0
+        self.guard._owner_review._consent._clock = lambda: stamp
+        token = self.prepare()['token']
+        original = workspace.preview_followup_snapshot
+
+        def expire(*args, **kwargs):
+            nonlocal stamp
+            value = original(*args, **kwargs)
+            stamp = 31_000_000_000
+            return value
+
+        with patch.object(workspace, 'preview_followup_snapshot', expire), \
+             patch('nexus_exchange.evidence.fingerprint') as read:
+            with self.assertRaises(PermissionError):
+                self.confirm(token)
+            read.assert_not_called()
