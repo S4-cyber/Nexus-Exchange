@@ -556,3 +556,43 @@ The release roadmap remains at **0 of 42 independently accepted**. Next
 evidence includes consolidated independent review, trusted owner login
 and approval, contained model evaluation, and owner-machine installation,
 recovery and rollback. No production permission, activation or added cost.
+
+## December 17, 2026 — Windows regression and packaging time budgets
+
+E03/E04/E38–E40, H07 · GRI-5/GRI-10
+
+[5fb81fb](https://github.com/S4-cyber/Nexus-Exchange/commit/5fb81fbe836947f5940a1004637971141a257b9f)
+passed [Python 3.10 and 3.13](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50198273363).
+The [Windows build](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50198273419)
+spent 811.971 seconds of its 15 minutes on regression. It ran 3,794 tests,
+3,788 passed and six skipped. Source GUI, recovery, Genesis, packaging and
+inventory steps succeeded. The job was cancelled at the time limit during
+packaged smoke checks. There was no upload. Do not attribute the earlier
+Windows archive to this commit.
+
+The successor adapts the Windows regression matrix, runner and tests from
+[PR #125 at f030739](https://github.com/S4-cyber/Nexus-Exchange/commit/f03073911d8165180a7e99560fbaf21729a21e73).
+Original branch filters are retained. The runner path also triggers preview
+checks. No inference or extra service workflow is included. Four separate
+Windows jobs run the complete discovery set partitioned by module. Estimated
+durations affect placement only. A stable hash assigns unlisted modules.
+Discovery errors, empty groups and test failures remain errors. All four
+jobs must succeed before the separate build job starts. Each job keeps the
+15-minute limit. Pinned actions, read-only permissions, source and packaged
+checks, strict v3 validation and the upload step are unchanged.
+
+To reproduce locally, run the full discovery command in AGENTS.md. Then run
+`python -m tools.dev_checks --shard N --count 4` with N from 0 through 3.
+Compare discovery totals across all four groups on the same platform and
+revision. Sum the four selected counts and skip counts. Use the final runner
+summary in each log because some fixtures intentionally capture nested test
+runs. Do not use focus filters for CI or remove repeated discovery instances.
+Local comparison found 3,799 instances and 3,772 unique IDs. Each instance
+was assigned once. The 27 repeated IDs predate this change.
+
+Private Python 3.13.5 regression and four-group execution each passed 3,695
+tests with 104 skipped. Group sizes were 889, 961, 973 and 976, with 6, 47,
+22 and 29 skips respectively. The packaging-dependency test failed before
+the workflow change. All five runner tests passed after the change, including
+an independent check with Python 3.12. Hosted Windows results must be checked
+on the successor revision. No formal gate accepted, 0/42.
