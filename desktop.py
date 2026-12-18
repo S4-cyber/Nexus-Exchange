@@ -12,6 +12,7 @@ from nexus_exchange.activity_feed import (ActivityFeed, ActivityMaintenanceRequi
                                           prepare_startup_activity, with_shortlist)
 from nexus_exchange.activity_panel import ActivityPanel
 from nexus_exchange.scout import render_notice
+from nexus_exchange.research_queue import next_check, research_queue
 from nexus_exchange.source_dashboard import SourceDashboard
 from nexus_exchange.engagement_files import folder as work_folder, INBOX, OUTPUTS
 from nexus_exchange.accounts_panel import install as install_accounts
@@ -124,15 +125,34 @@ def archive_report(path, *, now, query=""):
             if query.casefold() not in " ".join((o.title,o.source,o.key,o.external_id)).casefold():
                 continue
             pin = archive.match_latest_observation(item.observation, now=now) if latest else None
+            # A filtered view must never promote a superseded observation.
+            holds = list(item.screening.reasons)
+            if not latest:
+                holds.append("SUPERSEDED_ARCHIVE_OBSERVATION")
             rows.append(dict(key=o.key, title=o.title, source=o.source, source_url=o.source_url,
                 external_id=o.external_id, published_at=item.observation.published_at.isoformat(),
                 retrieved_at=o.retrieved_at.isoformat(), deadline=o.deadline.isoformat() if o.deadline else None,
                 currency=o.currency, amount=str(o.amount) if o.amount is not None else None,
                 eligible_for_review=item.screening.eligible_for_review, reasons=list(item.screening.reasons),
+                research_queue=research_queue(holds),
                 archive_observation_sha256=pin))
     return dict(scope="Historical observations; review only; no commercial authority",
         evaluated_at=now.isoformat(), search_scope="Newest 100 observations",
         capacity=capacity, rollover_inventory=rollover, rows=rows)
+
+def saved_notice_text(row):
+    """Keep every hold visible even if the first check ends the current review."""
+    return "\n".join((next_check(row["blockers"]),
+                      "Verification blockers: " + ", ".join(row["blockers"]),
+                      "", render_notice(row)))
+
+
+def archive_check_text(row):
+    """Display the check from this exact archive snapshot, including filtered views."""
+    reasons = ", ".join(row["reasons"]) or "None recorded"
+    return ("Next check — " + row["research_queue"][0]["instruction"]
+            + "\nScreening reasons: " + reasons)
+
 
 def export_report(path, report):
     Path(path).write_text(json.dumps(report,ensure_ascii=True,indent=2),encoding="utf-8")
@@ -380,7 +400,7 @@ def main(*, data_directory=None, gui_smoke=False):
                     manifest_exporter.configure(state="normal")
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
-                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\nHistorical observation; source assertions are unverified.\n")
+                output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\n{next_check(item.screening.reasons)}\nHistorical observation; source assertions are unverified.\n")
         except Exception as exc:
             output.insert("end",f"Task failed: {str(exc) if type(exc) is SearchError else type(exc).__name__}")
         finally:
@@ -770,11 +790,11 @@ def main(*, data_directory=None, gui_smoke=False):
                                "This search returned no notices. In Research, open Plan a search to try a different service or source.")
             else:
                 lead = leads[index]
-                lines=[lead["title"],"Notice ID: "+lead["notice_id"],
+                lines=[next_check(lead["blockers"]), lead["title"],"Notice ID: "+lead["notice_id"],
                     "Source: "+lead["source_url"],"Blockers: "+", ".join(lead["blockers"]),
                     "", "TO DO — evidence required"]
                 if "award_metadata" in lead:
-                    lines[3:3]=[f"{k}: {v or 'Unknown'}" for k,v in lead["award_metadata"].items()]
+                    lines[4:4]=[f"{k}: {v or 'Unknown'}" for k,v in lead["award_metadata"].items()]
                 lines.extend("[ ] "+task["instruction"] for task in lead["todo"])
                 details.insert("end","\n".join(lines))
             details.configure(state="disabled")
@@ -1592,7 +1612,7 @@ def main(*, data_directory=None, gui_smoke=False):
                                            halted=stop.is_set())
             if stop.is_set():
                 return
-            value = render_notice(row)
+            value = saved_notice_text(row)
             pin = row["observation_sha256"]
         except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
             messagebox.showinfo("Notice details", "Saved notice could not be verified. Review Reports or refresh Scout.", parent=root)
@@ -1671,11 +1691,11 @@ def main(*, data_directory=None, gui_smoke=False):
         def display(event=None):
             row=selected()
             if row is not None:
-                write("\n".join([render_notice(row),"Historical only; execution blocked.",
+                write("\n".join([saved_notice_text(row),"Historical only; execution blocked.",
                     *(f"{k}: {v or 'Unknown'}" for k,v in row.get("award_metadata",{}).items()),
                     "Retrieved: "+row["retrieved_at"],
                     "Profile: "+row.get("profile_fit",{}).get("reason","No saved profile"),
-                    "Verification blockers: "+", ".join(row["blockers"]),"","TO DO",
+                    "","TO DO",
                     *("[ ] "+t["instruction"] for t in row["todo"])]))
         def reload():
             nonlocal report
@@ -1801,7 +1821,8 @@ def main(*, data_directory=None, gui_smoke=False):
                          rollover_message(snapshot["rollover_inventory"]),
                          "V2 scenario references are local historical pins, not verified facts or authority."]
                 for r in rows:
-                    lines.extend(("", r["title"], r["source"] + " · " + r["external_id"],
+                    lines.extend(("", archive_check_text(r),
+                                  r["title"], r["source"] + " · " + r["external_id"],
                                   "Reported deadline: " + (r["deadline"] or "Unknown"), r["source_url"],
                                   "opportunity_key: " + r["key"], "retrieved_at: " + r["retrieved_at"],
                                   "archive_observation_sha256: " + (r["archive_observation_sha256"]
@@ -2281,19 +2302,22 @@ def main(*, data_directory=None, gui_smoke=False):
             source_url=notice_url(sample_id),research_candidate=False,
             blockers=["SYNTHETIC_FIXTURE"],todo=[dict(instruction=text) for _,text in CHECKS])
         ted_sample=dict(sample_lead,notice_id="1-2026",source_url=ted_notice_url("1-2026"),
-            earliest_deadline_date="2026-12-03",title="Synthetic TED fixture")
+            earliest_deadline_date="2026-12-03",title="Synthetic TED fixture",
+            blockers=["EXACT_LOT_DEADLINE_UNVERIFIED", "OWNER_APPROVAL_REQUIRED"])
         ted_window=show_source_results(dict(format="nexus-ted-research-v1",returned=1,
             requests=0,leads=[ted_sample],truncated=False))
         fts_sample=dict(sample_lead,notice_id="000001-2026",source_url=fts_notice_url("000001-2026"),
-            title="Synthetic UK FTS fixture")
+            title="Synthetic UK FTS fixture", blockers=["COLLECTION_WINDOW_INCOMPLETE"])
         fts_window=show_source_results(dict(format="nexus-fts-research-v1",returned=1,
             requests=0,leads=[fts_sample],truncated=False))
         canada_sample=dict(sample_lead,notice_id="cb-1",source_url=canada_notice_url("cb-1"),
-            title="Synthetic CanadaBuys fixture",earliest_deadline_date="2026-12-01")
+            title="Synthetic CanadaBuys fixture",earliest_deadline_date="2026-12-01",
+            blockers=["DATASET_STALE", "EXACT_DEADLINE_TIMEZONE_UNVERIFIED"])
         canada_window=show_source_results(dict(format="nexus-canada-research-v1",returned=1,
             requests=0,leads=[canada_sample],truncated=False))
         spending_sample=dict(sample_lead,notice_id="CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-",
-            source_url=award_url("CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-"),title="Synthetic prime award")
+            source_url=award_url("CONT_AWD_SYNTHETIC_9700_-NONE-_-NONE-"),title="Synthetic prime award",
+            blockers=["HISTORICAL_AWARD_NOT_SOLICITATION", "CASH_EXPOSURE_UNKNOWN"])
         spending_window=show_source_results(dict(format="nexus-usaspending-research-v1",returned=1,
             requests=0,leads=[spending_sample],truncated=False))
         # Populate a synthetic local history row for the checklist smoke.
@@ -2335,6 +2359,17 @@ def main(*, data_directory=None, gui_smoke=False):
         def control(parent, kind, label):
             return next(widget for widget in descendants(parent)
                         if isinstance(widget, kind) and widget.cget("text") == label)
+
+        for pane, expected in ((ted_window, "each lot"), (fts_window, "incomplete"),
+                               (canada_window, "newest dataset"), (spending_window, "separate open notice")):
+            widget = next(w for w in descendants(pane) if isinstance(w, ScrolledText))
+            first = widget.get("1.0", "1.end")
+            if not first.startswith("Next check — ") or expected not in first or str(widget["state"]) != "disabled":
+                raise RuntimeError("Scout next check missing or editable")
+
+        ted_text = next(w for w in descendants(ted_window) if isinstance(w, ScrolledText))
+        if "OWNER_APPROVAL_REQUIRED" not in ted_text.get("1.0", "end"):
+            raise RuntimeError("Scout next check hid the owner hold")
 
         # Exercise the actual Atlas Tools pane with a user-selected synthetic manifest.
         atlas_path = directory / "atlas-smoke.json"

@@ -3440,3 +3440,5 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-15: E07/E12/E13/E14/E15/E16/E24/E31/E32/E38 intelligence handoff and blocker-aware task guidance: see [LAUNCH_ACCEPTANCE.md](LAUNCH_ACCEPTANCE.md#intelligence-handoff-and-task-guidance-e07e12e13e14e15e16e24e31e32e38-2026-12-15). Exact ranked context, no premature task guidance or authority, predecessor CI/37-check evidence, private focused regressions; successor hosted integration and independent acceptance pending (0/42).
 
 - 2026-12-15: E11/E12/E33/E38 truthful source coverage summary, explicit validated category breakdown and incomplete-return warning; [candidate evidence](LAUNCH_ACCEPTANCE.md#source-coverage-truthfulness-e11e12e33e38-2026-12-15). Focused red/green passed; successor hosted verification and independent acceptance pending (0/42).
+
+- 2026-12-17 · GRI-5 / GRI-8 · E07, E12, E14, E18, E33, E38 · [Scout evidence checks](SCOUT_RESEARCH_QUEUE.md) now cover six provider fixtures, saved lead details and filtered archive exports. Research guidance only. H01–H08 preserved. Formal acceptance remains 0/42.

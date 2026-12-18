@@ -29,6 +29,7 @@ class DesktopArchiveTests(unittest.TestCase):
                     count_exact=True, distinct_release_count=1, additional_observation_count=0,
                     reference_coverage_verified=False, backup_verified=False,
                     removal_authorized=False))
+                self.assertEqual(report["rows"][0]["research_queue"][0]["task"], "VERIFY_ORIGINAL")
                 filtered = archive_report(path, now=now, query="absent")
                 self.assertEqual(filtered["rows"], [])
                 self.assertEqual(filtered["capacity"], report["capacity"])
@@ -36,6 +37,7 @@ class DesktopArchiveTests(unittest.TestCase):
                 later = archive_report(path, now=now+timedelta(days=9))
                 self.assertFalse(later["rows"][0]["eligible_for_review"])
                 self.assertIn("STALE_OBSERVATION", later["rows"][0]["reasons"])
+                self.assertIn(later["rows"][0]["research_queue"][0]["task"], ("CHECK_CLOSURE", "REFRESH_NOTICE"))
                 output = Path(directory) / "report.json"
                 export_report(output, report)
                 self.assertEqual(json.loads(output.read_text(encoding="utf-8")), report)
@@ -65,3 +67,17 @@ class DesktopArchiveTests(unittest.TestCase):
             self.assertEqual(events.read()[-1]["state"], "failed")
         finally:
             events.close()
+
+    def test_closed_notice_keeps_all_holds_visible_in_home_and_archive(self):
+        from desktop import saved_notice_text, archive_check_text
+        from nexus_exchange.research_queue import research_queue
+
+        holds = ["DEADLINE_PASSED", "STALE_OBSERVATION", "MISSING_VALUE"]
+        row = dict(title="Synthetic notice", source="sam", notice_id="abc",
+                   retrieved_at="2026-11-24T00:00:00Z", source_url="https://example.org",
+                   blockers=holds)
+        archive = dict(reasons=holds, research_queue=research_queue(holds))
+        for text in (saved_notice_text(row), archive_check_text(archive)):
+            self.assertTrue(text.startswith("Next check — Check the issuer"))
+            self.assertIn(", ".join(holds), text)
+        self.assertIn("No commercial authority", saved_notice_text(row))
