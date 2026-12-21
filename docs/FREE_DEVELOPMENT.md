@@ -17,6 +17,26 @@ python -m tools.reasoning_eval
 
 A deadline change should include a missing time zone, boundary time and a conflicting amendment. Confirm the revised lead keeps its source identity, original holds and audit evidence. Run the [full review](../AGENTS.md) before acceptance. The Windows preview still needs the packaged GUI, recovery and Genesis tests.
 
+## Run parallel checks from a clean Git checkout
+
+Use a separate, activated development environment with Python 3.11 or 3.12. Start with two workers on a laptop. Raise the count only when there is spare memory and CPU. The plan command checks the Windows worker count without running the suite.
+
+```sh
+git status --short --branch
+git diff --check
+python -m pip install "pytest>=8,<10" "pytest-split==0.11.0"
+python -m tools.parallel_checks --workers 4 --plan
+python -m tools.parallel_checks --workers 2
+```
+
+[pytest-split](https://github.com/jerry-git/pytest-split) 0.11.0 (MIT) assigns the timed units with `least_duration`. The wrapper checks each assignment against the native scheduler and rejects missing, extra, empty, repeated or moved units. Untimed cases keep the existing stable fallback. All workers must finish successfully. Exchange keeps each unittest module on one worker. It preserves imported test instances with repeated IDs and existing class and module fixtures. The standard-library discovery path stays authoritative. Plain pytest discovery can differ.
+
+The pull request feedback job uses the Linux Python 3.12 lock in `tools/split.txt`. Keep the adapter and lock together when updating the plugin. The release workflow consumes the same placement hints without requiring the plugin. Local checks never substitute for Windows validation or review.
+
+### Refresh the hints
+
+Start from a complete green [Windows run](https://github.com/S4-cyber/Nexus-Exchange/actions/runs/50337043008). Use the 15 slowest module records per worker. Round module seconds to tenths and update `SLOW_MODULES` in `tools/dev_checks.py` with integer tenths. Retain earlier estimates below the reporting cutoff. Treat these incomplete timings as relative weights. Compare the slowest worker and total pass, skip and failure counts across complete runs before attributing a speed change to the schedule. Never commit raw duration caches or test arguments.
+
 ## Next product checks
 
 1. Collect separately labeled, owned test cases for CanadaBuys, TED, SAM, UK notices and historical awards. Include duplicates, missing lots, amended notices and an award that mentions a future tender. Require zero historical awards promoted to current solicitations.
