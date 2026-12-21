@@ -1,0 +1,32 @@
+name: Source history replay
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/source-replay.yml'
+      - 'tools/source_replay.py'
+      - 'tools/source-replay-linux.txt'
+      - 'nexus_exchange/source_dashboard.py'
+      - 'nexus_exchange/activity_feed.py'
+      - 'tests/test_source_history.py'
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Compare synthetic windows with independent SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-deps --no-cache-dir --only-binary=:all: --require-hashes -r tools/source-replay-linux.txt
+          python -B -m tools.source_replay | tee "$RUNNER_TEMP/replay.json"
+          cat "$RUNNER_TEMP/replay.json" >> "$GITHUB_STEP_SUMMARY"

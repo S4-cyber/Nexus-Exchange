@@ -23,21 +23,54 @@ STAGE_NAMES = {
 }
 
 
+def _stages(rows, labels):
+    """Only validated source stages in retained newest-first order, one per run and source."""
+    seen = set()
+    for row in rows:
+        key, state, title, _, _ = row
+        run, sep, source = key.partition("/")
+        if (sep and source in labels and re.fullmatch(r"[0-9a-f]{32}", run)
+                and title == labels[source] and state in STAGE_NAMES and key not in seen):
+            seen.add(key)
+            yield source, row
+
+
 def latest_source_stages(rows, labels):
     """Newest validated per-source stage row, never a finding or foreign task."""
     if any(row[0] == HOLD_KEY for row in rows):
         return {}
     latest = {}
-    for row in rows:
-        key, state, title, _, _ = row
-        run, sep, source = key.partition("/")
-        if (sep and source in labels and re.fullmatch(r"[0-9a-f]{32}", run)
-                and title == labels[source] and state in STAGE_NAMES):
-            latest.setdefault(source, row)
+    for source, row in _stages(rows, labels):
+        latest.setdefault(source, row)
     return latest
 
 
-def source_status_hint(source, stages, labels, available):
+def source_history(rows, labels):
+    """Ten most recent settled stages per source. Attention can include local preflight holds."""
+    if any(row[0] == HOLD_KEY for row in rows):
+        return {}
+    counts = {"Completed": "completed", "Needs attention": "attention",
+              "Skipped": "skipped", "Stopped": "stopped"}
+    history = {}
+    for source, (_, state, _, _, stamp) in _stages(rows, labels):
+        if state not in counts:
+            continue
+        if source not in history:
+            history[source] = dict(total=0, completed=0, attention=0, skipped=0, stopped=0,
+                                   attention_streak=0, last_completed=None)
+        window = history[source]
+        if window["total"] == 10:
+            continue
+        if state == "Needs attention" and window["total"] == window["attention_streak"]:
+            window["attention_streak"] += 1
+        if state == "Completed" and window["last_completed"] is None:
+            window["last_completed"] = stamp
+        window[counts[state]] += 1
+        window["total"] += 1
+    return history
+
+
+def source_status_hint(source, stages, labels, available, history=None):
     """Retained local diagnostic, with explicit fallback for missing detail."""
     name = TILE_NAMES.get(source, labels[source])
     if not available:
@@ -49,7 +82,18 @@ def source_status_hint(source, stages, labels, available):
     message = (name + " · " + STAGE_NAMES[state] + " · " + stamp[:16].replace("T", " ") +
                " UTC\n" + (detail or "No further detail recorded. Review the latest cycle in Reports."))
     if state == "Needs attention":
-        message += " The tile count is retained findings, not new results from this failed search."
+        message += " The tile shows retained findings. This run may have stopped before searching."
+    window = (history or {}).get(source)
+    if window:
+        message += (f"\nLast {window['total']} settled · {window['completed']} finished · "
+                    f"{window['attention']} needed attention · {window['skipped']} skipped · "
+                    f"{window['stopped']} stopped.")
+        if window["attention_streak"] > 1:
+            message += f" Attention needed {window['attention_streak']} in a row. Review Reports before retrying."
+        if state != "Completed":
+            stamp = window["last_completed"]
+            message += (" Last finish " + stamp[:16].replace("T", " ") + " UTC."
+                        if stamp else " No finish in this window.")
     return message
 
 
@@ -105,6 +149,7 @@ class SourceDashboard:
         self.groups, self.stages, self.available, self.omitted = project_sources([], self.labels)
         self.full = []
         self.stage_rows = {}
+        self.history = {}
         self.hover_source = None
         self.focus_source = None
         self.tiles = {}
@@ -143,6 +188,7 @@ class SourceDashboard:
     def display(self, source_rows, full_rows):
         self.groups, self.stages, self.available, self.omitted = project_sources(source_rows, self.labels)
         self.stage_rows = latest_source_stages(source_rows, self.labels)
+        self.history = source_history(source_rows, self.labels)
         self.full = full_rows
         self.render()
 
@@ -185,7 +231,7 @@ class SourceDashboard:
     def render_hint(self):
         source = self.hover_source or self.focus_source or self.selected_source
         if source is not None:
-            message = source_status_hint(source, self.stage_rows, self.labels, self.available)
+            message = source_status_hint(source, self.stage_rows, self.labels, self.available, self.history)
         elif not self.available:
             message = "Source activity unavailable — no counts inferred. Review Reports or local storage."
         else:

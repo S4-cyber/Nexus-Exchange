@@ -25,6 +25,35 @@ class CashFeasibilityTests(unittest.TestCase):
         args.update(kw)
         return assess(**args)
 
+    def test_minimum_positive_fee_and_budget_gap(self):
+        costs=dict.fromkeys(COSTS,"0")
+        costs["materials"]="120.00"
+        with localcontext() as ctx:
+            ctx.prec=2
+            item=self.run_model(scenario(costs=costs))["modeled_thresholds"]
+        self.assertEqual(item,dict(state="CALCULATED",minimum_fee_usd="200.01",
+            fee_gap_usd="0.01",budget_gap_usd="120.00"))
+        self.assertEqual(self.run_model(scenario(costs=costs))["modeled_expected_net"],0)
+        above=self.run_model(scenario(compensation=item["minimum_fee_usd"],costs=costs))
+        self.assertGreater(above["modeled_expected_net"],0)
+        self.assertFalse(above["modeled_budget_fit"])
+        self.assertFalse(above["execution_eligible"])
+        self.assertEqual(above["modeled_thresholds"]["fee_gap_usd"],"0.00")
+
+    def test_no_false_price_when_probability_or_cost_unknown(self):
+        for changes,state in [
+                (dict(probability_delivery_bps=None),"UNKNOWN"),
+                (dict(probability_payment_given_delivery_bps=0),"ZERO_PROBABILITY"),
+                (dict(costs=dict.fromkeys(COSTS,None)),"UNKNOWN"),
+                (dict(costs=dict.fromkeys(COSTS,"999999999999.99")),"OUTSIDE_RANGE")]:
+            item=self.run_model(scenario(**changes))["modeled_thresholds"]
+            self.assertEqual(item["state"],state)
+            self.assertIsNone(item["minimum_fee_usd"])
+            self.assertIsNone(item["fee_gap_usd"])
+        item=self.run_model(scenario(compensation=None))["modeled_thresholds"]
+        self.assertEqual(item["minimum_fee_usd"],"0.01")
+        self.assertIsNone(item["fee_gap_usd"])
+
     def test_zero_cost_model_is_not_verified(self):
         r=self.run_model()
         self.assertEqual(r["modeled_cash_exposure"],Decimal("0"))
