@@ -3448,3 +3448,18 @@ Backup inspection now verifies five connection settings and probes only required
 - 2026-12-17 · GRI-8 · E07/E12/E16/E18/E24/E34/E38 · [Operator source review for a saved quotation](SCOUT_RESEARCH_QUEUE.md#review-the-source-of-a-saved-quotation-draft) compares current Council holds to the selected draft's observation and profile. Read-only candidate under H01/H03/H06/H07/H08. Recipient verification, owner authority and installed acceptance remain separate. Formal acceptance remains 0/42.
 
 - 2026-12-17 · GRI-8 / GRI-10 · E06/E16/E18/E25/E31/E38 · [Scout evidence for the selected correspondence event](SCOUT_RESEARCH_QUEUE.md#check-a-correspondence-event-against-scout) binds local recipient and event fingerprints to the current thread head and saved observation, including after restore. H01/H03/H06/H07/H08 candidate. Real sender identity, delivery, contact approval and installed acceptance remain open. Formal acceptance remains 0/42.
+
+### Offline recovery checkpoint on codex/v1-release-sprint
+
+E07/E18/E31/E38 candidate `d6bef26` builds on PR #127 at `254ad7e`.
+Scout archives the most recent occurrence of each distinct cycle brief.
+When a brief returns, the transaction moves only its position and verifies
+the original metadata and bytes before replacing the current report.
+A damaged duplicate rolls back. A failed replacement can be retried after
+restart without displacing the returning report from the 29 visible predecessors.
+
+Run `python -m unittest discover -s tests -p 'test_cycle*.py'` (58 passed
+on Python 3.12.14). Regression coverage in `tests/test_cycle_history.py`
+includes full retention, interrupted replacement, reopen and corrupt duplicates.
+Review this change before reworking cycle ordering. Independent review,
+Windows packaging and owner acceptance remain open. No newly accepted gates.
