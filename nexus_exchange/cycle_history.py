@@ -190,8 +190,11 @@ class CycleHistory:
                 expected = (sha256(old).hexdigest(), previous["finished"], previous["status"], old)
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
+                    # A returning brief is the newest predecessor. Move only its
+                    # position, never repair conflicting bytes or metadata.
                     self.db.execute("""INSERT INTO main.cycle_briefs VALUES (?,?,?,?)
-                        ON CONFLICT(digest) DO NOTHING""", expected)
+                        ON CONFLICT(digest) DO UPDATE SET rowid=excluded.rowid
+                        WHERE cycle_briefs.rowid < (SELECT max(rowid) FROM main.cycle_briefs)""", expected)
                     self.db.execute("""DELETE FROM main.cycle_briefs WHERE rowid IN
                         (SELECT rowid FROM main.cycle_briefs ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
                                     (KEEP_CYCLES,))
@@ -203,7 +206,8 @@ class CycleHistory:
                         typeof(digest)='text' AND digest COLLATE BINARY=?
                         AND typeof(finished)='text' AND finished COLLATE BINARY=?
                         AND typeof(status)='text' AND status COLLATE BINARY=?
-                        AND typeof(body)='blob' AND body=? THEN 1 END)
+                        AND typeof(body)='blob' AND body=?
+                        AND rowid=(SELECT max(rowid) FROM main.cycle_briefs) THEN 1 END)
                         FROM main.cycle_briefs WHERE digest=?""", (*expected, expected[0])).fetchone()
                     count = self.db.execute("SELECT count(*) FROM (SELECT 1 FROM main.cycle_briefs LIMIT ?)",
                                             (KEEP_CYCLES + 1,)).fetchone()
