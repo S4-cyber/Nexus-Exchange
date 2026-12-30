@@ -39,7 +39,10 @@ Nexus Exchange is a standalone, initially research-only commercial opportunity p
 Python for Scout/validation agents, PostgreSQL/Supabase for later persistent storage, REST/JSON interfaces, and an independently deployed web UI. Avoid paid services or production accounts until viability is demonstrated.
 
 ## Immediate next work
-Implement a deterministic, offline Scout normalization and deduplication library with test fixtures. No outreach or external API keys required.
+Scout already normalizes and deduplicates observations. Use the latest
+candidate notes below for local progress. Validate the bounded shortlist
+on native Windows and review the retained editions before accepting E07,
+E12 or E18. Keep source pilots separate from offline regression.
 
 ## Granular release gates (each gate requires observed evidence)
 Status: M0 repository and roadmap present; all implementation gates below pending until verified. Gate completion is binary; do not infer completion from version numbers.
@@ -3524,3 +3527,32 @@ With a display, exercise native controls followed by
 `tests/test_history_reservation.py` in one process. Keep full discovery and
 source and frozen GUI self-tests. Check stderr for Tk callback or finalizer
 errors even after a zero exit. No Windows sign-off is implied.
+
+## 30 December 2026 · Scout shortlist and portable files
+
+On `codex/v1-release-sprint`, `f047068` advances E07, E12, E18, E33 and E34.
+An owned fixture with 106 higher-ranked archived notices previously displaced
+the exact returned notice from both profile modes. Scout now validates all
+stored observations, selects the latest edition, applies the chosen sources
+and groups exact cycle returns ahead of archived records before both the
+100-row scan and 15-row shortlist limits. The normal history ordering stays
+unchanged. Each group retains its existing ranking and holds. Duplicate
+returns count even when zero rows are inserted. A different saved edition
+does not inherit the match.
+
+The saved next step explains stale observations, clock conflicts and passed
+or uncertain closing times in Activity and cycle briefs. Archived versions
+prompt a source recheck. A cycle match cannot establish eligibility or
+authorize a bid. A shortlist is bounded and may omit current results when
+more than 15 qualify for display.
+
+For E38 and E40, `c7b9493` shares Windows component checks across storage,
+backup, CSV, draft and receipt paths. Two corruption fixtures now explicitly
+close all three SQLite connections. Python 3.13 allocation tracing previously
+reported those exact handles even when the tests passed.
+
+Repeat the owned checks with
+`python -B -m unittest discover -s tests -p test_shortlist_changes.py` and
+`python -B -m unittest discover -s tests -p test_followup_export.py`.
+Linux testing with both Tk versions does not complete independent review,
+native Windows packaging, authorized source validation or any release gate.
