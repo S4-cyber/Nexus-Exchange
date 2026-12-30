@@ -1,0 +1,283 @@
+"""Shared offline worker for the two source-only Nexus checklist tools.
+
+Requires an owner-controlled model store and trusted ancestors. A process
+boundary, a time limit and artifact verification are not an OS sandbox.
+"""
+
+import hashlib
+import os
+import platform
+import re
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Model:
+    upstream: str
+    revision: str
+    filename: str
+    size: int
+    digest: str
+
+
+MODELS = {
+    "deepseek": Model(
+        "DeepSeek-R1-Distill-Qwen-1.5B",
+        "3cb4d15544a2a5e07439592b9a0965b6445fbd34",
+        "deepseek-r1-15b-q4_k_m.gguf",
+        1117321312,
+        "f3bdf9cf31dee4b57ae4e455a1cb0d01b5c2c1b50d72d3112141c195506c2840",
+    ),
+    "gemma": Model(
+        "gemma-4-E2B-it",
+        "0314792d7f1f7e229411f620751375812bb9faf2",
+        "gemma-4-e2b-q4_k_m.gguf",
+        3106738272,
+        "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
+    ),
+}
+# llama.cpp b13842. The entire selected CPU dependency tree is pinned.
+ENGINES = {
+    "linux": ("llama-completion", "1868e30237c1cbb734a7580c37aad0c80becd3e7a890ed00925bd885890a7379"),
+    "win32": ("llama-completion.exe", "7dca0bb9f2e301785f76e4f4f722a347c91d82c6c9f4e4c4be97674c1bc40551"),
+}
+
+
+def plain(path, *, directory=False):
+    info = path.lstat()
+    if (
+        (directory and not stat.S_ISDIR(info.st_mode))
+        or (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))
+        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ValueError("unsafe store entry")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def engine_digest(engine):
+    before = plain(engine, directory=True)
+    inventory: list[str] = []
+    size = 0
+    for path in engine.iterdir():
+        stamp = plain(path)
+        size += stamp[2]
+        if size > 64 * 1024**2 or len(inventory) >= 32 or not re.fullmatch(r"[a-zA-Z0-9_.-]+", path.name):
+            raise ValueError("unexpected engine contents")
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            while block := stream.read(1024**2):
+                digest.update(block)
+        if stamp != plain(path):
+            raise ValueError("engine changed")
+        inventory.append(f"{path.name} {digest.hexdigest()}\n")
+    if before != plain(engine, directory=True):
+        raise ValueError("engine changed")
+    return hashlib.sha256("".join(sorted(inventory)).encode()).hexdigest()
+
+
+@contextmanager
+def exclusive(root):
+    """Lock shared by both apps. The OS releases it after a crash."""
+    plain(root, directory=True)
+    path = root / ".review.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "r+b") as handle:
+        plain(path)
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def halt_state(halt_check):
+    """Distinguish a trusted False from unknown state and a failed callback."""
+    try:
+        return halt_check()
+    except Exception as exc:
+        raise PermissionError("halt state unavailable") from exc
+
+
+def stopped(root, halt_check):
+    try:
+        if halt_state(halt_check) is not False:
+            return True
+        try:
+            (root / "STOP").lstat()
+        except FileNotFoundError:
+            return False
+    except OSError:
+        return True
+    return True
+
+
+def available_memory():
+    if sys.platform == "win32":
+        import ctypes
+
+        # MEMORYSTATUSEX has two DWORDs followed by eight-byte counters.
+        info = (ctypes.c_ulonglong * 8)()
+        info[0] = ctypes.sizeof(info)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
+            raise OSError("memory information unavailable")
+        return int(info[2])
+    fields = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+    values = {row.split()[0]: int(row.split()[1]) for row in fields}
+    free = values.get("MemAvailable:", 0) * 1024
+    group = Path("/sys/fs/cgroup")
+    try:
+        limit = (group / "memory.max").read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return free
+    if limit != "max":
+        current = int((group / "memory.current").read_text(encoding="ascii"))
+        counters = dict(
+            row.split() for row in (group / "memory.stat").read_text(encoding="ascii").splitlines()
+        )
+        free = min(free, int(limit) - current + int(counters.get("inactive_file", 0)))
+    return free
+
+
+def command(engine, weight, model, text, labels):
+    if (
+        model not in MODELS
+        or not 0 < len(text.encode()) <= 4096
+        or "\0" in text
+        or "ABSTAIN" not in labels
+        or not 2 <= len(labels) <= 24
+        or any(not re.fullmatch("[A-Z][A-Z_]{0,39}", label) for label in labels)
+    ):
+        raise ValueError("invalid classifier input")
+    prompt = (
+        "<｜User｜>" + text + "<｜Assistant｜><think>\n\n</think>\n\n"
+        if model == "deepseek"
+        else "<|turn>user\n" + text + "<turn|>\n<|turn>model\n"
+    )
+    grammar = "root ::= " + " | ".join(f'"{label}"' for label in labels)
+    args = [
+        str(engine / ENGINES[sys.platform][0]),
+        "--offline",
+        "-m",
+        str(weight),
+        "--device",
+        "none",
+        "--no-repack",
+        "--fit",
+        "off",
+        "-c",
+        "2048",
+        "-t",
+        "2",
+        "-tb",
+        "2",
+        "-b",
+        "128",
+        "-ub",
+        "64",
+        "-n",
+        "24",
+        "--temp",
+        "0",
+        "--seed",
+        "42",
+        "--no-display-prompt",
+        "--no-warmup",
+        "--no-context-shift",
+        "--no-escape",
+        "--no-conversation",
+        "--color",
+        "off",
+        "--simple-io",
+        "--grammar",
+        grammar,
+        "-p",
+        prompt,
+    ]
+    env = {"OMP_NUM_THREADS": "2", "LANG": "C.UTF-8"}
+    if sys.platform == "win32":
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    return args, env
+
+
+def decode(raw, labels):
+    # Require completion, not a prefix that happened to hit the token cap.
+    if len(raw) > 128:
+        raise ValueError("oversized response")
+    match = re.fullmatch(rb"([A-Z_]+) \[end of text\](?:\r?\n){3}", raw)
+    if not match or match[1].decode("ascii") not in labels:
+        raise ValueError("invalid response")
+    return match[1].decode("ascii")
+
+
+def run_worker(args, env, engine, halt_check, *, seconds=90):
+    end = time.monotonic() + seconds
+    child = subprocess.Popen(
+        args,
+        cwd=engine,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        while True:
+            if halt_state(halt_check) is not False:
+                raise PermissionError("review stopped")
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("review timed out")
+            try:
+                output, _ = child.communicate(timeout=min(0.2, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if child.returncode:
+            raise RuntimeError("local engine failed")
+        return output
+    finally:
+        if child.returncode is None:
+            child.kill()
+            child.wait()
+        if child.stdout is not None:
+            child.stdout.close()
+
+
+def classify(store, model, text, labels, *, approved, halt_check, inspect_weights):
+    """Run one bounded, pinned CPU process. No fallback service or retries."""
+    if approved is not True or model not in MODELS or not store:
+        raise PermissionError("opt-in required")
+    root = Path(store).absolute()
+
+    def halted():
+        return stopped(root, halt_check)
+
+    if halted():
+        raise PermissionError("review stopped")
+    if sys.platform not in ENGINES or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise OSError("unsupported platform")
+    spec = MODELS[model]
+    weight, engine = root / "weights" / spec.filename, root / "engine"
+    args, env = command(engine, weight, model, text, labels)
+    with exclusive(root):
+        if available_memory() < spec.size + 2304 * 1024**2:
+            raise MemoryError("insufficient headroom")
+        before = plain(weight)
+        inspect_weights(weight.parent, spec, halted)
+        if engine_digest(engine) != ENGINES[sys.platform][1] or before != plain(weight):
+            raise ValueError("artifact integrity failure")
+        if halted():
+            raise PermissionError("review stopped")
+        raw = run_worker(args, env, engine, halted)
+        if halted() or before != plain(weight):
+            raise PermissionError("review invalidated")
+        return decode(raw, labels)

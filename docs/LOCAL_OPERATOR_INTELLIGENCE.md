@@ -2,6 +2,11 @@
 
 Owner directive, 2026-12-03: Operator must produce substantial digital deliverables, including generated images and video, with a heavyweight standalone local AI and persistent learning shared with Scout and Council. Retain all existing no-spend, no-custody, no-inventory, no-live-action and release safeguards. This is a new capability track within E01–E42, not extra accepted gates.
 
+The [local checklist tool](LOCAL_REVIEW.md) is available for offline
+Scout research. It is separate from the Operator runtime and the Windows
+AI03 approval path. Production dependency and containment reviews remain
+required before any Operator worker or generated document can be connected.
+
 ## Architecture decision
 
 One user-facing Operator engine, multiple locally installed specialist model workers. Reasoning/vision model plans tasks; a deterministic trusted supervisor resolves approved capability IDs, exact task and scope, resource budgets, and dispatches only isolated local workers. Workers never receive credentials, arbitrary shell, privileged browser profiles, database keys or authority. Existing synthetic advisory worker is not real inference. Keep Python 3.10 core; GPU/model workers use separately pinned environments and bounded typed IPC. No network during inference by default, no remote code, arbitrary custom nodes, unsigned executable installs, automatic model downloads, cloud fallback or spend. No live outreach, contracts, signatures or financial execution.
