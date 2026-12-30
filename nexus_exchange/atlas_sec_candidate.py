@@ -6,6 +6,7 @@ import re
 import sqlite3
 from tkinter import messagebox, ttk
 
+from .desktop_selection import selection_index
 from .atlas_sec_correlation import correlate_sec_metadata
 from .atlas_candidate_attachment import bind_candidate_attachment
 from .atlas_sec_provider import SecProviderReview
@@ -135,6 +136,10 @@ def candidate_text(attachment):
 
 class SecCandidateControls:
     """Transient inline selection after one completed provider report."""
+    context: tuple[ClaimReceipt, SecProviderReview, str] | None
+    preview: CandidatePreview | None
+    paths: tuple[str, str] | None
+
     def __init__(self, parent, *, window, status, write_details, blocked, scope_current,
                  select_file, read_qualification, compiled_archive_path, confirm=None,
                  council_review=None, council_plans=None, council_inquiry=None,
@@ -219,6 +224,7 @@ class SecCandidateControls:
         if self.plan_entry is not None:
             self.plan_entry.set('')
             self.plan_entry.configure(values=(), state='disabled')
+        if self.council_button is not None:
             self.council_button.state(('disabled',))
         if self.inquiry_button is not None:
             self.inquiry_button.state(('disabled',))
@@ -228,10 +234,21 @@ class SecCandidateControls:
         self.context = (receipt, report, cik)
         self.load_button.state(('!disabled',))
 
+    def _active_candidate(self) -> tuple[
+        object, tuple[ClaimReceipt, SecProviderReview, str], CandidatePreview, tuple[str, str]
+    ] | None:
+        # No callback may use an incomplete or already invalidated selection.
+        if self.running or self.context is None or self.preview is None or self.paths is None:
+            return None
+        return self.generation, self.context, self.preview, self.paths
+
     def current(self, token, context):
+        if context is None:
+            return False
+        receipt, _, _ = context
         return (self.window.winfo_exists() and self.frame.winfo_exists()
                 and token is self.generation and self.context is context
-                and self.blocked() is False and self.scope_current(context[0]) is True)
+                and self.blocked() is False and self.scope_current(receipt) is True)
 
     def _finish(self, token, message, text=''):
         if self.window.winfo_exists() and token is self.generation:
@@ -263,7 +280,8 @@ class SecCandidateControls:
             if not declarations or not current():
                 raise ValueError('ATLAS_CANDIDATE_CANCELLED')
             qualification, digest = self.read_qualification(compiled, declarations, halt_check=lambda: not current())
-            preview = prepare_candidate_preview(*context, qualification, digest)
+            receipt, report, cik = context
+            preview = prepare_candidate_preview(receipt, report, cik, qualification, digest)
             if not current():
                 raise ValueError('ATLAS_CANDIDATE_SCOPE_CHANGED')
             self.preview, self.paths = preview, (compiled, declarations)
@@ -285,9 +303,10 @@ class SecCandidateControls:
                 self.running = False
 
     def attach(self):
-        if self.running or self.preview is None:
+        active = self._active_candidate()
+        if active is None:
             return
-        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        token, context, preview, paths = active
         key = self.selector.get()
         self.running = True
         def current():
@@ -320,9 +339,11 @@ class SecCandidateControls:
 
     def discover_plans(self):
         """Read the bounded local list only with explicit, generation-bound consent."""
-        if self.running or self.preview is None or self.plan_find_button is None:
+        active = self._active_candidate()
+        if (active is None or self.plan_find_button is None
+                or self.plan_entry is None or self.council_button is None):
             return
-        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        token, context, preview, paths = active
         key = self.selector.get()
         self._clear_plans()
         self.running = True
@@ -372,7 +393,9 @@ class SecCandidateControls:
                 self.running = False
 
     def _selected_plan_id(self):
-        index = self.plan_entry.current()
+        if self.plan_entry is None:
+            return None
+        index = selection_index(self.plan_entry)
         if (0 <= index < len(self.plan_ids) and index < len(self.plan_labels)
                 and self.plan_entry.get() == self.plan_labels[index]
                 and self.selector.get() == self.plan_supplier_key):
@@ -389,9 +412,10 @@ class SecCandidateControls:
             self._review_selected_plan(inquiry=True)
 
     def _review_selected_plan(self, *, inquiry):
-        if self.running or self.preview is None or self.plan_entry is None:
+        active = self._active_candidate()
+        if active is None or self.plan_entry is None:
             return
-        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        token, context, preview, paths = active
         key, plan_id = self.selector.get(), self._selected_plan_id()
         ids, labels = self.plan_ids, self.plan_labels
         if not _digest(plan_id) or plan_id not in ids:
@@ -450,6 +474,7 @@ class SecCandidateControls:
         if self.history_entry is not None:
             self.history_entry.set('')
             self.history_entry.configure(values=(), state='disabled')
+        if self.history_review_button is not None:
             self.history_review_button.state(('disabled',))
 
     def _history_plan_changed(self, _event=None):
@@ -459,7 +484,9 @@ class SecCandidateControls:
             self.status.configure(text='Correspondence selection cleared; plan changed.')
 
     def _selected_history(self):
-        index = self.history_entry.current()
+        if self.history_entry is None:
+            return None
+        index = selection_index(self.history_entry)
         if (self._selected_plan_id() == self.history_plan_id
                 and 0 <= index < len(self.history_rows)
                 and self.history_entry.get() == self.history_labels[index]):
@@ -473,9 +500,10 @@ class SecCandidateControls:
         self._correspondence(review=True)
 
     def _correspondence(self, *, review):
-        if self.running or self.preview is None or self.history_entry is None:
+        active = self._active_candidate()
+        if active is None or self.history_entry is None or self.history_review_button is None:
             return
-        token, context, preview, paths = self.generation, self.context, self.preview, self.paths
+        token, context, preview, paths = active
         key, plan_id = self.selector.get(), self._selected_plan_id()
         ids, labels = self.plan_ids, self.plan_labels
         selected = self._selected_history() if review else None
@@ -503,12 +531,12 @@ class SecCandidateControls:
                 'Historical only; no contact authentication, new records, sending or authority.\n\n'
                 + 'Plan ID: ' + plan_id + '\nSupplier key: ' + key
                 + ('\nDraft ID: ' + selected['draft_id'] + '\nRecipient ID: ' + selected['recipient_id']
-                   if review else ''), parent=self.window.winfo_toplevel(), default=messagebox.NO)
+                   if selected is not None else ''), parent=self.window.winfo_toplevel(), default=messagebox.NO)
             if approved is not True or not current():
                 raise ValueError('ATLAS_CORRESPONDENCE_CANCELLED')
             args = dict(preview=preview, supplier_key=key, compiled_path=paths[0],
                         declaration_path=paths[1], confirmed=True)
-            if review:
+            if selected is not None:
                 result = self.history_review(plan_id, draft_id=selected['draft_id'],
                                              recipient_id=selected['recipient_id'], **args)
                 result = validate_history_link(result, plan_id=plan_id, supplier_key=key)

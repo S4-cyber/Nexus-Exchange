@@ -1,5 +1,6 @@
 """Fixed-scope native local correspondence. No external delivery."""
 import sqlite3
+from .desktop_selection import selection_index
 from .operator_drafts import _shape, _stored_stamp
 from .operator_recipients import _scope, _for_draft, _FLAGS_EXTRA, render_correspondence
 from .correspondence_thread import validate_thread, MAX_EVENTS, _KINDS
@@ -201,7 +202,7 @@ class SavedRecipientHistory:
         if type(create) is not bool:
             raise ValueError('invalid thread operation')
         if create:
-            if self.history_only or confirmed is not True:
+            if self.history_only or not isinstance(self, CorrespondenceWorkspace) or confirmed is not True:
                 raise PermissionError('explicit local thread confirmation required')
             result=self._call('thread_open',recipient_id=candidate['recipient_id'],
                               supplier=self.supplier,confirmed=True)
@@ -423,7 +424,9 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         ttk.Label(form,text=label).grid(row=row,column=0,sticky='w')
         ttk.Entry(form,textvariable=fields[key]).grid(row=row,column=1,sticky='ew',padx=5,pady=2)
     form.columnconfigure(1,weight=1)
-    path=None; prepared=None; prepared_review=None; pending_event=None; pending_followup=None; records={}; timer=None; closed=False
+    path=None; prepared=None; prepared_review=None; pending_event=None; pending_followup=None
+    records: dict[str, dict] = {}
+    timer=None; closed=False
     selection_revision=0
     inspected = None
     event_choice = tk.StringVar(master=window)
@@ -507,7 +510,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
 
     def inspect_event_source():
         write('')
-        index = event_picker.current()
+        index = selection_index(event_picker)
         key = selected.get()
         record = records.get(key)
         revision = selection_revision
@@ -520,7 +523,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         controller.workspace._permit()
         if (closed or revision != selection_revision or selected.get() != key
                 or records.get(key) is not record or inspected is not thread
-                or event_picker.current() != index):
+                or selection_index(event_picker) != index):
             raise ValueError('correspondence selection changed')
         write(text)
         status.configure(text='Local snapshot only. Check again for updated holds. Sending disabled.')
@@ -528,7 +531,7 @@ def open_correspondence_window(parent, controller, *, smoke=False):
     def compare_file(file=None, *, event_mode=False):
         thread = event = None
         if event_mode:
-            index = event_picker.current()
+            index = selection_index(event_picker)
             if inspected is None or not 0 <= index < len(inspected['events']):
                 raise ValueError('inspect history and select a saved event')
             thread = inspected
@@ -640,9 +643,12 @@ def open_correspondence_window(parent, controller, *, smoke=False):
         if candidate['recipient_id']!=key:
             raise ValueError('recipient selection changed')
         original=pending_followup
-        if action!='forget' and (original is None or original[0]!=key):
+        if action == 'forget':
+            expected = None
+        elif original is None or original[0] != key:
             raise ValueError('preview local follow-up first')
-        expected=None if action=='forget' else original[1]
+        else:
+            expected = original[1]
         revision=selection_revision
         draft_id=controller.scope['draft_id']
 

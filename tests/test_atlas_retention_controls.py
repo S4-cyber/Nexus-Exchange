@@ -38,6 +38,18 @@ class RetentionControlsTests(unittest.TestCase):
         self.panel.selector.current(0)
         self.panel.show_selection()
 
+    def test_withdrawn_display_cannot_authorize_highlighted_row(self):
+        self.select()
+        def withdraw(*args, **kwargs):
+            self.panel.displayed = None
+            self.details = ""
+            return True
+        self.confirm.side_effect = withdraw
+        self.panel.save()
+        self.confirm.assert_called_once()
+        self.retain.assert_not_called()
+        self.assertIn("No receipt retained", self.status["text"])
+
     def test_preview_requires_explicit_selection_and_confirmation(self):
         self.panel.load()
         self.assertTrue(self.panel.save_button.instate(('disabled',)))

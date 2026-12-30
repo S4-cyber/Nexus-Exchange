@@ -3489,3 +3489,21 @@ at capacity, closed backup, verified restore and halted restart. The desktop
 GUI self-test also checks a scheduled repeat against its predecessor.
 These cases extend the previous recovery checkpoint. Native Windows review,
 owner acceptance and independent sign-off remain open.
+
+### Desktop selection and confirmation checkpoint
+
+Run the native controls with a display. On this Linux checkout the headless
+suite skipped the Atlas tests that exposed seven empty-selection errors on
+Python 3.10 with Tk 9.0.4. Tk 8.6.16 returned -1 for the same absent or
+obsolete choice. Atlas and correspondence now use one selection reader in
+`nexus_exchange/desktop_selection.py`. They preserve index zero and propagate
+real widget errors. Candidate review requires all current files and context.
+Receipt retention rechecks both the highlighted row and the displayed
+preview after confirmation. Removing either cancels the write.
+
+With a graphical session, run
+`python -m unittest discover -s tests -p 'test_atlas*.py'` and
+`python -m unittest discover -s tests -p 'test_desktop_selection.py'`.
+A focused run across 14 desktop test modules passed 89 tests on each Tk
+series, with one Windows DPAPI skip per run. Native Windows verification and
+independent review are still pending. No additional commercial authority.

@@ -9,6 +9,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
+from .atlas import Candidate
+from .desktop_selection import selection_index
 from .atlas_manifest import MAX_BYTES, _number, _pairs, review_manifest
 from .ocds_parties import (inspect_organizations, inspect_archived_organization_batch,
                            correlate_archived_declarations)
@@ -261,9 +263,9 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
     details = ScrolledText(content, height=14, wrap="word", state="disabled")
     details.pack(fill="both", expand=True, padx=12, pady=8)
     report = None
-    rows = {}
+    rows: dict[str, Candidate] = {}
     memory_keys = ()
-    receipt_selector = None
+    receipt_selector: ttk.Combobox | None = None
     retention_controls = None
     sec_controls = None
 
@@ -405,6 +407,8 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
 
     def load_claim_receipt_keys():
         nonlocal memory_keys
+        if receipt_selector is None:
+            return
         clear()
         try:
             keys = review_claim_receipt_keys(compiled_archive_path=compiled_archive_path,
@@ -420,7 +424,9 @@ def open_atlas_window(parent, *, halt_check, busy_check, select_file=None,
         write_details(claim_receipt_keys_text(keys))
 
     def selected_receipt():
-        index = receipt_selector.current()
+        if receipt_selector is None:
+            return None
+        index = selection_index(receipt_selector)
         return memory_keys[index] if 0 <= index < len(memory_keys) else None
 
     def show_receipt_selection(_event=None):

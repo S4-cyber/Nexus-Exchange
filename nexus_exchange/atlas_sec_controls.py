@@ -3,6 +3,7 @@ import re
 import sqlite3
 from tkinter import messagebox, simpledialog, ttk
 
+from .desktop_selection import selection_index
 from .atlas_sec_provider import prepare_sec_provider_consent
 
 
@@ -116,7 +117,7 @@ class SecEvidenceControls:
                                              for i, c in enumerate(self.claims)))
 
     def selected(self):
-        i = self.selector.current()
+        i = selection_index(self.selector)
         return self.claims[i] if 0 <= i < len(self.claims) else None
 
     def show_selection(self, _event=None):
@@ -211,7 +212,7 @@ class SecEvidenceControls:
 
 
     def run_provider(self):
-        if self.running or self.dispatch is None:
+        if self.running or self.dispatch is None or self.provider_button is None:
             return
         receipt, claim, cik = self.receipt, self.selected(), self.cik.get()
         if receipt is None or claim is None or claim != self.displayed:

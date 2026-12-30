@@ -2,6 +2,9 @@
 import sqlite3
 from tkinter import messagebox, ttk
 
+from .atlas_memory_retain import ReceiptPreview
+from .desktop_selection import selection_index
+
 
 _ERRORS = (OSError, ValueError, TypeError, RecursionError, sqlite3.Error)
 
@@ -17,6 +20,9 @@ def preview_text(preview):
 
 
 class RetentionControls:
+    previews: tuple[ReceiptPreview, ...]
+    displayed: ReceiptPreview | None
+
     def __init__(self, parent, *, window, status, write_details, clear_workspace, blocked,
                  select_file, preview, retain, render_receipt, confirm=None):
         self.window = window
@@ -89,7 +95,7 @@ class RetentionControls:
         self.status.configure(text=f"{len(previews)} matched historical previews. Select exactly one to inspect.")
 
     def selected(self):
-        index = self.selector.current()
+        index = selection_index(self.selector)
         return self.previews[index] if 0 <= index < len(self.previews) else None
 
     def show_selection(self, _event=None):
@@ -114,8 +120,10 @@ class RetentionControls:
         if self.blocked() is not False:
             self.invalidate()
             return
-        selected = self.selected()
-        if selected is None or selected is not self.displayed:
+        # Snapshot what the user actually reviewed. The picker and detail
+        # panel can change independently while Tk runs a modal event loop.
+        selected = self.displayed
+        if selected is None or self.selected() is not selected:
             self.status.configure(text="Select and review one exact preview first.")
             return
         path, token = self.path, self.generation
@@ -129,7 +137,8 @@ class RetentionControls:
             parent=self.window.winfo_toplevel(), default=messagebox.NO)
         if not self.window.winfo_exists():
             return
-        if self.blocked() is not False or token is not self.generation or self.selected() is not selected:
+        if (self.blocked() is not False or token is not self.generation
+                or self.displayed is not selected or self.selected() is not selected):
             self.clear_workspace()
             self.status.configure(text="Selection or runtime changed. No receipt retained.")
             return
