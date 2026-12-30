@@ -9,14 +9,15 @@ from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_windo
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault, sam_renewal_status
 from .cycle_history import BRIEF, CycleHistory
-from .shortlist_review import bind_observation, observation_label, observation_state
+from .shortlist_review import (SHORTLIST_LIMIT, bind_observation, observation_label,
+                               observation_state, review_scope_text)
 from .cycle_recovery import CycleRecovery, CycleMaintenanceRequired
 from .event_store import EventStore
 from .activity_feed import ActivityFeed, finding_row
 from .engagement_files import run_files
 from .lead_store import ArchiveCapacityError, LeadStore, SOURCES, MAX_BATCH
 from .operator_capabilities import assess_lead, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
-from .review_ranking import RankingStore
+from .review_ranking import MAX_SCAN, RankingStore
 from .research_queue import next_check
 from .scout_discovery import (build_plan, execute_discovery, load_profile, NoSavedProfile,
                               READY, SOURCE_LABELS)
@@ -251,14 +252,27 @@ def _cycle_review(row, key, observation, batch, blockers):
     row["next_step"] = " ".join(notes)
 
 
-def compile_brief(path, profile, bank, now, stopped, *, observations=None):
+def compile_brief(path, profile, bank, now, stopped, *, observations=None, with_scope=False):
+    """Optionally include counts from the same archive snapshot as the rows."""
     ensure_active(stopped)
+    if type(with_scope) is not bool or (with_scope and observations is None):
+        raise ValueError("Cycle observations required for review counts.")
     batch = None if observations is None else frozenset(observations)
+    if batch is not None and profile is not None:
+        batch = frozenset(ref for ref in batch if ref[0] in profile["sources"])
+
+    def finish(rows, snapshot, evaluated):
+        ensure_active(stopped)
+        if with_scope and batch is not None:
+            return rows, dict(latest=snapshot["matched"], evaluated=evaluated,
+                              returned_latest=snapshot["returned_latest"], returned_versions=len(batch))
+        return rows
+
     if profile is not None:
         effective = dict(profile, budget=format(planning_limit(profile, bank, now.timestamp()), ".2f"))
         with RankingStore(path) as store:
             ranks = store.rank_review(profile=effective, now=now, halted=False,
-                                      operator_focus=True, limit=15, cycle_observations=batch)
+                                      operator_focus=True, limit=SHORTLIST_LIMIT, scan_limit=MAX_SCAN, cycle_observations=batch)
         ensure_active(stopped)
         rows = []
         for row in ranks["rows"]:
@@ -276,10 +290,10 @@ def compile_brief(path, profile, bank, now, stopped, *, observations=None):
             if batch is not None:
                 context = row["context"]
                 _cycle_review(rows[-1], context["lead_key"], context, batch, row["source_blockers"])
-        ensure_active(stopped)
-        return rows
+        return finish(rows, ranks, ranks.get("evaluated"))
     with LeadStore(path) as store:
-        leads = store.browse(now=now, halted=False, limit=100, cycle_observations=batch)["leads"]
+        history = store.browse(now=now, halted=False, limit=MAX_SCAN, cycle_observations=batch)
+        leads = history["leads"]
     ensure_active(stopped)
     rows = []
     for lead in leads:
@@ -291,8 +305,7 @@ def compile_brief(path, profile, bank, now, stopped, *, observations=None):
             _cycle_review(rows[-1], lead["key"], lead, batch, lead["blockers"])
     order = ("IMPLEMENTED_TITLE_HINT_ONLY", "NO_IMPLEMENTED_TITLE_HINT", "SOURCE_HELD")
     rows.sort(key=lambda r: (r.get("observed_this_cycle") is False, order.index(r["review"])))
-    ensure_active(stopped)
-    return rows[:15]
+    return finish(rows[:SHORTLIST_LIMIT], history, len(rows))
 
 
 def capacity_messages(capacity):
@@ -518,18 +531,21 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
         stage("brief", "Engaged", "Compile review shortlist")
         shortlist_issue = None
         try:
-            rows = compile_brief(path, profile, bank, clock(), stopped, observations=observations)
+            rows, scope = compile_brief(path, profile, bank, clock(), stopped,
+                                        observations=observations, with_scope=True)
+            coverage = review_scope_text(scope, rows, outcomes)
         except PermissionError:
             raise
         except (sqlite3.Error, OSError, ValueError, LookupError, TypeError, RecursionError):
             rows = []
+            scope = None
             shortlist_issue = "Scout could not verify the saved shortlist for this cycle."
         ensure_active(stopped)
         if shortlist_issue:
             notes.append(shortlist_issue)
             stage("brief", "Needs attention", "Compile review shortlist", shortlist_issue)
         else:
-            stage("brief", "Completed", "Compile review shortlist", f"{len(rows)} leads shortlisted for review.")
+            stage("brief", "Completed", "Compile review shortlist", f"{len(rows)} leads shortlisted for review. {coverage}")
         progress("Processing and checking local work files")
         stage("files", "Engaged", "Process local work files")
         jobs = run_files(directory, stopped, report=stages)
@@ -551,6 +567,8 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
         brief = dict(format="nexus-engagement-brief-v1", cycle_id=task, finished=clock().isoformat(), status=status,
                      sources=outcomes, jobs=jobs, notes=notes, shortlist=rows,
                      shortlist_available=shortlist_issue is None, external_actions=0)
+        if scope is not None:
+            brief["shortlist_scope"] = scope
         recovery.settle()
         report_digest = recovery.publish(lambda check: CycleHistory(event.db).publish(directory, brief, check))
         recovery.record("failed" if research_issue or (outcomes and not succeeded) else "succeeded")
@@ -563,15 +581,21 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
 
 
 def shortlist_summary(brief):
-    if not brief.get("shortlist_available", True):
+    rows = brief.get("shortlist")
+    if (brief.get("shortlist_available", True) is not True or type(rows) is not list
+            or len(rows) > SHORTLIST_LIMIT):
         return "Shortlist unavailable"
-    rows = brief["shortlist"]
     result = f"Shortlisted {len(rows)}"
     if rows:
-        states = [observation_state(row) for row in rows]
+        states = [observation_state(row) if type(row) is dict else None for row in rows]
         if None in states:
             return result + " · cycle match unknown"
         result += f" · {states.count(True)} returned this cycle · {states.count(False)} archive only"
+    if "shortlist_scope" in brief:
+        try:
+            result += "\n" + review_scope_text(brief["shortlist_scope"], rows, brief.get("sources"))
+        except ValueError:
+            return f"Shortlisted {len(rows)} · Review counts unavailable"
     return result
 
 

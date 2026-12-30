@@ -99,7 +99,7 @@ class RankingStore(ScenarioStore):
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
-        return dict(format="nexus-scout-review-ranking-v1",evaluated_at=_iso(now),
+        result = dict(format="nexus-scout-review-ranking-v1",evaluated_at=_iso(now),
             profile_revision=history["profile_revision"],pathway=profile["mode"],
             matched=history["matched"],evaluated=len(rows),returned=min(len(rows),limit),
             scan_truncated=history["truncated"],output_truncated=len(rows)>limit,
@@ -108,6 +108,10 @@ class RankingStore(ScenarioStore):
             implemented_hint_count=sum(row["operator_capability"]["state"]=="IMPLEMENTED_TITLE_HINT_ONLY" for row in rows),
             rows=rows[:limit],independently_verified=False,
             execution_eligible=False,external_authority=False)
+
+        if cycle_observations is not None:
+            result["returned_latest"] = history["returned_latest"]
+        return result
 
     def review_requirements(self, context, requirements, *, profile, now, halted=None):
         """Bind declared service structure to a current exact Scout observation.

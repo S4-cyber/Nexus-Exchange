@@ -370,6 +370,9 @@ class LeadStore:
         if cycle_observations is not None and (type(cycle_observations) is not frozenset
                 or len(cycle_observations)>MAX_ROWS):
             raise ValueError("invalid cycle observations")
+        # A committed return can be older than the latest saved edition, but
+        # it must still exist in this snapshot. Check before applying filters.
+        pending = set(cycle_observations or ())
         # The storage cap also bounds validation and latest-per-identity projection.
         # Stream the bounded snapshot instead of retaining all encoded payloads.
         # Validate every row, including rows outside the requested output filter.
@@ -388,6 +391,8 @@ class LeadStore:
                 p=_restore(encoded,digest)
                 if (p["source"],p["key"],p["retrieved_at"])!=(src,key,stamp):
                     raise ValueError("stored identity mismatch")
+                if pending:
+                    pending.discard((src, key, digest))
                 identity=(src,key)
                 latest.setdefault(identity,p)
                 process_review.observe(p)
@@ -410,6 +415,8 @@ class LeadStore:
                         uk_ties[ocid].add(identity)
         finally:
             records.close()
+        if pending:
+            raise ValueError("Committed cycle observations missing from the archive.")
         output=[]
         needle=query.casefold()
         for p in latest.values():
@@ -451,12 +458,18 @@ class LeadStore:
             # An old edition returned again cannot refresh a newer saved one.
             if profile is not None:
                 output=[row for row in output if row["source"] in profile["sources"]]
-            output.sort(key=lambda row: (row["source"],row["key"],row["observation_sha256"])
-                        not in cycle_observations)
+            returned: list[dict] = []
+            archived: list[dict] = []
+            for row in output:
+                ref = (row["source"], row["key"], row["observation_sha256"])
+                (returned if ref in cycle_observations else archived).append(row)
+            output = returned + archived
         result=dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
             evaluated_at=now.isoformat(),source_filter=source,profile_revision=profile_revision(profile) if profile is not None else None,
             matched=len(output),returned=min(len(output),limit),
             truncated=len(output)>limit,leads=output[:limit])
+        if cycle_observations is not None:
+            result["returned_latest"] = len(returned)
         if process_id is not None:
             result.update(process_filter=process_id,process_history_complete=False)
         return result

@@ -3556,3 +3556,26 @@ Repeat the owned checks with
 `python -B -m unittest discover -s tests -p test_followup_export.py`.
 Linux testing with both Tk versions does not complete independent review,
 native Windows packaging, authorized source validation or any release gate.
+
+## 30 December 2026 · Scout review limits and missing observations
+
+E07, E12, E18, E33 and E34 have new offline coverage on
+`codex/v1-release-sprint`. Scout compares the exact committed observations
+with the same archive snapshot used for ranking. A missing observation
+makes the shortlist unavailable and the cycle needs attention. A verified
+older edition remains distinct from a latest edition outside the shortlist.
+
+The optional `shortlist_scope` in new cycle reports records the latest
+eligible-for-review notice count in the selected sources, the number evaluated,
+exact latest returns and returned versions. Each source contributes at most
+one edition per identity in a cycle. Old reports remain readable without
+inventing historical counts. Home, Activity and Reports show the 100-notice
+review and 15-row display limits. In the 120-return fixture, 20 fall outside
+review and those 20 are included in the 105 outside the shortlist.
+These figures cover local observations only.
+
+Run `python -B -m unittest discover -s tests -p test_shortlist_changes.py`
+to check profile filtering, matching duplicates, recovery after an outage,
+closed backup and halted restore, invalid counts and missing committed rows.
+No provider call or commercial permission is needed. H01–H08 and all
+42 release decisions remain unchanged.

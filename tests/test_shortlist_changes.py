@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 from nexus_exchange import engagement
 from nexus_exchange.canada_search import notice_url
-from nexus_exchange.activity_feed import finding_key, with_shortlist
+from nexus_exchange.activity_feed import ActivityFeed, finding_key, with_shortlist
+from nexus_exchange.fts_search import notice_url as uk_url
 from nexus_exchange.cycle_history import KEEP_CYCLES, CycleHistory, latest
 from nexus_exchange.cycle_journal import comparison
 from nexus_exchange.database_backup import create_backup, restore_backup, verify_restored_state
@@ -79,6 +80,10 @@ class ShortlistChangeTests(unittest.TestCase):
         self.assertTrue(all("Recheck the source" in row["next_step"] for row in rows[1:]))
         self.assertEqual(brief["external_actions"], 0)
         self.assertEqual(latest(self.directory), brief)
+        self.assertEqual(brief["shortlist_scope"], dict(latest=107, evaluated=100,
+                                                       returned_latest=1, returned_versions=1))
+        self.assertIn("Reviewed 100 of 107 latest notices", engagement.shortlist_summary(brief))
+        self.assertIn("7 outside review", engagement.brief_text(brief))
         with LeadStore.open_read_only(self.directory / "scout-leads.sqlite3") as store:
             # The normal historical projection stays newest first and bounded.
             history = store.browse(now=self.now, halted=False)
@@ -144,6 +149,133 @@ class ShortlistChangeTests(unittest.TestCase):
         self.assertEqual([r["observed_this_cycle"] for r in rows], [True]*3 + [False]*12)
         self.assertEqual(rows[2]["review"], "SOURCE_REVIEW_REQUIRED")
         self.assertEqual(len(rows), 15)
+        scoped, scope = engagement.compile_brief(path, selected, None, self.now, lambda: False,
+            observations=returned | other, with_scope=True)
+        self.assertEqual(scoped, rows)
+        self.assertEqual(scope, dict(latest=19, evaluated=19, returned_latest=3, returned_versions=3))
+
+    def test_many_exact_returns_explain_both_limits_and_survive_restore(self):
+        self.failed.add("uk_tender")
+        self.seed_archive(106)
+        report = self.data["canada"]
+        template = report["leads"][0]
+        rows = [dict(template, notice_id=f"cb-new-{i}", source_url=notice_url(f"cb-new-{i}"))
+                for i in range(20)]
+        report.update(leads=rows, returned=len(rows))
+        brief = self.cycle()
+        self.assertEqual(len(brief["shortlist"]), 15)
+        self.assertTrue(all(r["observed_this_cycle"] for r in brief["shortlist"]))
+        scope = dict(latest=126, evaluated=100, returned_latest=20, returned_versions=20)
+        self.assertEqual(brief["shortlist_scope"], scope)
+        self.assertIn("5 exact returns outside shortlist", engagement.shortlist_summary(brief))
+        self.assertIn("26 outside review", engagement.brief_text(brief))
+        self.assertEqual(brief["external_actions"], 0)
+        again = self.cycle()
+        self.assertEqual(sum(row["saved"] for row in again["sources"]), 0)
+        self.assertEqual(again["shortlist_scope"], scope)
+        backup, restored = self.root / "backup", self.root / "restored"
+        pin = create_backup(self.directory, backup, confirmed=True, build_id="d"*40)["manifest_sha256"]
+        restore_backup(backup, restored, confirmed=True, expected_manifest_sha256=pin)
+        verify_restored_state(backup, restored, confirmed=True, expected_manifest_sha256=pin)
+        self.assertEqual(latest(restored), again)
+        self.assertIn("No changes", self.summary(restored))
+        self.assertIn("5 exact returns outside shortlist", engagement.brief_text(latest(restored)))
+
+    def test_more_exact_returns_than_review_slots_are_counted_before_both_limits(self):
+        for source in ("uk_tender", "canada"):
+            report = self.data[source]
+            template = report["leads"][0]
+            rows = []
+            for index in range(1, 61):
+                if source == "canada":
+                    key = f"cb-exact-{index}"
+                    rows.append(dict(template, notice_id=key, source_url=notice_url(key)))
+                else:
+                    key = f"{index:06d}-2026"
+                    rows.append(dict(template, notice_id=key, source_url=uk_url(key),
+                                     ocid=f"ocds-h6vhtk-test-{index}"))
+            report.update(leads=rows, returned=len(rows))
+        brief = self.cycle()
+        self.assertEqual(brief["shortlist_scope"], dict(latest=120, evaluated=100,
+                                                       returned_latest=120, returned_versions=120))
+        self.assertTrue(all(r["observed_this_cycle"] for r in brief["shortlist"]))
+        with closing(sqlite3.connect(self.directory / "events.sqlite3")) as db:
+            activity = ActivityFeed(db).snapshot()
+        stage, = [item for item in activity if item[0] == brief["cycle_id"] + "/brief"]
+        for text in (stage[3], engagement.brief_text(brief), engagement.shortlist_summary(brief)):
+            self.assertIn("20 outside review (20 exact returns)", text)
+            self.assertIn("105 exact returns outside shortlist", text)
+        self.assertEqual(brief["external_actions"], 0)
+
+    def test_failed_sources_with_no_saved_notices_have_zero_review_counts(self):
+        self.failed.update(self.data)
+        brief = self.cycle()
+        self.assertEqual(brief["shortlist_scope"], dict(latest=0, evaluated=0,
+                                                       returned_latest=0, returned_versions=0))
+        self.assertEqual(brief["status"], "Sources unavailable")
+        self.assertIn("Reviewed 0 of 0 latest notices", engagement.shortlist_summary(brief))
+
+    def test_full_list_turnover_after_outage_and_held_return(self):
+        self.failed.add("uk_tender")
+        self.seed_archive(106)
+        first = self.cycle()
+        repeat = self.cycle()
+        self.assertEqual(first["shortlist"], repeat["shortlist"])
+        self.assertIn("No changes", self.summary())
+        self.failed.add("canada")
+        failed = self.cycle()
+        self.assertEqual(failed["shortlist_scope"]["returned_latest"], 0)
+        self.assertIn("15 archive only", engagement.shortlist_summary(failed))
+        self.assertNotIn("cb-1", [r["notice_id"] for r in failed["shortlist"]])
+        for label in ("Left shortlist (1)", "Added to shortlist (1)", "does not prove"):
+            self.assertIn(label, self.summary())
+        self.failed.remove("canada")
+        self.now += timedelta(minutes=1)
+        self.data["canada"]["leads"][0].update(retrieved_at=self.now.isoformat(),
+                                               earliest_deadline_date=self.now.date().isoformat())
+        restored = self.cycle()
+        self.assertEqual(restored["shortlist"][0]["notice_id"], "cb-1")
+        self.assertEqual(restored["shortlist"][0]["review"], "SOURCE_HELD")
+        self.assertIn("Left shortlist (1)", self.summary())
+        self.assertIn("Added to shortlist (1)", self.summary())
+        self.assertEqual(restored["external_actions"], 0)
+
+    def test_missing_committed_observation_stops_shortlist_without_exposing_contents(self):
+        self.failed.add("uk_tender")
+        original = engagement.compile_brief
+        def lose_observation(path, *args, **kwargs):
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("DELETE FROM scout_observations_v1")
+            return original(path, *args, **kwargs)
+        with patch.object(engagement, "compile_brief", side_effect=lose_observation):
+            brief = self.cycle()
+        self.assertFalse(brief["shortlist_available"])
+        self.assertEqual(brief["shortlist"], [])
+        self.assertNotIn("shortlist_scope", brief)
+        self.assertEqual(engagement.shortlist_summary(brief), "Shortlist unavailable")
+        self.assertEqual(brief["status"], "Research needs attention")
+        self.assertEqual(brief["external_actions"], 0)
+
+    def test_malformed_scope_is_never_reported_as_verified_or_silently_recomputed(self):
+        brief = self.cycle()
+        base = brief["shortlist_scope"]
+        for change in (None, {}, dict(base, latest=True), dict(base, latest=10001),
+                       dict(base, evaluated=1), dict(base, returned_latest=3),
+                       dict(base, returned_versions=4), dict(base, returned_versions=1),
+                       dict(base, returned_latest=1), dict(base, other="PRIVATE")):
+            with self.subTest(scope=change):
+                text = engagement.shortlist_summary(dict(brief, shortlist_scope=change))
+                self.assertIn("Review counts unavailable", text)
+                self.assertNotIn("Reviewed", text)
+                self.assertNotIn("PRIVATE", text)
+        wrong = deepcopy(brief)
+        wrong["shortlist"][0]["observed_this_cycle"] = False
+        self.assertIn("Review counts unavailable", engagement.shortlist_summary(wrong))
+        self.assertNotIn("returned this cycle", engagement.shortlist_summary(wrong))
+        legacy = dict(brief)
+        legacy.pop("shortlist_scope")
+        self.assertEqual(engagement.shortlist_summary(legacy),
+                         "Shortlisted 2 · 2 returned this cycle · 0 archive only")
 
     def test_duplicates_are_returned_but_failed_source_is_archive_only(self):
         one = self.cycle()
@@ -173,6 +305,11 @@ class ShortlistChangeTests(unittest.TestCase):
         row, = [item for item in brief["shortlist"] if item["source"] == "canada"]
         self.assertIs(row["observed_this_cycle"], False)
         self.assertIn("1 archive only", engagement.shortlist_summary(brief))
+
+        self.assertEqual(brief["shortlist_scope"], dict(latest=2, evaluated=2,
+                                                       returned_latest=1, returned_versions=2))
+        self.assertIn("1 older version returned", engagement.brief_text(brief))
+        self.assertNotIn("outside shortlist", engagement.shortlist_summary(brief))
 
     def test_selected_profile_uses_same_observation_binding(self):
         with ProfileStore(self.directory / "owner-profile.sqlite3") as profiles:
