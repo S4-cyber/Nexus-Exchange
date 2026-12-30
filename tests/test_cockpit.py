@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 from nexus_exchange.cockpit import help_for,drift,HELPS,fit_geometry,reveal_fraction,GREEN,PURPLE,BLACK
 
 
@@ -57,6 +58,39 @@ class CockpitTests(unittest.TestCase):
         for color in (GREEN,PURPLE):
             self.assertGreater((luminance(color)+.05)/(luminance(BLACK)+.05),4.5)
         self.assertNotEqual(GREEN,PURPLE)
+
+
+class NativeHelpTests(NativeTkCase):
+    def test_closing_child_releases_help_state_on_the_ui_thread(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from nexus_exchange.cockpit import IDLE_HELP, install_cockpit
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Native Tk display unavailable")
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        install_cockpit(root, command_deck=True)
+        def variables():
+            return {str(name) for name in root.tk.splitlist(root.tk.call("info", "vars", "PY_VAR*"))}
+        before = variables()
+        child = tk.Toplevel(root)
+        view = install_cockpit(child)
+        button = ttk.Button(view.content, text="Export new CSV")
+        button.pack()
+        child.update_idletasks()
+        view.show(button)
+        self.assertEqual(view.help_label.cget("text"), HELPS["export new csv"])
+        button.event_generate("<Leave>")
+        self.assertEqual(view.help_label.cget("text"), IDLE_HELP)
+        child.destroy()
+        self.assertTrue(view.closed)
+        self.assertIsNone(view.timer)
+        # Keep the Python view reachable while checking the Tcl interpreter.
+        # No later worker collection should be needed to release native help.
+        self.assertEqual(variables(), before)
 
 
 if __name__=="__main__":

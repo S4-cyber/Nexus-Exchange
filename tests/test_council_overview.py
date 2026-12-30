@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 
 from nexus_exchange.council_overview import CouncilOverview, overview_values
 
@@ -13,7 +14,7 @@ def sample():
     }
 
 
-class CouncilOverviewTests(unittest.TestCase):
+class CouncilOverviewTests(NativeTkCase):
     def test_counts_and_hold_never_imply_authority(self):
         values = overview_values(sample())
         self.assertEqual(values, ("2 fit / 1 fail / 2 unresolved", "3/17 noted; 4 unknown",

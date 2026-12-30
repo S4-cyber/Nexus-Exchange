@@ -3,13 +3,13 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 import tkinter as tk
 from tkinter import messagebox, ttk
-import unittest
+from tk_case import NativeTkCase
 from unittest.mock import patch
 
 from nexus_exchange.atlas_sec_controls import SecEvidenceControls
 
 
-class SecNativeControlsTests(unittest.TestCase):
+class SecNativeControlsTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()

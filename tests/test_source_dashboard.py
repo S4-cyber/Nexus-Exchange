@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 from hashlib import sha256
 
 from nexus_exchange.source_dashboard import project_sources, latest_source_stages, source_status_hint
@@ -65,7 +66,7 @@ class SourceDashboardTests(unittest.TestCase):
         self.assertFalse(any(groups.values()))
 
 
-class NativeSourceDashboardTests(unittest.TestCase):
+class NativeSourceDashboardTests(NativeTkCase):
     def setUp(self):
         import tkinter as tk
         from nexus_exchange.activity_panel import ActivityPanel

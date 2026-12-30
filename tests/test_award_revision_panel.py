@@ -2,6 +2,7 @@
 import hashlib
 import json
 import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock
 import tkinter as tk
 from tkinter import ttk
@@ -68,7 +69,7 @@ class ProjectionTests(unittest.TestCase):
             revision_text(changed, PLAN, AWARD)
 
 
-class WidgetTests(unittest.TestCase):
+class WidgetTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()

@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 
 from nexus_exchange.neon_visuals import (
     BLACK, PANEL, GREEN, PURPLE, EDGE, TILE_STYLE, contrast_ratio,
@@ -14,7 +15,7 @@ class NeonPaletteTests(unittest.TestCase):
             self.assertGreaterEqual(contrast_ratio(EDGE, background), 3.0)
 
 
-class NativeNeonTests(unittest.TestCase):
+class NativeNeonTests(NativeTkCase):
     def setUp(self):
         import tkinter as tk
         from tkinter import ttk

@@ -267,7 +267,7 @@ class StarRail:
         self.canvas=tk.Canvas(window,background=BLACK,highlightthickness=0,borderwidth=0,
                               width=16 if orientation!="top" else 1,
                               height=15 if orientation=="top" else 1,takefocus=False)
-        self.stars=[]
+        self.stars: list[tuple[int, float, float, float, float, float]] = []
         rng=random.Random(seed)
         for i in range(count):
             x,y=rng.random(),rng.random()
@@ -276,7 +276,7 @@ class StarRail:
             dy=(0.0009+rng.random()*0.002) if orientation=="top" else 0.0006+rng.random()*0.002
             item=self.canvas.create_oval(0,0,1,1,outline="",
                 fill=rng.choice(("#d4e5e1","#8eeac1","#8e6bbf","#589a74")),tags=("star",))
-            self.stars.append([item,x,y,dx,dy,radius])
+            self.stars.append((item,x,y,dx,dy,radius))
         self.canvas.bind("<Configure>",self.resize,add="+")
         self.resize()
 
@@ -287,16 +287,16 @@ class StarRail:
         if self.orientation=="top":
             corner=min(110,w*.23)
             for y,color,width in ((h-2,PURPLE_DARK,5),(h-3,PURPLE,2)):
-                c.create_line(0,0,corner,y,w-corner,y,w,0,fill=color,width=width,tags="trim")
+                top: list[float] = [0, 0, corner, y, w-corner, y, w, 0]
+                c.create_line(top,fill=color,width=width,tags="trim")
             c.create_line(corner+10,h-8,w-corner-10,h-8,fill=GREEN,width=1,tags="trim")
         else:
             inside=w-2 if self.orientation=="left" else 2
             outside=2 if self.orientation=="left" else w-2
             bend=min(42,h*.12)
-            c.create_line(outside,0,inside,bend,inside,h-bend,outside,h,
-                          fill=PURPLE_DARK,width=4,tags="trim")
-            c.create_line(outside,0,inside,bend,inside,h-bend,outside,h,
-                          fill=PURPLE,width=2,tags="trim")
+            side: list[float] = [outside, 0, inside, bend, inside, h-bend, outside, h]
+            c.create_line(side,fill=PURPLE_DARK,width=4,tags="trim")
+            c.create_line(side,fill=PURPLE,width=2,tags="trim")
             c.create_line(outside,bend,outside,h-bend,fill=GREEN,width=1,tags="trim")
         self.paint()
         c.tag_raise("trim")
@@ -307,8 +307,9 @@ class StarRail:
             self.canvas.coords(item,x*w-r,y*h-r,x*w+r,y*h+r)
 
     def advance(self):
-        for star in self.stars:
-            star[1],star[2]=drift(star[1],star[2],star[3],star[4])
+        for index, (item, x, y, dx, dy, radius) in enumerate(self.stars):
+            x, y = drift(x, y, dx, dy)
+            self.stars[index] = (item, x, y, dx, dy, radius)
         self.paint()
 
 
@@ -407,7 +408,6 @@ class Cockpit:
         self.active=None
         self.timer=None
         self.closed=False
-        self.help=tk.StringVar(master=window,value=IDLE_HELP)
         self.rails=[StarRail(window,"top",42,11),StarRail(window,"left",18,23),StarRail(window,"right",18,37)]
         self.rails[0].canvas.pack(side="top",fill="x")
         self.rails[1].canvas.pack(side="left",fill="y")
@@ -416,7 +416,9 @@ class Cockpit:
         self.safety=ttk.Frame(window) if command_deck else None
         if self.safety is not None:
             self.safety.pack(side="top",fill="x",padx=6,pady=(3,4))
-        self.help_label=tk.Label(window,textvariable=self.help,background=PANEL,foreground=MUTED,
+        # The label owns this text. A separate StringVar can outlive a
+        # destroyed toplevel and run its Tcl finalizer on a worker thread.
+        self.help_label=tk.Label(window,text=IDLE_HELP,background=PANEL,foreground=MUTED,
                                  anchor="w",justify="left",font=FONT,padx=8,pady=2,wraplength=640)
         self.help_label.pack(side="top",fill="x",padx=6,pady=(0,4))
         self.help_label.bind("<Configure>",self._wrap,add="+")
@@ -463,12 +465,12 @@ class Cockpit:
             return
         if message is not None:
             self.active=widget
-            self.help.set(message)
+            self.help_label.configure(text=message)
 
     def _leave(self,event):
         if getattr(event,"widget",None)==self.active:
             self.active=None
-            self.help.set(IDLE_HELP)
+            self.help_label.configure(text=IDLE_HELP)
 
     def _tick(self):
         self.timer=None
@@ -505,7 +507,7 @@ def smoke_cockpit(root,halt_button):
         raise RuntimeError("emergency halt must remain outside the scrolling dashboard")
     original=str(halt_button.cget("state"))
     chrome.show(halt_button)
-    if chrome.help.get()!=HELPS["emergency halt"] or str(halt_button.cget("state"))!=original:
+    if chrome.help_label.cget("text")!=HELPS["emergency halt"] or str(halt_button.cget("state"))!=original:
         raise RuntimeError("cockpit emergency help changed control state")
     style=ttk.Style(root)
     if (style.lookup("TButton","foreground")!=GREEN
@@ -538,11 +540,11 @@ def smoke_cockpit(root,halt_button):
         if sub.motion is not chrome.motion or sub.help_label.pack_info()["side"]!="top":
             raise RuntimeError("cockpit child or top help strip missing")
         sub.show(button)
-        if sub.help.get()!=HELPS["export new csv"]:
+        if sub.help_label.cget("text")!=HELPS["export new csv"]:
             raise RuntimeError("cockpit child help missing")
         if child.winfo_viewable():
             button.event_generate("<Enter>",when="now")
-            if sub.help.get()!=HELPS["export new csv"]:
+            if sub.help_label.cget("text")!=HELPS["export new csv"]:
                 raise RuntimeError("cockpit hover binding failed")
         before=tuple(sub.rails[0].stars[0][1:3])
         sub.rails[0].advance()
@@ -557,4 +559,4 @@ def smoke_cockpit(root,halt_button):
     if not sub.closed or sub.timer is not None or not sub.viewport.closed or sub.viewport.pending is not None:
         raise RuntimeError("cockpit timer not cleaned up")
     chrome.active=None
-    chrome.help.set(IDLE_HELP)
+    chrome.help_label.configure(text=IDLE_HELP)

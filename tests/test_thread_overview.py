@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 
 from nexus_exchange.thread_overview import thread_values, ThreadOverview
 
@@ -8,7 +9,7 @@ def snapshot(*kinds):
             'delivery_verified': False, 'reply_authenticated': False, 'commitment_enabled': False}
 
 
-class ThreadOverviewTests(unittest.TestCase):
+class ThreadOverviewTests(NativeTkCase):
     def test_absent_is_not_empty(self):
         self.assertEqual(thread_values(None), ('No saved thread', '—', '—', '—'))
         self.assertEqual(thread_values(snapshot()), ('0', '0', '0', 'No simulated reply'))

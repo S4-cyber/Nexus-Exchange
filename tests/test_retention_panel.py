@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock
 
 from nexus_exchange.retention_panel import RetentionSelection, UNAVAILABLE, APPLY_UNCERTAIN
@@ -95,7 +96,7 @@ class RetentionSelectionTests(unittest.TestCase):
         self.assertEqual(self.apply.call_args.kwargs['expected_plan_sha256'], 'b'*64)
 
 
-class RetentionWidgetTests(unittest.TestCase):
+class RetentionWidgetTests(NativeTkCase):
     def test_explicit_widget_sequence(self):
         import tkinter as tk
         from tkinter import ttk

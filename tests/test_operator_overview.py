@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 from copy import deepcopy
 
 from nexus_exchange.operator_overview import history_values, OperatorOverview
@@ -14,7 +15,7 @@ def row(key, *, ack=None, pinned=True):
             'supplier_scope_pinned': pinned}
 
 
-class OperatorOverviewTests(unittest.TestCase):
+class OperatorOverviewTests(NativeTkCase):
     def test_counts_only_displayed_rows_and_marks_truncation(self):
         result = history(row('a'), row('b', ack='timestamp'), row('c', pinned=False), truncated=True)
         before = deepcopy(result)

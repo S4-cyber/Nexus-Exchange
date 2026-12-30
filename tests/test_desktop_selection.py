@@ -1,12 +1,12 @@
 """No implicit selection or fallback to the last item on either supported Tk series."""
 from tkinter import TclError, Tk, ttk
-import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock
 
 from nexus_exchange.desktop_selection import selection_index
 
 
-class SelectionIndexTests(unittest.TestCase):
+class SelectionIndexTests(NativeTkCase):
     def test_normalizes_only_the_native_empty_result(self):
         widget = Mock()
         widget.tk.getint.side_effect = int

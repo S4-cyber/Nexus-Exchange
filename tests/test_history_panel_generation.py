@@ -1,7 +1,7 @@
 """Real Tk owner-thread negative controls; no actual vault or data deletion."""
 import tkinter as tk
 from tkinter import ttk
-import unittest
+from tk_case import NativeTkCase
 
 from nexus_exchange.history_panel import INITIAL, install
 
@@ -16,7 +16,7 @@ def report():
         snapshot_verified=False, external_authority=False, execution_eligible=False)
 
 
-class HistoryGenerationTests(unittest.TestCase):
+class HistoryGenerationTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()

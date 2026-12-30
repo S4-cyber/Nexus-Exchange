@@ -1,13 +1,13 @@
 import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
-import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock
 
 from nexus_exchange.atlas_retention_controls import RetentionControls
 
 
-class RetentionControlsTests(unittest.TestCase):
+class RetentionControlsTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()

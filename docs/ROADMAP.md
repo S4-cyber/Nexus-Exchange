@@ -3507,3 +3507,20 @@ With a graphical session, run
 A focused run across 14 desktop test modules passed 89 tests on each Tk
 series, with one Windows DPAPI skip per run. Native Windows verification and
 independent review are still pending. No additional commercial authority.
+
+### Tk window lifetime and worker test isolation
+
+A graphical run after the selection checkpoint exposed an exception in a
+discarded Tk variable even though the source GUI diagnostic exited zero. A
+Python 3.13 discovery run also aborted when a worker collected a discarded
+Tcl interpreter. The child help label now owns its text directly, with the
+GUI assertions reading the actual widget. The test in `tests/test_cockpit.py`
+checks that closing the child leaves no extra Python-managed Tcl variable.
+Native widget tests in `tests/tk_case.py` collect discarded callback cycles
+on the creating thread at class teardown. Application garbage collection
+settings and worker timeouts are unchanged.
+
+With a display, exercise native controls followed by
+`tests/test_history_reservation.py` in one process. Keep full discovery and
+source and frozen GUI self-tests. Check stderr for Tk callback or finalizer
+errors even after a zero exit. No Windows sign-off is implied.

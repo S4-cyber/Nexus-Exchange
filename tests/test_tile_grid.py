@@ -1,4 +1,5 @@
 import unittest
+from tk_case import NativeTkCase
 from nexus_exchange.tile_grid import AdaptiveTileGrid, column_count
 
 
@@ -12,7 +13,7 @@ class ColumnCountTests(unittest.TestCase):
         self.assertEqual(column_count(2000, 240, 0), 0)
 
 
-class NativeTileGridTests(unittest.TestCase):
+class NativeTileGridTests(NativeTkCase):
     def setUp(self):
         import tkinter as tk
         from tkinter import ttk

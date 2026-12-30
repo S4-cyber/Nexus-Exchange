@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock, patch, sentinel
 import tkinter as tk
 from tkinter import ttk
@@ -99,7 +100,7 @@ class CandidateTests(unittest.TestCase):
         self.join.assert_not_called()
 
 
-class CandidateControlsTests(unittest.TestCase):
+class CandidateControlsTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()

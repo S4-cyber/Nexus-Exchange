@@ -3,6 +3,7 @@ from datetime import timedelta
 import os
 import tempfile
 import unittest
+from tk_case import NativeTkCase
 from unittest.mock import Mock
 
 import tkinter as tk
@@ -39,7 +40,7 @@ class HistoryAdmissionTests(unittest.TestCase):
         self.assertEqual(inspect_text(lambda **kw: report(), busy, AWARD), UNAVAILABLE)
 
 
-class HistoryPanelWidgetTests(unittest.TestCase):
+class HistoryPanelWidgetTests(NativeTkCase):
     def setUp(self):
         try:
             self.root = tk.Tk()
