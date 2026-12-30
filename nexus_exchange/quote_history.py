@@ -4,9 +4,10 @@ from datetime import datetime, timedelta
 import hashlib
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import tempfile
 
+from .windows_names import reserved_component
 from .operator_drafts import MAX_ITEMS, _digest, _hash, _json, _scheme, _shape, _stored_stamp, _text
 from .quote_comparison import MAX_QUOTES, MAX_CENTS, _FLAGS, _integer
 from .evidence import parse_reference
@@ -60,8 +61,7 @@ def publish_receipt(path, receipt, *, permit):
             or raw.startswith(("//", "\\\\")) or any(ord(c) < 32 for c in raw)):
         raise ValueError("select an absolute local JSON path")
     target = Path(raw)
-    if (target.suffix.lower() != ".json" or ".." in target.parts or ":" in target.name
-            or PureWindowsPath(target.name).is_reserved()
+    if (target.suffix.lower() != ".json" or ".." in target.parts or reserved_component(target.name)
             or target.parent.resolve(strict=True) != target.parent):
         raise ValueError("select a new JSON file in an existing direct directory")
     data = (_json(receipt) + "\n").encode("ascii")
@@ -127,7 +127,9 @@ def inspect_receipt(data):
     if type(rows) is not list or not 2 <= len(rows) <= MAX_QUOTES:
         raise ValueError("invalid historical quotation count")
     parties, references, lengths = set(), set(), set()
-    identities = {key: set() for key in ("draft_id", "recipient_id", "thread_id", "reply_sha256")}
+    identities: dict[str, set[str]] = {
+        key: set() for key in ("draft_id", "recipient_id", "thread_id", "reply_sha256")
+    }
     for row in rows:
         _shape(row, _ROW_FIELDS)
         for key, seen in identities.items():

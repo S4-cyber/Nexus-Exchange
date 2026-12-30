@@ -1,4 +1,5 @@
 import copy
+from contextlib import closing
 import unittest
 from datetime import timedelta
 from unittest.mock import patch
@@ -347,7 +348,7 @@ class SimulatedReceivablesTests(unittest.TestCase):
         original=self.create()
         key=original["invoice"]["invoice_id"]
         # Owned fixture: intentionally omit unique constraints.
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript("CREATE TABLE copied AS SELECT * FROM sim_invoices_v1;"
                              "INSERT INTO copied SELECT * FROM sim_invoices_v1;"
                              "DROP TABLE sim_invoices_v1;"
@@ -362,7 +363,7 @@ class SimulatedReceivablesTests(unittest.TestCase):
                 store.create(original["invoice"],now=self.now,confirmed=True,halted=False)
         # A distinct invoice ID for the same plan must not make the original
         # individually selectable. This is a corruption fixture, not a valid invoice.
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE sim_invoices_v1 SET invoice_id=? WHERE rowid=(SELECT MAX(rowid) FROM sim_invoices_v1)",("0"*64,))
         with InvoiceStore(self.path,existing_only=True,read_only=True) as store:
             with self.assertRaisesRegex(ValueError,"ambiguous"):

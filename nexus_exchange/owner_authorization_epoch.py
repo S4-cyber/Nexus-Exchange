@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 import stat
+from .windows_names import reserved_component
 
 _MAX = 1_000_000_000
 _MAX_LOGIN_CLAIMS = 1024
@@ -41,11 +42,7 @@ def _check_windows_storage_name(path):
     if re.fullmatch(r'[A-Za-z]:\\', path.anchor) is None:
         raise PermissionError(_DENIED)
     for part in path.parts[1:]:
-        stem = part.partition('.')[0].rstrip(' ').upper()
-        if (part.startswith(' ') or part.endswith(('.', ' '))
-                or any(ord(c) < 32 or c in '<>:"|?*' for c in part)
-                or stem in ('CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$')
-                or re.fullmatch(r'(COM|LPT)[1-9\u00b9\u00b2\u00b3]', stem)):
+        if part.startswith(' ') or reserved_component(part):
             raise PermissionError(_DENIED)
 
 

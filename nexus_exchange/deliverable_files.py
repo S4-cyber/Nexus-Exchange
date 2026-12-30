@@ -14,6 +14,7 @@ from .digital_deliverable import (
 )
 from .evidence import _identity,_same_file
 from .lead_store import _digest,_json
+from .windows_names import reserved_component
 
 _CHUNK=64*1024
 
@@ -31,7 +32,7 @@ def _path(value,*,source_format=CSV_SOURCE):
         if path.suffix.lower()!=suffix or ".." in path.parts:
             raise ValueError()
         # Deny Windows alternate data streams/device names.
-        if os.name=="nt" and (":" in path.name or path.is_reserved()):
+        if os.name=="nt" and reserved_component(path.name):
             raise ValueError()
         return path
     except (ValueError,TypeError,OverflowError):

@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -214,7 +215,7 @@ class ObligationTests(unittest.TestCase):
         import sqlite3
         record=self.register()
         # Owned fixture: deliberately reconstruct without the primary key.
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("CREATE TABLE copied AS SELECT * FROM csv_obligations_v1;"
                              "INSERT INTO copied SELECT * FROM csv_obligations_v1;"
                              "DROP TABLE csv_obligations_v1;"

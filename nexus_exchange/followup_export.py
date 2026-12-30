@@ -1,7 +1,8 @@
 """Exclusive, bounded local text export; no registration or transmission."""
 import hashlib
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+from .windows_names import reserved_component
 
 MAX_EXPORT_BYTES = 16 * 1024
 
@@ -18,9 +19,7 @@ def write_reviewed_text(path, body, *, permit):
     if type(raw) is not str or not os.path.isabs(raw) or raw.startswith(('//', '\\\\')):
         raise ValueError('select an absolute local text file')
     target = Path(raw)
-    if (target.suffix.lower() != '.txt' or ':' in target.name or
-            PureWindowsPath(target.name).is_reserved() or
-            any(ord(c) < 32 for c in target.name) or
+    if (target.suffix.lower() != '.txt' or reserved_component(target.name) or
             target.parent.resolve(strict=True) != target.parent):
         raise ValueError('select a new text file in an existing direct directory')
     if type(body) is not str or not body.startswith('LOCAL FOLLOW-UP DRAFT — DO NOT SEND\n'):

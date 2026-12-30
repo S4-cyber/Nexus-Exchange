@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 
 from .runtime_guard import _lock, MAX_REVISION, RuntimeGuard
 from .event_store import read_projection
+from .windows_names import reserved_component
 from .opportunity_archive import validate_observation_snapshot
 from .advisory_attempts import validate_ledger_snapshot
 from .quote_history_store import (DB_NAME as QUOTE_HISTORY_DB, MAX_DB_BYTES as MAX_QUOTE_HISTORY_DB_BYTES,
@@ -86,8 +87,7 @@ def _path(value):
                 or raw.startswith(("//","\\\\")) or ".." in Path(raw).parts):
             raise ValueError()
         path=Path(raw)
-        if os.name=="nt" and any(":" in part or Path(part).is_reserved()
-                                  for part in path.parts[1:]):
+        if os.name=="nt" and any(reserved_component(part) for part in path.parts[1:]):
             raise ValueError()
         # Resolve the existing parent but deny final links. This is not
         # protection from malicious ancestor swaps or mapped network drives.
@@ -403,7 +403,7 @@ def create_backup(source,destination,*,confirmed=None,build_id=None):
         lock=_lock(source/LOCK)
     except OSError:
         raise PermissionError("close application before backup") from None
-    created=[]
+    created: list[Path]=[]
     try:
         names=_scan(source,include_report=include_report)
         state=_database(source/REQUIRED,REQUIRED)
@@ -453,7 +453,7 @@ def restore_backup(source,destination,*,confirmed=None,expected_manifest_sha256=
     manifest=(verify_backup(source) if pin is None else
               verify_backup(source,expected_manifest_sha256=pin))
     destination.mkdir(mode=0o700)
-    created=[]
+    created: list[Path]=[]
     try:
         for row in manifest["files"]:
             target=destination/row["name"]
