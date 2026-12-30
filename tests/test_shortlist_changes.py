@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from nexus_exchange import engagement
+from nexus_exchange.canada_search import notice_url
 from nexus_exchange.activity_feed import finding_key, with_shortlist
 from nexus_exchange.cycle_history import KEEP_CYCLES, CycleHistory, latest
 from nexus_exchange.cycle_journal import comparison
@@ -51,6 +52,98 @@ class ShortlistChangeTests(unittest.TestCase):
             archive = CycleHistory(db)
             prior_key = archive.earlier(selected)[0][0]
             return comparison(selected, archive.read(prior_key), read_projection(db)["history"])
+
+    def seed_archive(self, count):
+        """Higher-ranked, more recently retrieved editions absent from this cycle."""
+        self.now += timedelta(minutes=5)
+        report = self.data["canada"]
+        with LeadStore(self.directory / "scout-leads.sqlite3") as store:
+            for start in range(0, count, 60):
+                batch = []
+                for n in range(start, min(count, start + 60)):
+                    key = f"cb-saved-{n}"
+                    batch.append(dict(report["leads"][0], notice_id=key, source_url=notice_url(key),
+                                      title=f"Software and digital services CSV sorting {n}",
+                                      retrieved_at=self.now.isoformat()))
+                inserted = store.record(dict(report, returned=len(batch), leads=batch),
+                                        now=self.now, halted=False)
+                self.assertEqual(inserted, len(batch))
+
+    def check_returned_before_archive(self, brief):
+        rows = brief["shortlist"]
+        self.assertEqual(len(rows), 15)
+        self.assertEqual(rows[0]["notice_id"], "cb-1")
+        self.assertIs(rows[0]["observed_this_cycle"], True)
+        self.assertIn("Next check", rows[0]["next_step"])
+        self.assertTrue(all(row["observed_this_cycle"] is False for row in rows[1:]))
+        self.assertTrue(all("Recheck the source" in row["next_step"] for row in rows[1:]))
+        self.assertEqual(brief["external_actions"], 0)
+        self.assertEqual(latest(self.directory), brief)
+        with LeadStore.open_read_only(self.directory / "scout-leads.sqlite3") as store:
+            # The normal historical projection stays newest first and bounded.
+            history = store.browse(now=self.now, halted=False)
+            self.assertEqual((history["matched"], history["returned"]), (107, 100))
+            self.assertNotIn("cb-1", [item["notice_id"] for item in history["leads"]])
+
+    def test_exact_return_survives_both_cutoffs_in_unprofiled_cycle(self):
+        self.failed.add("uk_tender")
+        self.seed_archive(106)
+        self.check_returned_before_archive(self.cycle())
+        self.check_returned_before_archive(self.cycle())  # matching duplicate, zero new rows
+
+    def test_profiled_cycle_prioritizes_current_held_row_without_relaxing_hold(self):
+        self.seed_archive(106)
+        self.data["canada"]["leads"][0]["earliest_deadline_date"] = self.now.date().isoformat()
+        with ProfileStore(self.directory / "owner-profile.sqlite3") as profiles:
+            profiles.save(profile(sources=["canada"]), halted=False)
+        brief = engagement.cycle(self.directory, lambda: False, lambda _: None, starter=True,
+                                 starter_fetch=lambda *a, **kw: self.data["canada"], clock=lambda: self.now)
+        self.check_returned_before_archive(brief)
+        row = brief["shortlist"][0]
+        self.assertEqual(row["review"], "SOURCE_REVIEW_REQUIRED")
+        self.assertIn("today or earlier", row["next_step"])
+        self.assertIn("reopening or extension", row["next_step"])
+        self.assertIn("today or earlier", str(with_shortlist([], brief)))
+        self.assertIn("today or earlier", engagement.brief_text(brief))
+
+    def test_stale_archive_offers_revalidation_instead_of_task_preparation(self):
+        self.data["canada"]["leads"][0].update(title="Digital services CSV sorting",
+                                               earliest_deadline_date=None)
+        self.cycle()
+        self.now += timedelta(hours=25)
+        self.failed.add("canada")
+        brief = self.cycle()
+        row, = [entry for entry in brief["shortlist"] if entry["source"] == "canada"]
+        self.assertIs(row["observed_this_cycle"], False)
+        self.assertEqual(row["review"], "SOURCE_HELD")
+        self.assertIn("over 24 hours old", row["next_step"])
+        self.assertIn("fresh, complete source record", row["next_step"])
+        self.assertIn("Recheck the source", row["next_step"])
+        self.assertIn("Review changed (", self.summary())
+        self.assertEqual(brief["external_actions"], 0)
+
+    def test_cycle_groups_keep_profile_scope_and_existing_order_within_group(self):
+        self.seed_archive(16)
+        path = self.directory / "scout-leads.sqlite3"
+        report = self.data["canada"]
+        plain = report["leads"][0]
+        hinted = dict(plain, notice_id="cb-2", source_url=notice_url("cb-2"),
+                      title="Software CSV sorting")
+        held = dict(hinted, notice_id="cb-3", source_url=notice_url("cb-3"),
+                    earliest_deadline_date=self.now.date().isoformat())
+        with LeadStore(path) as store:
+            _, returned = store.record(dict(report, returned=3, leads=[held, plain, hinted]),
+                                       now=self.now, halted=False, with_observations=True)
+            _, other = store.record(self.data["uk_tender"], now=self.now, halted=False,
+                                    with_observations=True)
+        selected = profile(sources=["canada"])
+        rows = engagement.compile_brief(path, selected, None, self.now, lambda: False,
+                                        observations=returned | other)
+        self.assertEqual([r["notice_id"] for r in rows[:3]], ["cb-2", "cb-1", "cb-3"])
+        self.assertTrue(all(r["source"] == "canada" for r in rows))
+        self.assertEqual([r["observed_this_cycle"] for r in rows], [True]*3 + [False]*12)
+        self.assertEqual(rows[2]["review"], "SOURCE_REVIEW_REQUIRED")
+        self.assertEqual(len(rows), 15)
 
     def test_duplicates_are_returned_but_failed_source_is_archive_only(self):
         one = self.cycle()

@@ -17,6 +17,7 @@ from .engagement_files import run_files
 from .lead_store import ArchiveCapacityError, LeadStore, SOURCES, MAX_BATCH
 from .operator_capabilities import assess_lead, CSV_ID, JSON_ID, PROFILE_ID, RECONCILE_ID
 from .review_ranking import RankingStore
+from .research_queue import next_check
 from .scout_discovery import (build_plan, execute_discovery, load_profile, NoSavedProfile,
                               READY, SOURCE_LABELS)
 
@@ -230,13 +231,34 @@ def _shortlist_next_step(review, capability):
     return capability["review_tasks"][0]
 
 
+def _cycle_review(row, key, observation, batch, blockers):
+    """Explain holds from the same snapshot that determined the review tier."""
+    bind_observation(row, key, observation, batch)
+    notes = []
+    if not row["observed_this_cycle"]:
+        notes.append("Recheck the source before using this archived version.")
+    if "OBSERVATION_IN_FUTURE" in blockers:
+        notes.append("The retrieval time is in the future. Check the clock.")
+    elif "OBSERVATION_STALE" in blockers:
+        notes.append("This observation is over 24 hours old.")
+    if "REPORTED_DEADLINE_PASSED" in blockers:
+        notes.append("The reported closing time has passed.")
+    elif "REPORTED_DEADLINE_DATE_PASSED_OR_TODAY" in blockers:
+        notes.append("The reported closing date is today or earlier.")
+    notes.append(next_check(blockers))
+    if row["observed_this_cycle"]:
+        notes.append(row["next_step"])
+    row["next_step"] = " ".join(notes)
+
+
 def compile_brief(path, profile, bank, now, stopped, *, observations=None):
     ensure_active(stopped)
+    batch = None if observations is None else frozenset(observations)
     if profile is not None:
         effective = dict(profile, budget=format(planning_limit(profile, bank, now.timestamp()), ".2f"))
         with RankingStore(path) as store:
             ranks = store.rank_review(profile=effective, now=now, halted=False,
-                                      operator_focus=True, limit=15)
+                                      operator_focus=True, limit=15, cycle_observations=batch)
         ensure_active(stopped)
         rows = []
         for row in ranks["rows"]:
@@ -251,13 +273,13 @@ def compile_brief(path, profile, bank, now, stopped, *, observations=None):
             rows.append(dict(title=row["title"], source=row["source"], notice_id=row["notice_id"],
                 url=row["source_url"], review=review,
                 next_step=_shortlist_next_step(review, capability)))
-            if observations is not None:
+            if batch is not None:
                 context = row["context"]
-                bind_observation(rows[-1], context["lead_key"], context, observations)
+                _cycle_review(rows[-1], context["lead_key"], context, batch, row["source_blockers"])
         ensure_active(stopped)
         return rows
     with LeadStore(path) as store:
-        leads = store.browse(now=now, halted=False, limit=100)["leads"]
+        leads = store.browse(now=now, halted=False, limit=100, cycle_observations=batch)["leads"]
     ensure_active(stopped)
     rows = []
     for lead in leads:
@@ -265,10 +287,10 @@ def compile_brief(path, profile, bank, now, stopped, *, observations=None):
         fit = assess_lead(lead, source_hold=None, halted=False)
         rows.append(dict(title=lead["title"], source=lead["source"], notice_id=lead["notice_id"], url=lead["source_url"],
                          review=fit["state"], next_step=_shortlist_next_step(fit["state"], fit)))
-        if observations is not None:
-            bind_observation(rows[-1], lead["key"], lead, observations)
+        if batch is not None:
+            _cycle_review(rows[-1], lead["key"], lead, batch, lead["blockers"])
     order = ("IMPLEMENTED_TITLE_HINT_ONLY", "NO_IMPLEMENTED_TITLE_HINT", "SOURCE_HELD")
-    rows.sort(key=lambda r: order.index(r["review"]))
+    rows.sort(key=lambda r: (r.get("observed_this_cycle") is False, order.index(r["review"])))
     ensure_active(stopped)
     return rows[:15]
 

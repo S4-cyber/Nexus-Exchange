@@ -55,7 +55,8 @@ def _sort_key(row):
 
 
 class RankingStore(ScenarioStore):
-    def rank_review(self,*,profile,now,source=None,query="",limit=25,scan_limit=100,operator_focus=False,halted=None):
+    def rank_review(self,*,profile,now,source=None,query="",limit=25,scan_limit=100,
+                    operator_focus=False,halted=None,cycle_observations=None):
         """Rank a bounded window selected by existing profile/history ordering.
 
         All returned rows are for research only. A truncated scan never claims
@@ -74,10 +75,13 @@ class RankingStore(ScenarioStore):
         self.db.execute("BEGIN")
         try:
             history=self.browse(now=now,profile=profile,source=source,query=query,
-                                limit=scan_limit,halted=halted)
+                                limit=scan_limit,halted=halted,cycle_observations=cycle_observations)
             rows=[]
             for lead in history["leads"]:
-                rows.append(self._rank_row(lead,profile,now,halted))
+                row=self._rank_row(lead,profile,now,halted)
+                if cycle_observations is not None:
+                    row["source_blockers"]=tuple(lead["blockers"])
+                rows.append(row)
             # Optional hint-first ordering only within existing review tier.
             # Source holds and adverse financial tiers retain precedence.
             if operator_focus:
@@ -85,6 +89,11 @@ class RankingStore(ScenarioStore):
                     row["operator_capability"]["review_priority"],*_sort_key(row)[1:]))
             else:
                 rows.sort(key=_sort_key)
+            if cycle_observations is not None:
+                # Keep every review tier and its ordering within each group.
+                # A recent hold stays a hold even when shown before older work.
+                rows.sort(key=lambda row: (row["source"],row["context"]["lead_key"],
+                          row["context"]["observation_sha256"]) not in cycle_observations)
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:

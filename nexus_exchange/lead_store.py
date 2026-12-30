@@ -345,11 +345,14 @@ class LeadStore:
         from .discovery_history import read_history
         return read_history(self.db,now=now,limit=limit,halted=halted)
 
-    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,process_id=None,halted=None):
+    def browse(self,*,now,source=None,query="",limit=100,profile=None,lead_key=None,process_id=None,
+               halted=None,cycle_observations=None):
         """Project latest saved notices; optionally scope to one UK provider/OCID.
 
         A scoped result is never an exhaustive or compiled process history.
-        All stored observations are still validated before filtering.
+        All stored observations are still validated before filtering. A cycle
+        brief groups its exact returns before archive entries in the bounded
+        window. The ordinary historical view has no cycle preference.
         """
         _permit(halted)
         now=_now(now)
@@ -364,6 +367,9 @@ class LeadStore:
             raise ValueError("invalid search query")
         if type(limit) is not int or not 1<=limit<=100:
             raise ValueError("invalid output limit")
+        if cycle_observations is not None and (type(cycle_observations) is not frozenset
+                or len(cycle_observations)>MAX_ROWS):
+            raise ValueError("invalid cycle observations")
         # The storage cap also bounds validation and latest-per-identity projection.
         # Stream the bounded snapshot instead of retaining all encoded payloads.
         # Validate every row, including rows outside the requested output filter.
@@ -440,6 +446,13 @@ class LeadStore:
                 todo=[dict(key=k,instruction=t,status="needs independent evidence") for k,t in (CONTRACTOR_TASKS if p["source"]=="usaspending" else CHECKS)]))
         if profile is not None:
             output=rank_history(profile,output)
+        if cycle_observations is not None:
+            # Partition after latest-version selection and cross-record checks.
+            # An old edition returned again cannot refresh a newer saved one.
+            if profile is not None:
+                output=[row for row in output if row["source"] in profile["sources"]]
+            output.sort(key=lambda row: (row["source"],row["key"],row["observation_sha256"])
+                        not in cycle_observations)
         result=dict(format="nexus-scout-history-v1",scope="Historical source observations; no current eligibility or authority",
             evaluated_at=now.isoformat(),source_filter=source,profile_revision=profile_revision(profile) if profile is not None else None,
             matched=len(output),returned=min(len(output),limit),
