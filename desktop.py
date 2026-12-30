@@ -19,7 +19,7 @@ from nexus_exchange.accounts_panel import install as install_accounts
 from nexus_exchange.licensing_panel import install as install_licensing
 from nexus_exchange.sam_accounting_panel import install as install_sam_accounting
 from nexus_exchange.history_panel import install as install_history_panel
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from functools import partial
 from uuid import uuid4
@@ -43,7 +43,7 @@ from nexus_exchange.pipeline import evaluate_snapshots
 from nexus_exchange.local_import import evaluate_file
 from nexus_exchange.scenario_import import evaluate_scenario, prepare_scenario_file, inspect_scenario_files
 from nexus_exchange.prepared_manifest import export_prepared_manifest
-from nexus_exchange.trade_registry import catalog, official_url, readiness, source_tasks, KINDS
+from nexus_exchange.trade_registry import TradeSource, catalog, official_url, readiness, source_tasks, KINDS
 from nexus_exchange.trade_routes import ROUTES, route_assessment
 from nexus_exchange.revenue_pathways import Mode, SOURCES, CHECKS, plan_lead, source_url
 from nexus_exchange.sam_search import Query, search as search_sam, SearchError, notice_url
@@ -216,14 +216,14 @@ def main(*, data_directory=None, gui_smoke=False):
         root.mainloop()
         return
     executor = ThreadPoolExecutor(max_workers=1)
-    future = None
+    future: Future | None = None
     engaged = False
     cycle_maintenance = False
     cycle_timer = CycleTimer(root.after, root.after_cancel)
     next_due = None
     activity_tick = None
-    updates = SimpleQueue()
-    scenario_report = None
+    updates: SimpleQueue[str] = SimpleQueue()
+    scenario_report: dict | None = None
     latest_results_window = None
     def other_busy():
         return (future is not None or stop.browser_process_pending()
@@ -375,17 +375,19 @@ def main(*, data_directory=None, gui_smoke=False):
         output.insert("end", f"Running {target}…")
         output.configure(state="disabled")
         future = executor.submit(worker, work, target, scenario,discovery)
-        poll()
-    def poll():
+        poll(future)
+    def poll(pending: Future):
         nonlocal future, scenario_report, latest_results_window
+        if pending is not future:
+            return
         refresh()
-        if not future.done():
-            root.after(100,poll)
+        if not pending.done():
+            root.after(100, poll, pending)
             return
         output.configure(state="normal")
         output.delete("1.0","end")
         try:
-            result = future.result()
+            result = pending.result()
             if stop.is_set():
                 output.insert("end","Research halted. Task output withheld; no automatic replay.")
                 return
@@ -897,7 +899,7 @@ def main(*, data_directory=None, gui_smoke=False):
         tree.pack(fill="x",padx=12,pady=6)
         details=ScrolledText(content,height=15,wrap="word",state="disabled")
         details.pack(fill="both",expand=True,padx=12,pady=8)
-        rows={}
+        rows: dict[str, TradeSource] = {}
         def write_details(value):
             details.configure(state="normal")
             details.delete("1.0","end")
@@ -1082,7 +1084,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 return
             base=simpledialog.askstring("Reference FX","Source currency: "+", ".join(c for c in CURRENCIES if c!="USD"),
                                         initialvalue="EUR",parent=window)
-            if base not in CURRENCIES or base=="USD":
+            if base is None or base not in CURRENCIES or base=="USD":
                 return
             amount=simpledialog.askstring("Reference FX","Hypothetical amount (decimal, no commas). Not sent to provider.",
                                            initialvalue="1000",parent=window)
@@ -1473,7 +1475,7 @@ def main(*, data_directory=None, gui_smoke=False):
         message=ttk.Label(content,wraplength=940,justify="left")
         message.pack(fill="x",padx=12,pady=6)
         data=None
-        tasks={}
+        tasks: dict[str, dict] = {}
         def select(event=None):
             selection=tree.selection()
             task=tasks.get(selection[0]) if selection else None
@@ -1679,7 +1681,7 @@ def main(*, data_directory=None, gui_smoke=False):
         details=ScrolledText(content,height=15,wrap="word",state="disabled")
         details.pack(fill="both",expand=True,padx=12,pady=8)
         report=None
-        rows={}
+        rows: dict[str, dict] = {}
         def write(value):
             details.configure(state="normal")
             details.delete("1.0","end")
@@ -1874,7 +1876,7 @@ def main(*, data_directory=None, gui_smoke=False):
             cycle_timer.schedule(1000, start_cycle)
             return
         next_due = None
-        kwargs = {"starter": True}
+        work = partial(engagement.cycle, directory, stop.is_set, updates.put, starter=True)
         if gui_smoke:
             def fixture_search(source, *args, **options):
                 if not release_search.wait(10):
@@ -1882,13 +1884,14 @@ def main(*, data_directory=None, gui_smoke=False):
                 fmt = {"uk_tender": "nexus-fts-research-v1", "canada": "nexus-canada-research-v1",
                        "ted": "nexus-ted-research-v1", "uk_contracts": "nexus-cf-research-v1"}[source]
                 return dict(format=fmt, returned=0, leads=[], truncated=False, page_sha256=["0"*64])
-            kwargs["starter_fetch"] = fixture_search
-            kwargs["default_search"] = fixture_search
-        future = executor.submit(engagement.cycle, directory, stop.is_set, updates.put, **kwargs)
-        root.after(100, poll_cycle)
+            work = partial(work, starter_fetch=fixture_search, default_search=fixture_search)
+        future = executor.submit(work)
+        root.after(100, poll_cycle, future)
 
-    def poll_cycle():
+    def poll_cycle(pending: Future):
         nonlocal future, next_due, latest_brief, cycle_maintenance
+        if pending is not future:
+            return
         while True:
             try:
                 stage = updates.get_nowait()
@@ -1896,11 +1899,11 @@ def main(*, data_directory=None, gui_smoke=False):
                 break
             if engaged:
                 cycle_status.configure(text=stage + "…")
-        if not future.done():
-            root.after(100, poll_cycle)
+        if not pending.done():
+            root.after(100, poll_cycle, pending)
             return
         try:
-            brief = future.result()
+            brief = pending.result()
             next_status = summarize(brief)
             review.update_cycles(brief)
             latest_brief = brief
@@ -1963,13 +1966,15 @@ def main(*, data_directory=None, gui_smoke=False):
         account_id = uuid4().hex
         mark_activity(account_id, "Account connection", "Engaged", "Waiting for the provider or local account setup.")
         future = executor.submit(work, stop.is_set)
-        def finish():
+        def finish(pending: Future):
             nonlocal future
-            if not future.done():
-                root.after(125, finish)
+            if pending is not future:
+                return
+            if not pending.done():
+                root.after(125, finish, pending)
                 return
             try:
-                message = future.result()
+                message = pending.result()
                 state = "Completed"
             except Exception:
                 state = "Needs attention"
@@ -1980,7 +1985,7 @@ def main(*, data_directory=None, gui_smoke=False):
             done("Account setup stopped." if stop.is_set() else message)
             if engaged:
                 halt_status.configure(text="Scout is engaged · Emergency halt stops this session.")
-        root.after(125, finish)
+        root.after(125, finish, future)
         return True
 
     safety_buttons = ttk.Frame(chrome.safety)
@@ -2214,6 +2219,8 @@ def main(*, data_directory=None, gui_smoke=False):
                 or {path.name: path.read_bytes() for path in completed_files.glob("*.csv")} != before_files
                 or "Journal: succeeded (report digest matches; local evidence only)" != review.journal_status(repeated)):
             raise RuntimeError("Scheduled Scout repeat failed or altered completed work")
+        if "Compared with the previous brief" not in review.text.get("1.0", "end"):
+            raise RuntimeError("Scheduled repeat did not compare the two journal-bound briefs")
         tabs.select(home)
         halt_button.invoke()
         if cycle_timer.pending or engaged or not stop.is_set():

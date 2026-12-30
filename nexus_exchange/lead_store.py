@@ -90,6 +90,11 @@ def _notice_identity(source, notice):
     return notice
 
 
+def observation_time(value):
+    """Canonical UTC text for archive order, observation identity and brief review."""
+    return _timestamp(value).isoformat(timespec="microseconds")
+
+
 def _project(fmt,lead,hashes,truncated):
     if type(lead) is not dict or fmt not in SOURCES:
         raise ValueError("unknown lead source")
@@ -103,10 +108,10 @@ def _project(fmt,lead,hashes,truncated):
     if type(lead.get("research_candidate")) is not bool or type(truncated) is not bool:
         raise ValueError("invalid historical screening")
     identity=_notice_identity(source, notice)
-    stamp=_timestamp(lead.get("retrieved_at"))
+    stamp=observation_time(lead.get("retrieved_at"))
     deadline=lead.get("deadline")
     op=normalize(dict(source=source,external_id=identity,title=lead.get("title"),
-        source_url=url,retrieved_at=stamp.isoformat(),deadline=deadline,currency=None,amount=None))
+        source_url=url,retrieved_at=stamp,deadline=deadline,currency=None,amount=None))
     # The archive, live activity and native report must all be able to represent this title.
     op.title.encode("utf-8")
     reasons=lead.get("blockers")
@@ -123,7 +128,7 @@ def _project(fmt,lead,hashes,truncated):
             raise ValueError("invalid UK process identity")
         release_date=_timestamp(lead.get("release_date")).isoformat()
     payload=dict(format=fmt,source=source,key=op.key,notice_id=notice,
-        title=op.title,source_url=op.source_url,retrieved_at=stamp.isoformat(timespec="microseconds"),
+        title=op.title,source_url=op.source_url,retrieved_at=stamp,
         deadline=op.deadline.isoformat() if op.deadline else None,
         earliest_deadline_date=_calendar(lead.get("earliest_deadline_date")),
         ocid=ocid,release_date=release_date,
@@ -249,8 +254,11 @@ class LeadStore:
         return dict(observation_remaining=MAX_ROWS-used, receipt_remaining=receipt_remaining,
                     full_batch_fits=MAX_ROWS-used>=MAX_BATCH)
 
-    def record(self,report,*,now,halted=None,discovery=None,halt_check=None):
+    def record(self,report,*,now,halted=None,discovery=None,halt_check=None,with_observations=False):
+        """Optionally return the exact committed batch, including matching duplicates."""
         _permit(halted)
+        if type(with_observations) is not bool:
+            raise ValueError("Explicit observation selection required.")
         now=_now(now)
         rows, hashes, truncated = _report_inputs(report)
         records=[]
@@ -294,6 +302,9 @@ class LeadStore:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
+        if with_observations:
+            return inserted, frozenset((source, key, digest)
+                                       for source, key, _, _, digest in records)
         return inserted
 
     def resolve_result(self, report, index, *, now, profile=None, halted=None):
@@ -356,8 +367,8 @@ class LeadStore:
         # The storage cap also bounds validation and latest-per-identity projection.
         # Stream the bounded snapshot instead of retaining all encoded payloads.
         # Validate every row, including rows outside the requested output filter.
-        latest={}
-        uk_latest={}
+        latest: dict[tuple[str, str], dict]={}
+        uk_latest: dict[tuple[str, str], datetime]={}
         uk_ties={}
         uk_adverse=set()
         process_review=ProcessIdentityReview()

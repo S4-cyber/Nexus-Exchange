@@ -3463,3 +3463,29 @@ on Python 3.12.14). Regression coverage in `tests/test_cycle_history.py`
 includes full retention, interrupted replacement, reopen and corrupt duplicates.
 Review this change before reworking cycle ordering. Independent review,
 Windows packaging and owner acceptance remain open. No newly accepted gates.
+
+### Shortlist provenance and changes between Scout cycles
+
+E07/E12/E18/E31/E33/E38 implementation on `codex/v1-release-sprint` adds
+cycle-specific evidence to Home, Activity and Reports → Cycle briefs.
+An exact match requires the source, canonical lead key and observation digest
+from a successful archive transaction in that cycle. Repeated observations
+count even when the archive inserts zero rows. A failed source, skipped search
+or older edition cannot refresh a different observation. The retrieval time
+belongs to the observation. It does not certify provider freshness, eligibility
+or an open tender. Older v1 briefs without these fields remain readable with
+unknown match status. No database migration is needed.
+
+The desktop compares consecutive saved shortlists only when both reports
+match their local journal digests, outcomes, timing and cycle order. It
+identifies additions, departures, shifts to or from archive-only status and
+changes in title or review steps. It rechecks the preceding report when a
+selected report stays open. Missing or damaged evidence cannot justify
+skipping a cycle. These are local review aids, without external authority.
+
+Run `python -m unittest discover -s tests -p 'test_shortlist_changes.py' -v`
+for offline fixtures, including the returning brief after interrupted rotation
+at capacity, closed backup, verified restore and halted restart. The desktop
+GUI self-test also checks a scheduled repeat against its predecessor.
+These cases extend the previous recovery checkpoint. Native Windows review,
+owner acceptance and independent sign-off remain open.

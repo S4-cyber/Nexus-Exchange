@@ -4,6 +4,7 @@ from hashlib import sha256
 import sqlite3
 
 from .event_store import read_projection
+from .shortlist_review import observation_label
 from .activity_rows import HOLD_KEY, read_scout_rows, write_scout_rows, settle_scout_rows
 
 STATES = ("Pending", "Engaged", "Completed", "Finding", "Needs attention", "Stopped", "Skipped")
@@ -38,7 +39,7 @@ class ActivityFeed:
                                "Activity validation or read failed. Review local storage; no Scout status inferred.",
                                datetime.now(timezone.utc).isoformat())
         # Fold transitions from earlier releases and manual tools into one row per task.
-        journal = {}
+        journal: dict[str, tuple[str, str, str, list[str], str]] = {}
         try:
             history = read_projection(self.db)["history"]
         except (ValueError, sqlite3.DatabaseError):
@@ -54,7 +55,7 @@ class ActivityFeed:
             state = JOURNAL_STATES[ev.state]
             transition = state + " " + ev.timestamp[:19].replace("T", " ") + " UTC"
             if key not in journal:
-                journal[key] = [key, state, ev.target, [], ev.timestamp]
+                journal[key] = (key, state, ev.target, [], ev.timestamp)
             journal[key][3].append(transition)
         for key, state, title, transitions, stamp in journal.values():
             by_key[key] = (key, state, title, " → ".join(reversed(transitions)) + "\nTask " + key[8:], stamp)
@@ -77,10 +78,18 @@ def with_shortlist(rows, brief):
         key = (finding_key(item["source"], item["notice_id"]) if item.get("notice_id") else
                old_keys.get((title, url)) or finding_key("previous-brief", title + "\0" + url))
         existing = result.get(key)
+        # A notice ID can outlive the edition that produced an activity row.
+        # Keep conflicting editions separate and never borrow a current deadline
+        # for a shortlist entry known to come from the archive.
+        if existing and (existing[2] != title or existing[3].splitlines()[-1:] != [url]):
+            key = finding_key("shortlist", key)
+            existing = None
+        elif item.get("observed_this_cycle") is False:
+            existing = None
         stamp = existing[4] if existing else brief["finished"]
         detail = existing[3] if existing else url
         reason = item["review"].replace("_", " ").lower()
-        note = "Latest shortlist · " + reason + "\n" + item["next_step"]
+        note = "Latest shortlist · " + reason + "\n" + observation_label(item) + "\n" + item["next_step"]
         result[key] = (key, "Finding", title, note + "\n" + detail, stamp)
     return sorted(result.values(), key=lambda row: row[4], reverse=True)
 

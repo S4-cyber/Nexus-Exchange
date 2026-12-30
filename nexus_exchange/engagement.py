@@ -9,6 +9,7 @@ from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_windo
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault, sam_renewal_status
 from .cycle_history import BRIEF, CycleHistory
+from .shortlist_review import bind_observation, observation_label, observation_state
 from .cycle_recovery import CycleRecovery, CycleMaintenanceRequired
 from .event_store import EventStore
 from .activity_feed import ActivityFeed, finding_row
@@ -113,7 +114,7 @@ def source_coverage_detail(source, report, saved=None):
     detail = " · ".join(parts) + "."
     if report.get("truncated") is True:
         detail += " Search capped; coverage incomplete."
-    elif total_valid and total > returned:
+    elif total_valid and type(total) is int and total > returned:
         detail += " Match count exceeds returned notices; coverage incomplete."
     if source == "canada":
         freshness = report.get("dataset_freshness")
@@ -229,7 +230,7 @@ def _shortlist_next_step(review, capability):
     return capability["review_tasks"][0]
 
 
-def compile_brief(path, profile, bank, now, stopped):
+def compile_brief(path, profile, bank, now, stopped, *, observations=None):
     ensure_active(stopped)
     if profile is not None:
         effective = dict(profile, budget=format(planning_limit(profile, bank, now.timestamp()), ".2f"))
@@ -250,6 +251,9 @@ def compile_brief(path, profile, bank, now, stopped):
             rows.append(dict(title=row["title"], source=row["source"], notice_id=row["notice_id"],
                 url=row["source_url"], review=review,
                 next_step=_shortlist_next_step(review, capability)))
+            if observations is not None:
+                context = row["context"]
+                bind_observation(rows[-1], context["lead_key"], context, observations)
         ensure_active(stopped)
         return rows
     with LeadStore(path) as store:
@@ -261,6 +265,8 @@ def compile_brief(path, profile, bank, now, stopped):
         fit = assess_lead(lead, source_hold=None, halted=False)
         rows.append(dict(title=lead["title"], source=lead["source"], notice_id=lead["notice_id"], url=lead["source_url"],
                          review=fit["state"], next_step=_shortlist_next_step(fit["state"], fit)))
+        if observations is not None:
+            bind_observation(rows[-1], lead["key"], lead, observations)
     order = ("IMPLEMENTED_TITLE_HINT_ONLY", "NO_IMPLEMENTED_TITLE_HINT", "SOURCE_HELD")
     rows.sort(key=lambda r: order.index(r["review"]))
     ensure_active(stopped)
@@ -293,11 +299,14 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
     except (ValueError, OSError, sqlite3.Error):
         raise CycleMaintenanceRequired("Scout cycle storage requires maintenance. Automatic engagement paused.") from None
     task = uuid4().hex
-    activity = None
+    activity: ActivityFeed | None = None
     report_digest = None
     def write_activity(rows):
+        feed = activity
+        if feed is None:
+            raise CycleMaintenanceRequired("Scout activity storage is unavailable.")
         now = clock()
-        recovery.write_activity(lambda: activity.put(task, rows, now))
+        recovery.write_activity(lambda: feed.put(task, rows, now))
     def stages(rows):
         write_activity([(task + "/" + key, state, title, detail) for key, state, title, detail in rows])
     def stage(key, state, title, detail=""):
@@ -330,6 +339,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                 ("files", "Pending", "Process local work files", "")])
         vault = AccountVault(directory)
         notes, outcomes = [], []
+        observations = set()
         try:
             grant = vault.load("docusign")
             if grant and grant["expires"] <= clock().timestamp() + 120:
@@ -423,9 +433,10 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
                 archive_hold = "Scout archive capacity could not be verified. Review local storage."
             ensure_active(stopped)
-            if archive_hold or receipt_hold:
+            hold = archive_hold or receipt_hold
+            if hold:
                 archive_preflight_issue = True
-                detail = "Search not attempted. " + (archive_hold or receipt_hold)
+                detail = "Search not attempted. " + hold
                 stage(source, "Needs attention", label, detail)
                 outcomes.append(dict(source=source, status="Skipped", detail=detail, found=0, saved=0))
                 continue
@@ -452,10 +463,13 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
                             task_id=uuid4().hex) if profile and not (starter_public or starter_sam) else None)
             rejection = None
             try:
-                if not isinstance(report, dict) or SOURCES.get(report.get("format"), (None,))[0] != source:
+                fmt = report.get("format") if isinstance(report, dict) else None
+                if type(fmt) is not str or fmt not in SOURCES or SOURCES[fmt][0] != source:
                     raise ValueError("Unexpected source report.")
                 with LeadStore(path) as store:
-                    saved = store.record(report, now=clock(), halted=False, halt_check=stopped, discovery=receipt)
+                    saved, batch = store.record(report, now=clock(), halted=False, halt_check=stopped,
+                                                discovery=receipt, with_observations=True)
+                    observations.update(batch)
             except PermissionError:
                 raise
             except ArchiveCapacityError:
@@ -482,7 +496,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
         stage("brief", "Engaged", "Compile review shortlist")
         shortlist_issue = None
         try:
-            rows = compile_brief(path, profile, bank, clock(), stopped)
+            rows = compile_brief(path, profile, bank, clock(), stopped, observations=observations)
         except PermissionError:
             raise
         except (sqlite3.Error, OSError, ValueError, LookupError, TypeError, RecursionError):
@@ -529,7 +543,14 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
 def shortlist_summary(brief):
     if not brief.get("shortlist_available", True):
         return "Shortlist unavailable"
-    return f"Shortlisted {len(brief['shortlist'])}"
+    rows = brief["shortlist"]
+    result = f"Shortlisted {len(rows)}"
+    if rows:
+        states = [observation_state(row) for row in rows]
+        if None in states:
+            return result + " · cycle match unknown"
+        result += f" · {states.count(True)} returned this cycle · {states.count(False)} archive only"
+    return result
 
 
 def brief_text(brief):
@@ -544,5 +565,5 @@ def brief_text(brief):
     lines.append(shortlist_summary(brief))
     for row in brief["shortlist"]:
         lines.extend(("", row["title"], SOURCE_LABELS[row["source"]] + " · " + row["review"].replace("_"," ").lower(),
-                      row["next_step"], row["url"]))
+                      observation_label(row), row["next_step"], row["url"]))
     return "\n".join(lines)

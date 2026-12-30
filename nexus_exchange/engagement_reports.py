@@ -1,10 +1,11 @@
 """In-window oversight for current activity and recent cycle results."""
 import sqlite3
+from functools import partial
 from tkinter import StringVar
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 from .activity_panel import ActivityPanel
-from .cycle_journal import describe_outcome
+from .cycle_journal import comparison, describe_outcome
 from .event_store import read_projection
 from .engagement import brief_text
 from .engagement_files import INBOX, OUTPUTS
@@ -19,6 +20,7 @@ class EngagementReports:
         self.latest = None
         self.latest_error = None
         self.pinned = None
+        self.rendered_header = None
         self.labels = ["Latest cycle"]
         self.keys = [None]
         self.choice = StringVar(parent, value=self.labels[0])
@@ -48,7 +50,7 @@ class EngagementReports:
         actions = ttk.Frame(files)
         actions.pack(fill="x")
         for name, label in ((INBOX, "Open inbox"), (OUTPUTS, "Open completed files")):
-            ttk.Button(actions, text=label, command=lambda n=name: open_folder(n)).pack(side="left", padx=2)
+            ttk.Button(actions, text=label, command=partial(open_folder, name)).pack(side="left", padx=2)
         self.detail = ttk.Label(files, anchor="w", justify="left", wraplength=440)
         self.detail.pack(fill="x", pady=4)
         files.bind("<Configure>", lambda event: self.detail.configure(wraplength=max(180, event.width - 18)), add="+")
@@ -84,7 +86,7 @@ class EngagementReports:
         self.latest = latest
         self.keys = [None] + [row[0] for row in earlier]
         labels = [first_label]
-        occurrences = {}
+        occurrences: dict[str, int] = {}
         for _, stamp, status in earlier:
             label = stamp[:19].replace("T", " ") + " UTC · " + status if stamp else status
             count = occurrences.get(label, 0) + 1
@@ -96,36 +98,58 @@ class EngagementReports:
         if self.pinned and self.pinned in self.keys:
             index = self.keys.index(self.pinned)
             self.choice.set(labels[index])
-            if not earlier[index - 1][1]:
-                self.display(None, error="This cycle report could not be read. Choose another cycle.")
-            return  # Leave valid historical report scroll position and file selection alone.
+            # The selected digest is stable, but its predecessor and journal
+            # can change or disappear independently during rotation.
+            self.select_cycle(refresh=True)
+            return
         self.show_latest()
 
     def show_latest(self):
         self.choice.set(self.labels[0])
         self.select_cycle()
 
-    def select_cycle(self, _event=None):
+    def select_cycle(self, _event=None, *, refresh=False):
         self.pinned = self.keys[self.labels.index(self.choice.get())]
         try:
             if self.pinned:
-                self.display(self.history.read(self.pinned))
+                self.display(self.history.read(self.pinned), refresh=refresh)
             else:
                 self.display(self.latest, error=self.latest_error)
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OSError, sqlite3.Error, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OSError, sqlite3.Error, RecursionError, OverflowError):
             self.display(None, error="This cycle report could not be read. Choose another cycle.")
 
     def journal_status(self, brief):
         return describe_outcome(brief, lambda: read_projection(self.history.db)["history"])
 
-    def display(self, brief, *, error=None):
+    def report_header(self, brief):
+        # Use one journal snapshot for the selected report and its predecessor.
+        try:
+            events = read_projection(self.history.db)["history"]
+        except (ValueError, sqlite3.Error, OSError):
+            return "Journal: unavailable — completion unconfirmed"
+        status = describe_outcome(brief, lambda: events)
+        index = self.keys.index(self.pinned)
+        if index + 1 == len(self.keys):
+            return status
+        try:
+            previous = self.history.read(self.keys[index + 1])
+            detail = comparison(brief, previous, events)
+        except (ValueError, sqlite3.Error, OSError, OverflowError):
+            detail = "Comparison unavailable. The previous brief needs review."
+        return status + "\n\n" + detail
+
+    def display(self, brief, *, error=None, refresh=False):
         summary = error or "Choose Engage on Home to prepare your first brief."
         hint = error or "Completed files and anything needing attention will appear here after a cycle."
         rows = []
+        header = None
         if brief is not None:
             if not isinstance(brief, dict):
                 raise ValueError("Invalid saved brief.")
-            summary = self.journal_status(brief) + "\n\nReport contents (not independently attested)\n" + brief_text(brief)
+            header = self.report_header(brief)
+            if refresh and self.rendered_header == header:
+                return  # Keep the scroll position and file selection for an unchanged pinned digest.
+            summary = header + "\n\nReport contents (not independently attested)\n" + brief_text(brief)
             jobs = brief["jobs"]
             if jobs.get("issue"):
                 hint = jobs["issue"]
@@ -140,6 +164,7 @@ class EngagementReports:
                     fields = ("name", "operation", "reason" if item["status"] == "held" else "output")
                     if item["status"] not in STATUS or any(not isinstance(item[k], str) for k in fields):
                         raise ValueError("Invalid saved file result.")
+        self.rendered_header = header
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("1.0", summary)
