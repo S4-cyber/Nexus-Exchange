@@ -141,6 +141,56 @@ class LeadStoreTests(unittest.TestCase):
                     self.assertEqual(context_for(result), context_for(archived[0]))
                     self.assertEqual(context_for(result)["profile_revision"], profile_revision(profile))
 
+    def test_second_opinion_rechecks_the_exact_deadline_without_an_archive_write(self):
+        from nexus_exchange.scout_review import resolve_selected_notice
+
+        closing = NOW + timedelta(minutes=1)
+        notice = sam.notice(responseDeadLine=closing.isoformat().replace("+00:00", "Z"))
+        report = sam_search.search(sam.QUERY, sam.KEY,
+            transport=Mock(return_value=(200, sam.page([notice]))), **OPTS)
+        path = self.path.parent / "scout-leads.sqlite3"
+        with LeadStore(path) as store:
+            store.record(report, now=NOW, halted=False)
+        saved = path.read_bytes()
+
+        def resolve(when):
+            return resolve_selected_notice(path.parent, report, 0, now=when, halted=False)
+
+        before = resolve(closing - timedelta(microseconds=1))
+        expired = resolve(closing)
+        self.assertEqual(before["observation_sha256"], expired["observation_sha256"])
+        self.assertNotIn("REPORTED_DEADLINE_PASSED", before["blockers"])
+        self.assertIn("REPORTED_DEADLINE_PASSED", expired["blockers"])
+        # Notes stay attached to the original observation. Advice also depends on live holds.
+        from nexus_exchange.scout_review import resolve_saved_notice, review_snapshot
+        self.assertEqual(context_for(before), context_for(expired))
+        self.assertNotEqual(review_snapshot(before), review_snapshot(expired))
+        saved_row = resolve_saved_notice(path.parent, context_for(before), now=closing, halted=False)
+        self.assertEqual(review_snapshot(expired), review_snapshot(saved_row))
+        self.assertFalse((path.parent / "owner-profile.sqlite3").exists())
+        self.assertEqual(path.read_bytes(), saved)
+
+    def test_saved_review_fails_closed_on_missing_replaced_or_halted_storage(self):
+        from nexus_exchange.scout_review import resolve_saved_notice
+
+        directory = self.path.parent
+        archive = directory / "scout-leads.sqlite3"
+        with self.assertRaises(ResultChangedError):
+            resolve_saved_notice(directory, {}, now=NOW, halted=False)
+        self.assertFalse(archive.exists() or (directory / "owner-profile.sqlite3").exists())
+        with LeadStore(archive) as store:
+            report = reports()[0]
+            store.record(report, now=NOW, halted=False)
+            original = context_for(store.resolve_result(report, 0, now=NOW, halted=False))
+        before = archive.read_bytes()
+        for field in ("profile_revision", "observation_sha256"):
+            with self.subTest(field=field), self.assertRaises(ResultChangedError):
+                resolve_saved_notice(directory, {**original, field: "f"*64}, now=NOW, halted=False)
+        with self.assertRaises(PermissionError):
+            resolve_saved_notice(directory, original, now=NOW, halted=True)
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertFalse((directory / "owner-profile.sqlite3").exists())
+
     def test_second_opinion_resolves_saved_observation_and_profile_without_writes(self):
         from nexus_exchange.owner_profile import ProfileStore
         from nexus_exchange.scout_review import resolve_selected_notice

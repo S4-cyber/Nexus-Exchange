@@ -1,16 +1,20 @@
 """Single owner-thread review ticket. Workers see a detached list of Scout holds."""
 import sqlite3
+from contextlib import contextmanager
 from functools import partial
 from threading import Event
 
 from . import gguf_runtime as runtime
 from . import local_review
+from .checklist_store import context_for
 from .lead_store import LeadStore, ResultChangedError
 from .owner_profile import ProfileStore
 from .research_queue import KNOWN, research_queue
+from .review_contract import verified_review
 
 
-def resolve_selected_notice(directory, report, index, *, now, halted):
+@contextmanager
+def _notice_stores(directory, halted):
     """Read the committed selection on the UI thread without creating missing stores."""
     if halted is not False:
         raise PermissionError("Review blocked")
@@ -27,7 +31,27 @@ def resolve_selected_notice(directory, report, index, *, now, halted):
         with ProfileStore.open_read_only(profile_path) as profiles:
             profile = profiles.load(halted=halted)
     with LeadStore.open_read_only(archive_path) as archive:
+        yield archive, profile
+
+
+def resolve_selected_notice(directory, report, index, *, now, halted):
+    with _notice_stores(directory, halted) as (archive, profile):
         return archive.resolve_result(report, index, now=now, profile=profile, halted=halted)
+
+
+def resolve_saved_notice(directory, initial, *, now, halted):
+    """A missing or changed archive must never be initialized by opening a checklist."""
+    with _notice_stores(directory, halted) as (archive, profile):
+        rows = archive.browse(now=now, source=initial["source"], lead_key=initial["lead_key"],
+                              profile=profile, limit=1, halted=halted)["leads"]
+        if not rows or context_for(rows[0]) != initial:
+            raise ResultChangedError("Observation or profile changed. Refresh Scout history.")
+        return rows[0]
+
+
+def review_snapshot(lead):
+    """Keep transient holds separate from the persistent owner notes key."""
+    return context_for(lead), tuple(lead["blockers"])
 
 
 class ReviewJob:
@@ -69,20 +93,7 @@ class ReviewJob:
         result = future.result()
         if self.stopped() or self.holds != tuple(current):
             return None
-        tasks = research_queue(current)
-        if (result["execution_authorized"] is not False or result["model"] != self.model
-                or result["tasks"] != tasks):
-            raise ValueError("Review scope changed")
-        choice = result["highlight"]
-        if choice is None:
-            if result["status"] not in {"abstained", "invalid_reply", "blocked", "busy",
-                                        "low_memory", "timeout", "unavailable", "verification_or_engine_error"}:
-                raise ValueError("Invalid review status")
-        else:
-            codes = [task["task"] for task in tasks]
-            if choice not in codes or result["status"] != ("agrees" if choice == codes[0] else "disagrees"):
-                raise ValueError("Invalid review highlight")
-        return result
+        return verified_review(result, model=self.model, tasks=research_queue(current))
 
 
 def describe(result):

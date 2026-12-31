@@ -143,3 +143,18 @@ before updating the pin. Keep `tools/install_review.py` in sync apart from
 package imports. App-specific inspection, policy and task projection live
 in `nexus_exchange/local_review.py`. Run both suites when changing the contract.
 Never add weights, downloaded engines or private checklists to Git.
+
+## Review reply validation
+
+Both the search result and saved checklist open existing Scout and preference
+stores read-only. Opening a review cannot initialize a missing archive. An
+absent preference store is allowed for a first-time owner. The job rechecks
+the selected observation, profile and current holds before displaying the
+answer. When a deadline passes, the observation and its saved notes keep
+their identity. Changed holds invalidate in-flight advice.
+
+The desktop verifies the model, status, highlight, authority and every task,
+instruction and reason against the current checklist. It builds the displayed
+result from its own checklist and rejects incomplete or unexpected fields.
+Keep `nexus_exchange/review_contract.py` identical to the Operative counterpart.
+Test with `tests/test_integrated_review.py` and `tests/test_lead_store.py`.

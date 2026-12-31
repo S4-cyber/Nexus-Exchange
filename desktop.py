@@ -217,7 +217,9 @@ def main(*, data_directory=None, gui_smoke=False):
         return
     from weakref import WeakSet
 
-    from nexus_exchange.scout_review import ReviewJob, ReviewStrip, resolve_selected_notice
+    from nexus_exchange.scout_review import (
+        ReviewJob, ReviewStrip, resolve_saved_notice, resolve_selected_notice, review_snapshot,
+    )
 
     executor = ThreadPoolExecutor(max_workers=1)
     local_job = ReviewJob(executor, stop.is_set)
@@ -858,8 +860,8 @@ def main(*, data_directory=None, gui_smoke=False):
             if position is None:
                 raise ValueError("No selected notice")
             # Check the same committed observation and preferences again on delivery.
-            lead = current_result(position)
-            return (position, context_for(lead)), tuple(lead["blockers"])
+            identity, holds = review_snapshot(current_result(position))
+            return (position, identity), holds
 
         selected_review = add_review(content, selected_holds)
         if leads:
@@ -1450,16 +1452,8 @@ def main(*, data_directory=None, gui_smoke=False):
     def checklist_window(row,parent,*,smoke=False,previous=None):
         initial=context_for(row)
         def current_notice():
-            if stop.is_set():
-                raise PermissionError("HALTED")
-            with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
-                profile=profiles.load(halted=stop.is_set())
-            with LeadStore(directory / "scout-leads.sqlite3") as leads:
-                result=leads.browse(now=datetime.now(timezone.utc),source=initial["source"],
-                    lead_key=initial["lead_key"],profile=profile,limit=1,halted=stop.is_set())
-            if not result["leads"] or context_for(result["leads"][0])!=initial:
-                raise ValueError("Observation or profile changed. Refresh Scout history.")
-            return result["leads"][0]
+            return resolve_saved_notice(directory, initial, now=datetime.now(timezone.utc),
+                                        halted=stop.is_set())
 
         def current_context():
             current_notice()
@@ -1469,7 +1463,7 @@ def main(*, data_directory=None, gui_smoke=False):
             latest = current_notice()
             if latest["blockers"] != row["blockers"]:
                 raise ValueError("Notice holds changed")
-            return initial, tuple(latest["blockers"])
+            return review_snapshot(latest)
         current_context()
         if previous is None:
             window, content = open_workspace(parent, "Nexus Exchange | Persistent To Do", 1000, 720)

@@ -118,3 +118,54 @@ class IntegratedReviewTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.job.collect(self.holds)
                 self.assertFalse(self.job.pending())
+
+    def test_exact_card_shape_and_detached_checklist(self):
+        for fault in ("extra", "missing", "wrong_type", "mutated", "status", "valid"):
+            with self.subTest(fault=fault):
+                self.job.start("deepseek", self.holds)
+                card = review.review(self.holds)
+                card.update(model="deepseek", status="agrees", highlight="VERIFY_DEADLINE")
+                if fault == "extra":
+                    card["prose"] = "untrusted"
+                elif fault == "missing":
+                    del card["status"]
+                elif fault == "wrong_type":
+                    card["execution_authorized"] = 0
+                elif fault == "mutated":
+                    card["tasks"][0]["reasons"] = []
+                elif fault == "status":
+                    card["status"] = ["agrees"]
+                self.pool.future.set_result(card)
+                if fault == "valid":
+                    result = self.job.collect(self.holds)
+                    self.assertEqual(result, card)
+                    card["tasks"][0]["instruction"] = "changed after delivery"
+                    self.assertEqual(result["tasks"], review.review(self.holds)["tasks"])
+                else:
+                    with self.assertRaises(ValueError):
+                        self.job.collect(self.holds)
+                self.assertFalse(self.job.pending())
+
+    def test_unavailable_notice_blocks_dispatch_and_next_selection_can_run(self):
+        from unittest.mock import Mock
+        from nexus_exchange.lead_store import ResultChangedError
+        from nexus_exchange.scout_review import ReviewStrip
+
+        strip = Mock(spec=ReviewStrip)
+        strip.root = Mock()
+        strip.job = self.job
+        strip.own = False
+        strip.label = Mock()
+        strip.busy = lambda: False
+        strip.snapshot = Mock(side_effect=[ResultChangedError("unavailable"), ("current", self.holds)])
+        with patch.object(self.pool, "submit", wraps=self.pool.submit) as submit:
+            ReviewStrip.start(strip, "gemma")
+            submit.assert_not_called()
+            strip.root.after.assert_not_called()
+            self.assertFalse(strip.own or self.job.pending())
+            ReviewStrip.start(strip, "deepseek")
+            submit.assert_called_once()
+            self.assertTrue(strip.own and self.job.pending())
+        with patch.object(rt, "classify", return_value="ABSTAIN"):
+            self.pool.run()
+        self.assertEqual(self.job.collect(self.holds)["status"], "abstained")

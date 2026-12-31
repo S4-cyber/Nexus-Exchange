@@ -17,6 +17,11 @@ The worker receives only the hold codes. Run `tests/test_integrated_review.py`
 and `tests/test_lead_store.py` with the Scout fixtures before changing this
 path. Both apps also check Windows file closure on failed unlock.
 
+Both saved and selected reviews now use read-only source stores. Tests cover
+deadline changes, absent storage, stale preferences and invalid model replies.
+The [reply validation rules](LOCAL_REVIEW.md#review-reply-validation) preserve
+the existing checklist and all manual release gates.
+
 ## Local review checkpoint
 
 E16 / E27 / E37 / E38 have an [offline checklist experiment](LOCAL_REVIEW.md).
