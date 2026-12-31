@@ -1,21 +1,91 @@
 """In-window oversight for current activity and recent cycle results."""
 import sqlite3
+from datetime import datetime, timezone
 from functools import partial
 from tkinter import StringVar
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 from .activity_panel import ActivityPanel
-from .cycle_journal import comparison, describe_outcome
+from .cycle_journal import comparison, describe_outcome, shortlist_digest
 from .event_store import read_projection
 from .engagement import brief_text
 from .engagement_files import INBOX, OUTPUTS
+from .scout_discovery import SOURCE_LABELS
+from .scout_review import resolve_brief_notice
 
 
 STATUS = {"produced": "Completed", "existing": "Already complete", "held": "Needs attention"}
 
 
+class BriefNotices:
+    """One explicit selection per displayed cycle, including archived cycles."""
+
+    def __init__(self, parent, directory, history, blocked, open_notice):
+        self.directory = directory
+        self.history = history
+        self.blocked = blocked
+        self.open_notice = open_notice
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=(4, 0))
+        self.choice = ttk.Combobox(bar, state="disabled", width=14)
+        self.choice.pack(side="left", fill="x", expand=True)
+        self.button = ttk.Button(bar, text="Review notice", command=self.open, state="disabled")
+        self.button.pack(side="left", padx=(5, 0))
+        self.choice.bind("<<ComboboxSelected>>", self.selected)
+        self.status = ttk.Label(parent, wraplength=430, justify="left")
+        self.status.pack(fill="x", pady=3)
+        self.digest = self.pinned = None
+        self.labels = []
+
+    def display(self, brief, pinned, events):
+        self.digest = None
+        self.pinned = pinned
+        self.labels = []
+        self.choice.set("")
+        self.choice.configure(values=(), state="disabled")
+        self.button.configure(state="disabled")
+        self.status.configure(text="")
+        if not brief or not brief["shortlist"]:
+            return
+        try:
+            self.digest = shortlist_digest(brief, events)
+        except (TypeError, ValueError, KeyError, OverflowError):
+            self.status.configure(text="No verified shortlist link. Review saved leads in Research.")
+            return
+        for n, row in enumerate(brief["shortlist"], 1):
+            match = "Returned" if row["observed_this_cycle"] else "Archive only"
+            title = " ".join(row["title"].split())
+            self.labels.append(f"{n}. {SOURCE_LABELS[row['source']]} · {match} · {title[:100]}")
+        self.choice.configure(values=self.labels, state="readonly")
+        self.choice.set("Choose a shortlisted notice")
+
+    def selected(self, _event=None):
+        # Tk 9 can return an empty string for current() before selection.
+        ready = self.digest is not None and self.choice.get() in self.labels
+        self.button.configure(state="normal" if ready else "disabled")
+        self.status.configure(text="")
+
+    def open(self):
+        if self.blocked() is not False:
+            self.status.configure(text="Check the halt or wait for active work to finish before reviewing.")
+            return
+        try:
+            row = resolve_brief_notice(self.directory, self.history, self.labels.index(self.choice.get()),
+                                       digest=self.digest, pinned=self.pinned,
+                                       now=datetime.now(timezone.utc), halted=False)
+            if self.blocked() is not False:
+                raise PermissionError("Review blocked")
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, OverflowError, RecursionError):
+            self.status.configure(text="Brief or notice could not be verified. Check storage or refresh saved leads.")
+            return
+        self.status.configure(text="")
+        self.open_notice(row)
+
+
 class EngagementReports:
-    def __init__(self, parent, open_folder, history):
+    notices = None
+
+    def __init__(self, parent, open_folder, history, *, directory, blocked, open_notice):
         self.history = history
         self.latest = None
         self.latest_error = None
@@ -45,6 +115,7 @@ class EngagementReports:
             self.pickers.append(picker)
         self.actions = ttk.Frame(self.summary)
         self.actions.pack(fill="x")
+        self.notices = BriefNotices(self.summary, directory, history, blocked, open_notice)
         self.text = ScrolledText(self.summary, wrap="word", width=1, height=4, padx=10, pady=8)
         self.text.pack(fill="both", expand=True)
         actions = ttk.Frame(files)
@@ -121,11 +192,8 @@ class EngagementReports:
     def journal_status(self, brief):
         return describe_outcome(brief, lambda: read_projection(self.history.db)["history"])
 
-    def report_header(self, brief):
-        # Use one journal snapshot for the selected report and its predecessor.
-        try:
-            events = read_projection(self.history.db)["history"]
-        except (ValueError, sqlite3.Error, OSError):
+    def report_header(self, brief, events):
+        if events is None:
             return "Journal: unavailable — completion unconfirmed"
         status = describe_outcome(brief, lambda: events)
         index = self.keys.index(self.pinned)
@@ -143,10 +211,15 @@ class EngagementReports:
         hint = error or "Completed files and anything needing attention will appear here after a cycle."
         rows = []
         header = None
+        events = None
         if brief is not None:
             if not isinstance(brief, dict):
                 raise ValueError("Invalid saved brief.")
-            header = self.report_header(brief)
+            try:
+                events = read_projection(self.history.db)["history"]
+            except (ValueError, sqlite3.Error, OSError):
+                pass
+            header = self.report_header(brief, events)
             if refresh and self.rendered_header == header:
                 return  # Keep the scroll position and file selection for an unchanged pinned digest.
             summary = header + "\n\nReport contents (not independently attested)\n" + brief_text(brief)
@@ -164,6 +237,8 @@ class EngagementReports:
                     fields = ("name", "operation", "reason" if item["status"] == "held" else "output")
                     if item["status"] not in STATUS or any(not isinstance(item[k], str) for k in fields):
                         raise ValueError("Invalid saved file result.")
+        if self.notices is not None:
+            self.notices.display(brief, self.pinned, events or ())
         self.rendered_header = header
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
