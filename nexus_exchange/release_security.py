@@ -99,7 +99,7 @@ def scan_source(path,raw):
     # engine. Path and normalized bytes are both required, including in source CI.
     cpu_path = path == "nexus_exchange/gguf_runtime.py"
     cpu_pinned = cpu_path and _hash(raw.replace(b"\r\n", b"\n")) == (
-        "8b2b4e326b2b6df8ca982e74ea77670bc13e38bd5ee8b6dcf3881acd90023f8f")
+        "f3a794480560389720d0bfcf6bbfe5a333ac901fedc81fab6a6b6ab2f719beed")
     if cpu_path and not cpu_pinned:
         finding("LOCAL_CPU_WORKER_REVIEW_REQUIRED",1)
 

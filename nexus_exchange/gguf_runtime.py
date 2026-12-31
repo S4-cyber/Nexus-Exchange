@@ -274,14 +274,48 @@ def command(engine, weight, model, text, labels):
     return args, env
 
 
+MAX_REPLY = 128
+START_RESERVE = 2304 * 1024**2
+RUN_RESERVE = 1024**3
+
+
+def require_memory(minimum):
+    if available_memory() < minimum:
+        raise MemoryError("insufficient headroom")
+
+
 def decode(raw, labels):
     # Require completion, not a prefix that happened to hit the token cap.
-    if len(raw) > 128:
+    if len(raw) > MAX_REPLY:
         raise ValueError("oversized response")
     match = re.fullmatch(rb"([A-Z_]+) \[end of text\](?:\r?\n){3}", raw)
     if not match or match[1].decode("ascii") not in labels:
         raise ValueError("invalid response")
     return match[1].decode("ascii")
+
+
+def _read_ready(stream, limit):
+    """Read only pending bytes from our sole, unbuffered pipe reader.
+
+    None means the writer is still open but has no bytes. An empty read
+    means EOF. Windows Python 3.10 lacks nonblocking pipe descriptors.
+    """
+    if sys.platform != "win32":
+        os.set_blocking(stream.fileno(), False)
+        return stream.read(limit)
+
+    import ctypes
+    import msvcrt
+
+    api = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+    pending = ctypes.c_ulong()
+    if not api.PeekNamedPipe(handle, None, 0, None, ctypes.byref(pending), None):
+        error = ctypes.get_last_error()
+        if error == 109:  # ERROR_BROKEN_PIPE after the last writer closes
+            return b""
+        raise ctypes.WinError(error)
+    return stream.read(min(pending.value, limit)) if pending.value else None
 
 
 def run_worker(args, env, engine, halt_check, *, seconds=90):
@@ -292,24 +326,46 @@ def run_worker(args, env, engine, halt_check, *, seconds=90):
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
+        bufsize=0,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
+        output = bytearray()
+        eof = False
         while True:
             if halt_state(halt_check) is not False:
                 raise PermissionError("review stopped")
             remaining = end - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("review timed out")
-            try:
-                output, _ = child.communicate(timeout=min(0.2, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                continue
-        if child.returncode:
-            raise RuntimeError("local engine failed")
-        return output
+            if child.returncode:
+                raise RuntimeError("local engine failed")
+            require_memory(RUN_RESERVE)
+            if child.returncode is None:
+                try:
+                    child.wait(timeout=min(0.2, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
+                else:
+                    # A stop, memory drop or timeout can race a successful exit.
+                    continue
+            # Never buffer all stdout. One byte over the cap is enough to
+            # reject a noisy child, even when it keeps the pipe open.
+            while not eof:
+                chunk = _read_ready(child.stdout, MAX_REPLY + 1 - len(output))
+                if chunk is None:
+                    break
+                if not chunk:
+                    eof = True
+                    break
+                output.extend(chunk)
+                if len(output) > MAX_REPLY:
+                    raise ValueError("oversized response")
+            if child.returncode is not None:
+                if not eof:
+                    raise ValueError("worker output still open")
+                return bytes(output)
     finally:
         if child.returncode is None:
             child.kill()
@@ -335,12 +391,14 @@ def classify(store, model, text, labels, *, approved, halt_check, inspect_weight
     weight, engine = root / "weights" / spec.filename, engine_directory(root)
     args, env = command(engine, weight, model, text, labels)
     with exclusive(root):
-        if available_memory() < spec.size + 2304 * 1024**2:
-            raise MemoryError("insufficient headroom")
+        require_memory(spec.size + START_RESERVE)
         before = plain(weight)
         inspect_weights(weight.parent, spec, halted)
         if not engine_verified(engine) or before != plain(weight):
             raise ValueError("artifact integrity failure")
+        # Checking several GiB of weights can take seconds. The initial
+        # headroom estimate no longer describes the machine at launch.
+        require_memory(spec.size + START_RESERVE)
         if halted():
             raise PermissionError("review stopped")
         raw = run_worker(args, env, engine, halted)

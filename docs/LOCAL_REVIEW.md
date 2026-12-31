@@ -128,9 +128,16 @@ One advisory job holds the store lock across both apps. The worker uses
 CPU memory mapping, no weight repacking, two threads, a 2,048-token context,
 128/64 token batches and at most 24 generated tokens. It exits after each
 check. Startup verifies the selected weight with `nexus_exchange/model_pack.py` and pins
-the entire CPU engine directory. The estimate requires available memory
-of at least the weight size plus 2,304 MiB. OS and container limits can
-change. This check is a conservative estimate. The child runs as the same
+the entire CPU engine directory. Both before and after verification the selected
+weight must fit in available memory with 2,304 MiB to spare. During inference
+the parent checks for at least 1 GiB of available memory at each poll. If
+memory falls below that floor, the parent stops the worker and keeps the
+original checks. Close unused programs before trying again. The floor is
+a sampling safeguard. It cannot reserve RAM or predict every OS allocation.
+
+The parent reads at most 129 response bytes. Byte 129 rejects the entire
+reply, even if the worker is still writing. A successful exit still requires
+an on-time result, no stop request and complete output from a closed pipe. The child runs as the same
 user, with a restricted environment. The tool cannot isolate a hostile
 filesystem or replace OS sandboxing.
 

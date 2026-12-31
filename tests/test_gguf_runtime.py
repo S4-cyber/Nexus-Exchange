@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -174,3 +175,70 @@ class WorkerTests(unittest.TestCase):
                 if halt or deadline < 0:
                     child.kill.assert_called_once()
                     child.wait.assert_called_once()
+
+    def run_process(self, code, *, seconds=5):
+        args = [sys.executable, "-I", "-B", "-c", code]
+        env = {"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {}
+        return rt.run_worker(args, env, self.engine, lambda: False, seconds=seconds)
+
+    def test_reply_limit_is_enforced_before_a_worker_exits(self):
+        for count in (129, 1024 * 1024):
+            code = f"import sys,time; sys.stdout.buffer.write(b'x'*{count}); sys.stdout.flush(); time.sleep(15)"
+            with (self.subTest(count=count), patch.object(rt, "available_memory", return_value=10**10),
+                  self.assertRaisesRegex(ValueError, "oversized response")):
+                self.run_process(code, seconds=3)
+
+    def test_read_until_eof_preserves_partial_and_exact_limit_replies(self):
+        code = ("import sys,time; out=sys.stdout.buffer; out.write(b'A'*40); out.flush(); "
+                "time.sleep(.25); out.write(b'B'*88)")
+        with patch.object(rt, "available_memory", return_value=10**10):
+            self.assertEqual(self.run_process(code), b"A" * 40 + b"B" * 88)
+            self.assertEqual(self.run_process("pass"), b"")
+
+    def test_live_pressure_reaps_the_child_and_releases_the_store(self):
+        children = []
+        popen = rt.subprocess.Popen
+
+        def track(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        with (patch.object(rt.subprocess, "Popen", side_effect=track),
+              patch.object(rt, "available_memory", side_effect=[10**10, 0]),
+              self.assertRaises(MemoryError), rt.exclusive(self.root)):
+            self.run_process("import time; time.sleep(15)", seconds=3)
+        self.assertEqual(len(children), 1)
+        self.assertIsNotNone(children[0].returncode)
+        stream = children[0].stdout
+        self.assertTrue(stream is not None and stream.closed)
+        with rt.exclusive(self.root):
+            pass
+
+    def check_late_exit(self, *, cancel):
+        with (patch.object(rt.subprocess, "Popen") as launch,
+              patch.object(rt, "available_memory", return_value=10**10),
+              patch.object(rt, "time") as clock):
+            clock.monotonic.return_value = 0
+            child = launch.return_value
+            child.returncode = None
+            halted = Mock(return_value=False)
+
+            def complete(*, timeout):
+                self.assertLessEqual(timeout, 0.2)
+                halted.return_value = cancel
+                clock.monotonic.return_value = 1 if cancel else 95
+                child.returncode = 0
+                return 0
+
+            child.wait.side_effect = complete
+            with self.assertRaises(PermissionError if cancel else TimeoutError):
+                rt.run_worker(["test"], {}, self.engine, halted)
+            child.stdout.close.assert_called_once()
+            child.kill.assert_not_called()
+
+    def test_halt_racing_successful_exit_rejects_the_reply(self):
+        self.check_late_exit(cancel=True)
+
+    def test_deadline_racing_successful_exit_rejects_the_reply(self):
+        self.check_late_exit(cancel=False)

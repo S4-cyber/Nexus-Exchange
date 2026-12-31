@@ -12,6 +12,32 @@ from tools import local_review as review
 
 
 class ReviewTests(unittest.TestCase):
+    def test_after_verification_memory_loss_prevents_spawn_and_preserves_tasks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            weights = root / "weights"
+            weights.mkdir()
+            (root / "engine").mkdir()
+            data = b"GGUF\x03\0\0\0" + bytes(64)
+            spec = rt.Model("test", "a" * 40, "test.gguf", len(data), hashlib.sha256(data).hexdigest())
+            (weights / spec.filename).write_bytes(data)
+            tasks = review.review(review.example())["tasks"]
+            with (patch.dict(rt.MODELS, deepseek=spec),
+                  patch.object(rt, "available_memory", side_effect=[10**10, 0]),
+                  patch.object(rt, "engine_verified", return_value=True) as verified,
+                  patch.object(rt, "run_worker", return_value=b"ABSTAIN [end of text]\n\n\n") as launch):
+                card = review.review(
+                    review.example(), model="deepseek", store=tmp, approved=True, halt_check=lambda: False
+                )
+            verified.assert_called_once()
+            launch.assert_not_called()
+            self.assertEqual(card["status"], "low_memory")
+            self.assertEqual(card["tasks"], tasks)
+            self.assertIsNone(card["highlight"])
+            self.assertIs(card["execution_authorized"], False)
+            with rt.exclusive(root):
+                pass
+
     def test_rules_first_and_opt_in_only(self):
         with patch.object(rt, "classify", side_effect=AssertionError):
             card = review.review(review.example())

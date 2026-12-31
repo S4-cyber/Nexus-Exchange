@@ -1,7 +1,7 @@
 name: Windows portable model review
 on:
   push:
-    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness]
+    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness, codex/v1-review-limits-20261231]
 permissions:
   contents: read
 jobs:
@@ -45,6 +45,8 @@ jobs:
           $folder = Join-Path $env:RUNNER_TEMP 'Nexus review'
           Expand-Archive -LiteralPath 'portable.zip' -DestinationPath $folder
           Set-Location "$folder\Nexus-Exchange"
+          python -B -m unittest discover -s tests -p test_gguf_runtime.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Worker resource checks failed' }
           & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m tools.install_review --model both --store "$folder\Nexus-models" --download
           if ($LASTEXITCODE -ne 0) { throw 'Weight verification failed' }
       - name: Run both real models via the offline Windows launcher
