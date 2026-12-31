@@ -8,7 +8,7 @@ verification pending at preflight. Prior #73 full Windows passed.
 
 Acknowledge explicit offline confirmation. Existing trusted absolute local
 source directory, existing runtime lock, clean shutdown row; acquire lock
-while all cooperating processes are excluded. Known ten database filenames
+while all cooperating processes are excluded. Known database filenames
 only; required events/runtime tables, minimum expected tables per database,
 SQLite quick_check(1) and exact halted/shutdown state. Deny unknown database
 names, sidecars, symlinks at files, oversized files. 128 MiB/file, 512 MiB
@@ -39,7 +39,11 @@ Use absolute paths and a closed instance:
 - python -m nexus_exchange.database_backup verify <backup>
 - python -m nexus_exchange.database_backup restore <backup> <new-test-data> --confirm-offline
 
-Source-only maintenance CLI; no GUI or packaged maintenance command yet.
+The [portable recovery launcher](OFFLINE_RESTORE.md) uses the v2 format.
+The source CLI continues to support v1. Both verify the complete bounded
+Scout observation and checklist history, saved profile and available
+search receipt links before declaring success. Older profile revisions are
+valid historical contexts. Unknown or corrupted data requires local review.
 Never restore over a live data directory. The diagnostic now backs up the
 owned synthetic instance after partial settlement, restores to a separate
 new directory and opens that restored copy, requiring explicit resume,

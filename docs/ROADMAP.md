@@ -1,5 +1,14 @@
 # Nexus Exchange — Development Roadmap
 
+## Offline recovery before upgrades
+
+E19, E31, E39 and E40 now have a [portable maintenance procedure](OFFLINE_RESTORE.md).
+Both v1 and v2 backup checks validate the stored Scout rows, search references,
+checklist contexts and profile content before restore. Keep coverage for a
+superseded edition and a different current profile. Run `test_scout_snapshot.py`
+and `test_portable_maintenance.py` with unittest discovery. Independent owner
+restore, signing and release review remain open. H01–H08 remain in force.
+
 ## Reviewing a saved shortlist from Reports
 
 E07, E12, E14, E18, E33 and E34 have new candidate evidence on

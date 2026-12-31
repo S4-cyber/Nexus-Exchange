@@ -1,7 +1,7 @@
 name: Windows portable model review
 on:
   push:
-    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness, codex/v1-review-limits-20261231]
+    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness, codex/v1-review-limits-20261231, codex/v1-offline-restore-20261231]
 permissions:
   contents: read
 jobs:
@@ -22,6 +22,8 @@ jobs:
           mkdir "$folder/Nexus-Exchange"
           git archive HEAD | tar -x -C "$folder/Nexus-Exchange"
           cp 'tools/windows_review/Start Exchange.cmd' "$folder/"
+          cp 'tools/windows_review/Recovery Exchange.cmd' "$folder/"
+          printf 'Nexus-Exchange   %s\n' "$GITHUB_SHA" > "$folder/REVISIONS.txt"
           cd "$folder"
           zip -qr "$RUNNER_TEMP/portable.zip" .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -45,6 +47,10 @@ jobs:
           $folder = Join-Path $env:RUNNER_TEMP 'Nexus review'
           Expand-Archive -LiteralPath 'portable.zip' -DestinationPath $folder
           Set-Location "$folder\Nexus-Exchange"
+          & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m unittest discover -s tests -p test_portable_maintenance.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Portable recovery prompts failed' }
+          & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m unittest discover -s tests -p test_scout_snapshot.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Scout archive checks failed' }
           python -B -m unittest discover -s tests -p test_gguf_runtime.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Worker resource checks failed' }
           & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m tools.install_review --model both --store "$folder\Nexus-models" --download
@@ -58,5 +64,7 @@ jobs:
           set "HTTP_PROXY=http://127.0.0.1:9"
           set "HTTPS_PROXY=http://127.0.0.1:9"
           set "NO_PROXY=127.0.0.1,localhost"
+          call "Recovery Exchange.cmd" --check
+          if errorlevel 1 exit /b 1
           call "Start Exchange.cmd" --check
           exit /b %errorlevel%

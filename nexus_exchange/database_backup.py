@@ -5,7 +5,7 @@ authenticity claim, live migration, overwrite, or automatic recovery/resume.
 Explicitly excludes user-selected evidence files and exported artifacts.
 """
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
@@ -22,7 +22,7 @@ from .opportunity_archive import validate_observation_snapshot
 from .advisory_attempts import validate_ledger_snapshot
 from .quote_history_store import (DB_NAME as QUOTE_HISTORY_DB, MAX_DB_BYTES as MAX_QUOTE_HISTORY_DB_BYTES,
                                   validate_history_snapshot)
-from . import advisory_launch_marker
+from . import advisory_launch_marker, scout_snapshot
 from .scout import _timestamp
 from .cycle_history import BRIEF, MAX_BYTES as MAX_REPORT_BYTES, decode as decode_report, validate_archive
 
@@ -234,37 +234,41 @@ def _require_snapshot_schema(db, required):
             raise ValueError("SQLite snapshot schema mismatch")
 
 
+@contextmanager
+def _open_snapshot(path):
+    """Do not initialize schemas or create sidecars during closed-copy checks."""
+    uri = path.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+        _configure_snapshot_connection(db)
+        db.execute("BEGIN")
+        yield db
+
+
 def _database(path,name,*,validate_journal=False):
     """Read only, with no SQLite sidecars. Requires a closed trusted snapshot."""
-    uri=path.resolve(strict=True).as_uri()+"?mode=ro&immutable=1"
-    with closing(sqlite3.connect(uri,uri=True,timeout=5)) as db:
-        try:
-            _configure_snapshot_connection(db)
-            if db.execute("PRAGMA quick_check(1)").fetchall()!=[("ok",)]:
-                raise ValueError("SQLite snapshot integrity failure")
-            _require_snapshot_schema(db, DATABASES[name])
-            if name==REQUIRED:
-                rows=_read_runtime_rows(db)
-                if len(rows)!=1 or rows[0][0]!=1:
-                    raise ValueError("invalid runtime state")
-                state=_state(dict(zip(("state","reason","revision","changed_at"),rows[0][1:])))
-                if validate_journal:
-                    # SQLite quick_check validates pages, not event transitions.
-                    # Preserve valid interrupted/unconfirmed history without replay.
-                    read_projection(db)
-                    validate_archive(db)
-                    advisory_launch_marker.validate_snapshot(db)
-                return state
-            if name == "archive.sqlite3" and validate_journal:
-                db.execute("BEGIN")
-                validate_observation_snapshot(db)
-            if name == "local-advisory.sqlite3" and validate_journal:
-                validate_ledger_snapshot(db)
-            # Receipts need semantic validation in both backup formats.
-            if name == QUOTE_HISTORY_DB:
-                validate_history_snapshot(db)
-        finally:
-            pass
+    with _open_snapshot(path) as db:
+        if db.execute("PRAGMA quick_check(1)").fetchall()!=[("ok",)]:
+            raise ValueError("SQLite snapshot integrity failure")
+        _require_snapshot_schema(db, DATABASES[name])
+        if name==REQUIRED:
+            rows=_read_runtime_rows(db)
+            if len(rows)!=1 or rows[0][0]!=1:
+                raise ValueError("invalid runtime state")
+            state=_state(dict(zip(("state","reason","revision","changed_at"),rows[0][1:])))
+            if validate_journal:
+                # SQLite quick_check validates pages, not event transitions.
+                # Preserve valid interrupted/unconfirmed history without replay.
+                read_projection(db)
+                validate_archive(db)
+                advisory_launch_marker.validate_snapshot(db)
+            return state
+        if name == "archive.sqlite3" and validate_journal:
+            validate_observation_snapshot(db)
+        if name == "local-advisory.sqlite3" and validate_journal:
+            validate_ledger_snapshot(db)
+        # Receipts need semantic validation in both backup formats.
+        if name == QUOTE_HISTORY_DB:
+            validate_history_snapshot(db)
     return None
 
 
@@ -344,6 +348,9 @@ def verify_backup(directory,*,expected_manifest_sha256=None):
                                  validate_journal=manifest["format"]==REPORT_FORMAT)
         if row["name"]==REQUIRED and state!=manifest["runtime_state"]:
             raise ValueError("backup halt state mismatch")
+    # Check links across databases only after every named file has passed
+    # its own byte, SQLite and schema checks. Rehash the full set below.
+    scout_snapshot.validate(path, {row["name"] for row in manifest["files"]}, _open_snapshot)
     # Semantic checks open SQLite separately from the first byte pass. Detect
     # observed drift during those checks, including changes to earlier files.
     # This is bounded revalidation, not an atomic hostile-filesystem snapshot.
