@@ -75,11 +75,22 @@ def exercise(root):
 def main():
     import desktop
     from nexus_exchange import gguf_runtime as rt
+    from nexus_exchange import local_review
 
-    engine = rt.engine_directory(rt.bundled_store())
+    store = rt.bundled_store()
+    engine = rt.engine_directory(store)
     if sys.platform != "win32" or rt.engine_digest(engine) != rt.WINDOWS_BUNDLE:
         raise RuntimeError("Expected the verified portable Windows worker")
     print("Windows desktop review using", rt.worker_name(engine), flush=True)
+    data = local_review.example()
+    with rt.exclusive(store):
+        result = local_review.review(
+            data, model="deepseek", store=store, approved=True, halt_check=lambda: False
+        )
+        expected = dict(local_review.review(data), model="deepseek", status="busy")
+        if result != expected:
+            raise RuntimeError("Contended review changed the queue or lost the busy result")
+    print("Windows store contention OK, original checklist preserved", flush=True)
     with (tempfile.TemporaryDirectory(prefix="Nexus test ") as tmp,
           patch.object(tk.Tk, "mainloop", exercise)):
         desktop.main(data_directory=Path(tmp))

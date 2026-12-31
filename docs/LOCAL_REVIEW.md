@@ -31,6 +31,12 @@ AVX2-capable machines. Only one process loads a model at a time.
 The launcher also accepts `--check` to exercise both local models with
 disposable examples. This is optional. No network fetch occurs in the check.
 
+The check also holds the shared store lock during a competing request.
+On Windows, both apps use the same nonblocking byte-range lock. Only a
+lock conflict is reported as busy. Other file errors still block model
+work. The checklist stays available. Wait for the active review to finish
+or cancel it in the app that started it. Leave the lock file in place.
+
 The desktop check starts a fresh, halted Scout instance and drives
 the real example buttons. It verifies offline resume, one review at a
 time, worker cleanup and emergency halt without engaging a public source.

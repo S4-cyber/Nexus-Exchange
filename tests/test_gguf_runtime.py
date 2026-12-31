@@ -1,10 +1,11 @@
 """No downloads, native workers or model data are needed for this suite."""
 
+import ctypes
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from nexus_exchange import gguf_runtime as rt
 
@@ -65,8 +66,34 @@ class WorkerTests(unittest.TestCase):
             with self.subTest(raw=raw[:30]), self.assertRaises(ValueError):
                 rt.decode(raw, self.labels)
 
+    def test_windows_lock_conflict_has_a_specific_error_and_releases_on_stop(self):
+        api = Mock()
+        crt = Mock()
+        crt.get_osfhandle.return_value = 0x123456789
+        with (patch.object(rt.sys, "platform", "win32"),
+              patch.dict(rt.sys.modules, {"msvcrt": crt}),
+              patch.object(ctypes, "WinDLL", return_value=api, create=True),
+              patch.object(ctypes, "get_last_error", create=True) as error,
+              patch.object(ctypes, "WinError", side_effect=OSError, create=True) as winerror):
+            api.LockFile.return_value = 0
+            error.return_value = 33
+            with self.assertRaises(BlockingIOError), rt.windows_lock(4):
+                self.fail("second worker entered")
+            winerror.assert_not_called()
+            error.return_value = 6
+            with self.assertRaises(OSError), rt.windows_lock(4):
+                self.fail("invalid handle entered")
+            winerror.assert_called_once_with(6)
+            api.UnlockFile.assert_not_called()
+            api.LockFile.return_value = 1
+            api.UnlockFile.return_value = 1
+            with self.assertRaises(InterruptedError), rt.windows_lock(4):
+                raise InterruptedError()
+            api.UnlockFile.assert_called_once_with(*api.LockFile.call_args.args)
+            self.assertEqual(api.LockFile.call_args.args[0].value, 0x123456789)
+
     def test_shared_lock_and_stop_latch(self):
-        with rt.exclusive(self.root), self.assertRaises(OSError), rt.exclusive(self.root):
+        with rt.exclusive(self.root), self.assertRaises(BlockingIOError), rt.exclusive(self.root):
             self.fail("second worker entered")
         with rt.exclusive(self.root):
             pass

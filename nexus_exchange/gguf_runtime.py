@@ -125,6 +125,29 @@ def engine_digest(engine):
 
 
 @contextmanager
+def windows_lock(fd):
+    """Nonblocking, exclusive byte zero. The CRT can lose the conflict errno."""
+    if sys.platform != "win32":
+        raise OSError("Windows lock unavailable")
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+    # Preserve the full HANDLE on x64. The remaining DWORDs are offset and length.
+    region = (ctypes.c_void_p(msvcrt.get_osfhandle(fd)), 0, 0, 1, 0)
+    if not kernel.LockFile(*region):
+        error = ctypes.get_last_error()
+        if error == 33:  # ERROR_LOCK_VIOLATION
+            raise BlockingIOError("review busy")
+        raise ctypes.WinError(error)
+    try:
+        yield
+    finally:
+        if not kernel.UnlockFile(*region):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+@contextmanager
 def exclusive(root):
     """Lock shared by both apps. The OS releases it after a crash."""
     plain(root, directory=True)
@@ -133,16 +156,12 @@ def exclusive(root):
     with os.fdopen(os.open(path, flags, 0o600), "r+b") as handle:
         plain(path)
         if sys.platform == "win32":
-            import msvcrt
+            with windows_lock(handle.fileno()):
+                yield
+            return
+        import fcntl
 
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except PermissionError as exc:
-                raise BlockingIOError("review busy") from exc
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
 
 
