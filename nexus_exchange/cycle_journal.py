@@ -1,7 +1,7 @@
 """Read-only correlation of a saved Scout brief with validated journal events."""
 from datetime import datetime
 from typing import NamedTuple
-from .shortlist_review import changes
+from .shortlist_review import changes, review_scope_text
 import sqlite3
 from hashlib import sha256
 from .cycle_history import encode, decode
@@ -32,6 +32,21 @@ class _Outcome(NamedTuple):
 
 def describe_outcome(brief, read_history):
     return _outcome(brief, read_history).message
+
+
+def shortlist_digest(brief, events):
+    """Pin a modern shortlist to its terminal journal event, including row order."""
+    if not _outcome(brief, lambda: events).digest_matches:
+        raise ValueError("Unconfirmed Scout report")
+    if (brief.get("shortlist_available") is not True or
+            type(brief.get("external_actions")) is not int or brief["external_actions"] != 0):
+        raise ValueError("Shortlist unavailable")
+    rows = brief["shortlist"]
+    review_scope_text(brief.get("shortlist_scope"), rows, brief["sources"])
+    for row in rows:
+        if any(type(row.get(key)) is not str or not row[key] for key in ("notice_id", "title", "url")):
+            raise ValueError("Incomplete shortlist")
+    return sha256(encode(brief)).hexdigest()
 
 
 def _outcome(brief, read_history):

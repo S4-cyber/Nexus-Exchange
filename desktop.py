@@ -218,7 +218,7 @@ def main(*, data_directory=None, gui_smoke=False):
     from weakref import WeakSet
 
     from nexus_exchange.scout_review import (
-        ReviewJob, ReviewStrip, resolve_saved_notice, resolve_selected_notice, review_snapshot,
+        ReviewJob, ReviewStrip, resolve_notice_details, resolve_saved_notice, resolve_selected_notice, review_snapshot,
     )
 
     executor = ThreadPoolExecutor(max_workers=1)
@@ -302,7 +302,9 @@ def main(*, data_directory=None, gui_smoke=False):
         except (OSError, ValueError):
             messagebox.showinfo(name, f"Work folder: {directory / name}", parent=root)
 
-    review = EngagementReports(reports, open_work_folder, cycle_history.CycleHistory(store.db))
+    review = EngagementReports(reports, open_work_folder, cycle_history.CycleHistory(store.db),
+                               directory=directory, blocked=lambda: council_blocked(),
+                               open_notice=lambda row: show_notice_details(row))
     report_actions = review.actions
     result_panel = ttk.Frame(review.tabs)
     output = ScrolledText(result_panel, width=1, height=4, wrap="word", padx=8, pady=4)
@@ -1641,21 +1643,22 @@ def main(*, data_directory=None, gui_smoke=False):
         if stop.is_set():
             return
         try:
-            with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
-                row = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
-                                           halted=stop.is_set())
-            if stop.is_set():
-                return
-            value = saved_notice_text(row)
-            pin = row["observation_sha256"]
+            row = resolve_notice_details(directory, source, notice, now=datetime.now(timezone.utc),
+                                         halted=stop.is_set())
+            show_notice_details(row)
         except (ValueError, PermissionError, OSError, sqlite3.Error, KeyError):
             messagebox.showinfo("Notice details", "Saved notice could not be verified. Review Reports or refresh Scout.", parent=root)
+
+    def show_notice_details(row):
+        if stop.is_set():
             return
+        value = saved_notice_text(row)
+        initial = context_for(row)
         window, content = open_workspace(root, "Nexus Exchange | Opportunity details", 850, 600)
         controls = ttk.Frame(content)
         controls.pack(fill="x", padx=8, pady=4)
         status = ttk.Label(content, wraplength=770, justify="left",
-                           text="Review only. No offers, payments or other commercial actions.")
+                           text="Current checks on the saved notice. No live refresh or commercial actions.")
         status.pack(fill="x", padx=8, pady=4)
 
         def review(kind):
@@ -1663,17 +1666,16 @@ def main(*, data_directory=None, gui_smoke=False):
                 status.configure(text="Research halted or a task is running. Retry after it finishes.")
                 return
             try:
-                with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
-                    profile = profiles.load(halted=stop.is_set())
-                with LeadStore.open_read_only(directory / "scout-leads.sqlite3") as store:
-                    current = store.resolve_notice(source, notice, now=datetime.now(timezone.utc),
-                        profile=profile, expected_observation_sha256=pin, halted=stop.is_set())
+                current = resolve_saved_notice(directory, initial, now=datetime.now(timezone.utc),
+                                               halted=stop.is_set())
+                if current["blockers"] != row["blockers"]:
+                    raise ValueError("Notice holds changed")
                 if council_blocked():
                     raise PermissionError("Research halted or busy.")
                 if kind == "checklist":
                     checklist_window(current, window)
                 else:
-                    if profile is None:
+                    if initial["profile_revision"] is None:
                         status.configure(text="Save search preferences before opening a hypothetical Council plan.")
                         return
                     open_scenario_window(window, current, directory=directory, halt_check=stop.is_set,

@@ -1,5 +1,25 @@
 # Nexus Exchange — Development Roadmap
 
+## Reviewing a saved shortlist from Reports
+
+E07, E12, E14, E18, E33 and E34 have new candidate evidence on
+`codex/v1-offline-readiness` from
+[20eee8d](https://github.com/S4-cyber/Nexus-Exchange/commit/20eee8d13b8dd038a84c6a84316c33c8936b8f1b).
+The selected report must still match a terminal journal record and its
+saved review limits. Reopening a notice checks source, notice ID, edition
+digest, archive identity, retrieval time, title and URL. The current
+profile and archive are read without creating either store. A new cycle
+clears the selection unless the reviewer pinned an unchanged older brief.
+Changes in the profile or holds after opening require another review
+before handing off to the checklist or hypothetical Council plan.
+
+Use `python -m unittest discover -s tests -p test_brief_notice.py` with a
+display to exercise the selector and real SQLite archives. The fixtures
+use synthetic adapter replies. No provider consent or source authenticity
+can be inferred. Next, review E39–E40 on the exact Windows package and
+rehearse recovery on the owner's machine. H01–H08 remain in force.
+Independent release acceptance remains 0/42.
+
 ## Windows offline review
 
 [Portable x64 checks](LOCAL_REVIEW.md) now cover private Python, static

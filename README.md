@@ -18,6 +18,21 @@ from source. In the offline edition, **Research → Local AI** offers a
 Selected Scout notices and saved checklists also support this check.
 The model cannot clear a hold.
 
+### Review a saved shortlist
+
+Open **Reports → Cycle briefs**. Choose the latest cycle or an earlier
+one, select a notice, then choose **Review notice**. After a restart,
+check the reason for the halt and use **Settings → Resume offline** when
+safe. You can leave Engage off. The desktop checks the report against
+the local journal and reopens the same saved edition with today's
+deadline checks and current search preferences.
+
+**Returned** and **Archive only** describe the selected cycle. Neither
+label confirms that the opportunity is still open. If a newer edition
+has arrived or the report cannot be verified, use **Research → Review
+saved leads** to inspect current records. The report remains historical.
+No public lookup, model call, bid or message is triggered by this review.
+
 ### Engage on Windows
 
 Select **Engage** on Home. Scout immediately searches UK Find a Tender, CanadaBuys, EU TED and UK Contracts Finder with native public-research presets, archives observations, checks capability and source holds, and compiles a review brief. A saved SAM.gov public API key in Accounts adds federal solicitations: one bounded automatic request per cycle over a 30-day window, rotating eight broad service-title terms (or saved keywords) across solicitation and combined synopsis/solicitation types. A missing key is explicitly reported, and provider quota restrictions still apply. Accounts optionally records the owner-declared last renewal date (UTC calendar date), warns from day 75, and pauses automatic SAM searches from day 90 until renewed. Legacy keys remain usable with an unknown-date notice; saving a key is not proof it was renewed or works. Manual searches still require a separately supplied key. Manual searches retain their existing request budget. Saved source selections, availability and CPV choices take precedence; blank CPV choices use 72 and 79 as research filters only. Canada uses an expanded, accent- and punctuation-normalized bilingual title vocabulary in a single daily-dataset download; the manual capability planner retains narrow exact searches and receipts. EU TED rotates five publication date bands across the most recent 61 calendar days and the selected CPV classifications, to reduce repeated newest-page searches without raising per-cycle limits. Hover or keyboard-focus a source tile to see its latest diagnostic and timestamp directly below the tiles. The selected source retains its diagnostic. Counts remain historical observations, not verified live jobs. UK defaults cover the weekend/previous Friday within existing request limits. Fresh Search settings preselect the four public sources without saving a profile or inventing owner hours. Existing saved profiles are not overwritten. Use public presets to opt into those sources in an existing profile. Startup remains halted; cached findings are visible and Engage grants the existing bounded search session. Scout repeats one hour after each completed cycle while the desktop is open. Emergency halt cancels future cycles and interrupts active work at its next checkpoint. A restart opens paused and retains the latest completed brief.

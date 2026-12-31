@@ -7,6 +7,9 @@ from threading import Event
 from . import gguf_runtime as runtime
 from . import local_review
 from .checklist_store import context_for
+from .cycle_history import latest
+from .cycle_journal import shortlist_digest
+from .event_store import read_projection
 from .lead_store import LeadStore, ResultChangedError
 from .owner_profile import ProfileStore
 from .research_queue import KNOWN, research_queue
@@ -37,6 +40,32 @@ def _notice_stores(directory, halted):
 def resolve_selected_notice(directory, report, index, *, now, halted):
     with _notice_stores(directory, halted) as (archive, profile):
         return archive.resolve_result(report, index, now=now, profile=profile, halted=halted)
+
+
+def resolve_notice_details(directory, source, notice, *, now, halted, expected_digest=None):
+    with _notice_stores(directory, halted) as (archive, profile):
+        return archive.resolve_notice(source, notice, now=now, profile=profile,
+                                      expected_observation_sha256=expected_digest, halted=halted)
+
+
+def resolve_brief_notice(directory, history, index, *, digest, pinned, now, halted):
+    """Reopen only the displayed edition. Recompute current holds and preferences."""
+    if halted is not False:
+        raise PermissionError("Review blocked")
+    brief = latest(directory) if pinned is None else history.read(pinned)
+    if brief is None or type(digest) is not str or (
+            shortlist_digest(brief, read_projection(history.db)["history"]) != digest):
+        raise ResultChangedError("The selected brief changed.")
+    rows = brief["shortlist"]
+    if type(index) is not int or not 0 <= index < len(rows):
+        raise ValueError("Select one shortlisted notice.")
+    row = rows[index]
+    lead = resolve_notice_details(directory, row["source"], row["notice_id"], now=now,
+                                  expected_digest=row["observation_sha256"], halted=halted)
+    if (lead["key"] != row["lead_key"] or lead["retrieved_at"] != row["retrieved_at"]
+            or lead["title"] != row["title"] or lead["source_url"] != row["url"]):
+        raise ResultChangedError("The selected observation changed.")
+    return lead
 
 
 def resolve_saved_notice(directory, initial, *, now, halted):
