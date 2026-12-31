@@ -1,4 +1,4 @@
-"""Shared offline worker for the two source-only Nexus checklist tools.
+"""Offline CPU worker for Nexus review checklists.
 
 Requires an owner-controlled model store and trusted ancestors. A process
 boundary, a time limit and artifact verification are not an OS sandbox.
@@ -49,6 +49,20 @@ ENGINES = {
 }
 
 
+def bundled_store():
+    """Resolve only from an installed executable or checkout, never from a client or cwd."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "Nexus-models"
+    return Path(__file__).resolve().parents[2] / "Nexus-models"
+
+
+def engine_directory(store):
+    """The combined offline edition shares weights, with one pinned engine per OS."""
+    if sys.platform == "win32" and (store / "engine-win32").exists():
+        return store / "engine-win32"
+    return store / "engine"
+
+
 def plain(path, *, directory=False):
     info = path.lstat()
     if (
@@ -92,7 +106,10 @@ def exclusive(root):
         if sys.platform == "win32":
             import msvcrt
 
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as exc:
+                raise BlockingIOError("review busy") from exc
         else:
             import fcntl
 
@@ -228,6 +245,7 @@ def run_worker(args, env, engine, halt_check, *, seconds=90):
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         while True:
@@ -266,7 +284,7 @@ def classify(store, model, text, labels, *, approved, halt_check, inspect_weight
     if sys.platform not in ENGINES or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise OSError("unsupported platform")
     spec = MODELS[model]
-    weight, engine = root / "weights" / spec.filename, root / "engine"
+    weight, engine = root / "weights" / spec.filename, engine_directory(root)
     args, env = command(engine, weight, model, text, labels)
     with exclusive(root):
         if available_memory() < spec.size + 2304 * 1024**2:

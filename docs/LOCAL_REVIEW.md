@@ -1,11 +1,26 @@
 # Local second opinion for Scout document checks
 
-The checklist works offline with Python 3.10+ and no weights. Run commands
-from this source checkout. The optional reviewer is a separate experiment.
-It can highlight one existing task or abstain. Rules determine the order,
-all holds stay in place and every result has `execution_authorized=false`.
-Keep inference off for routine work. No desktop launch, background service,
-account integration or cloud inference is involved.
+## In the offline review bundle
+
+Open **Research → Local AI** for a fictional deadline and cost example.
+If halted, first check why. Only when safe, choose **Settings → Resume
+offline**. Leave **Engage** off for offline review. The same controls are
+available for selected Scout notices and saved review checklists. Choose
+**Ask Gemma 4** or **Ask DeepSeek** for one check. Changing the notice,
+closing the view or halting discards pending advice. The worker sees hold
+codes only. It cannot send a bid, clear a hold or draft a contract.
+
+Both projects share one sibling `Nexus-models` directory. Keep the whole
+bundle together in a local writable directory. No service, API key or
+separate model setup is needed in this edition. The models stay unloaded
+until requested. Use **Stop review** to cancel. A model can highlight one
+existing check or abstain. Rules determine the order and every review has
+`execution_authorized=false`. All holds stay in place.
+
+The source-only download includes the rules and integration code. It omits
+weights and native engines. To build a store from source see the optional
+installation below. Run the commands from this project's root with Python
+3.10 or later.
 
 ## Generate a checklist
 
@@ -94,8 +109,10 @@ filesystem or replace OS sandboxing.
 
 ## Maintenance
 
-Keep `tools/gguf_runtime.py` and `tools/install_review.py` byte-identical
-across both projects when changing pins. Keep app-specific inspection,
-policy and task projection in `tools/local_review.py`. Rerun both offline
-test suites before any rollout. Never add weights, downloaded engines or
-private checklists to version control.
+Keep `nexus_exchange/gguf_runtime.py` byte-identical to its counterpart in the
+other project. Exchange checks its reviewed source digest before allowing
+the CPU worker in the release scan. Review changes to its process boundary
+before updating the pin. Keep `tools/install_review.py` in sync apart from
+package imports. App-specific inspection, policy and task projection live
+in `nexus_exchange/local_review.py`. Run both suites when changing the contract.
+Never add weights, downloaded engines or private checklists to Git.

@@ -215,7 +215,18 @@ def main(*, data_directory=None, gui_smoke=False):
         root.protocol("WM_DELETE_WINDOW", close_maintenance)
         root.mainloop()
         return
+    from weakref import WeakSet
+
+    from nexus_exchange.scout_review import ReviewJob, ReviewStrip
+
     executor = ThreadPoolExecutor(max_workers=1)
+    local_job = ReviewJob(executor, stop.is_set)
+    strips: WeakSet[ReviewStrip] = WeakSet()
+
+    def add_review(parent, snapshot, *, example=False):
+        strip = ReviewStrip(root, parent, local_job, busy, snapshot, example=example)
+        strips.add(strip)
+        return strip
     future: Future | None = None
     engaged = False
     cycle_maintenance = False
@@ -226,7 +237,7 @@ def main(*, data_directory=None, gui_smoke=False):
     scenario_report: dict | None = None
     latest_results_window = None
     def other_busy():
-        return (future is not None or stop.browser_process_pending()
+        return (future is not None or local_job.pending() or stop.browser_process_pending()
                 or stop.advisory_process_pending())
     sec_dispatch = SecTaskDispatcher(executor=executor, other_busy=other_busy, halt_check=stop.is_set)
     def busy():
@@ -242,6 +253,7 @@ def main(*, data_directory=None, gui_smoke=False):
             cycle_timer.cancel()
         except tk.TclError:
             pass  # Ticket already invalidated; no stale Scout callback can run.
+        local_job.cancel()
         sec_dispatch.close()
         executor.shutdown(wait=True, cancel_futures=True)
         stop.drain_browser_process()
@@ -420,6 +432,9 @@ def main(*, data_directory=None, gui_smoke=False):
     def show_halted(message):
         nonlocal scenario_report, engaged, next_due
         sec_dispatch.cancel()
+        local_job.cancel()
+        for strip in list(strips):
+            strip.clear()
         engaged = False
         next_due = None
         try:
@@ -781,6 +796,7 @@ def main(*, data_directory=None, gui_smoke=False):
             return int(selection[0]) if selection else None
         def display(event=None):
             index = selected_index()
+            selected_review.clear()
             message.configure(text="")
             state = "disabled" if index is None else "normal"
             review_button.configure(state=state)
@@ -839,6 +855,16 @@ def main(*, data_directory=None, gui_smoke=False):
         notice_button.pack(side="left", padx=5)
         message = ttk.Label(content, wraplength=800, justify="left")
         message.pack(before=tree_area, anchor="w", padx=12)
+        def selected_holds():
+            position = selected_index()
+            if position is None:
+                raise ValueError("No selected notice")
+            lead = leads[position]
+            return (position, lead["notice_id"]), tuple(lead["blockers"])
+
+        selected_review = add_review(content, selected_holds)
+        if leads:
+            selected_review.frame.pack(before=tree_area, fill="x", padx=12, pady=4)
         tree.bind("<<TreeviewSelect>>",display)
         if leads:
             tree.selection_set("0")
@@ -1424,7 +1450,7 @@ def main(*, data_directory=None, gui_smoke=False):
         return window
     def checklist_window(row,parent,*,smoke=False,previous=None):
         initial=context_for(row)
-        def current_context():
+        def current_notice():
             if stop.is_set():
                 raise PermissionError("HALTED")
             with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
@@ -1434,7 +1460,17 @@ def main(*, data_directory=None, gui_smoke=False):
                     lead_key=initial["lead_key"],profile=profile,limit=1,halted=stop.is_set())
             if not result["leads"] or context_for(result["leads"][0])!=initial:
                 raise ValueError("Observation or profile changed. Refresh Scout history.")
+            return result["leads"][0]
+
+        def current_context():
+            current_notice()
             return initial
+
+        def saved_holds():
+            latest = current_notice()
+            if latest["blockers"] != row["blockers"]:
+                raise ValueError("Notice holds changed")
+            return initial, tuple(latest["blockers"])
         current_context()
         if previous is None:
             window, content = open_workspace(parent, "Nexus Exchange | Persistent To Do", 1000, 720)
@@ -1451,6 +1487,8 @@ def main(*, data_directory=None, gui_smoke=False):
         ttk.Label(content,text=row["title"],wraplength=940).pack(padx=12)
         ttk.Label(content,text="Evidence noted means an owner assertion, NOT verification or authorization.",
             wraplength=940).pack(pady=4)
+        saved_review = add_review(content, saved_holds)
+        saved_review.frame.pack(fill="x", padx=12, pady=4)
         summary=ttk.Label(content)
         summary.pack()
         tree=ttk.Treeview(content,columns=("instruction","state"),show="headings",height=9)
@@ -1498,6 +1536,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 select()
         def reload():
             nonlocal data
+            saved_review.clear()
             data=None
             try:
                 with ChecklistStore(directory / "scout-todo.sqlite3") as store:
@@ -2042,6 +2081,11 @@ def main(*, data_directory=None, gui_smoke=False):
         lambda: busy() is not False or stop.is_set(),
         preview_retention=stop.preview_transaction_retention,
         apply_retention=stop.apply_transaction_retention)
+    # A fixture can be reviewed without connecting a source or engaging a Scout cycle.
+    example_review = add_review(research, lambda: (
+        "example", ("EXACT_DEADLINE_TIMEZONE_UNVERIFIED", "CASH_EXPOSURE_UNKNOWN")
+    ), example=True)
+    example_review.frame.pack(fill="x", pady=(0, 9))
     heading(research, "Work from a file")
     file_actions = action_row(research)
     importer = ttk.Button(file_actions, text="Import opportunities", command=import_file)
@@ -2357,6 +2401,8 @@ def main(*, data_directory=None, gui_smoke=False):
         if home_sources.selected_source is not None or any(row[1] == "Finding" for row in home_live.visible.values()):
             raise RuntimeError("Home task list mixed source findings after Back")
         todo_window=checklist_window(todo_row,root,smoke=True)
+        if local_job.pending():
+            raise RuntimeError("Opening a Scout view must never run a local model")
         # Use the first-run workflow to set up the profile needed by the receipt smoke.
         def descendants(parent):
             for child in parent.winfo_children():
@@ -2367,6 +2413,9 @@ def main(*, data_directory=None, gui_smoke=False):
             return next(widget for widget in descendants(parent)
                         if isinstance(widget, kind) and widget.cget("text") == label)
 
+        for pane in (research, todo_window, ted_window, fts_window, canada_window, spending_window):
+            for title in ("Ask Gemma 4", "Ask DeepSeek", "Stop review"):
+                control(pane, ttk.Button, title)
         for pane, expected in ((ted_window, "each lot"), (fts_window, "incomplete"),
                                (canada_window, "newest dataset"), (spending_window, "separate open notice")):
             widget = next(w for w in descendants(pane) if isinstance(w, ScrolledText))

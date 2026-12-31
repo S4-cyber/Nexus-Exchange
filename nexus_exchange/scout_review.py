@@ -1,0 +1,156 @@
+"""Single owner-thread review ticket. Workers see a detached list of Scout holds."""
+import sqlite3
+from functools import partial
+from threading import Event
+
+from . import gguf_runtime as runtime
+from . import local_review
+from .research_queue import KNOWN, research_queue
+
+
+class ReviewJob:
+    def __init__(self, executor, halted):
+        self.executor = executor
+        self.halted = halted
+        self.future = None
+        self.cancelled = Event()
+        self.holds: tuple[str, ...] = ()
+
+    def pending(self):
+        return self.future is not None
+
+    def cancel(self):
+        self.cancelled.set()
+
+    def start(self, model, holds):
+        if self.pending() or self.halted() is not False:
+            raise PermissionError("Review blocked")
+        research_queue(holds)
+        if model not in runtime.MODELS or not holds or set(holds) - KNOWN:
+            raise ValueError("Unrecognized model or hold")
+        self.holds = tuple(holds)
+        self.cancelled = Event()
+        self.future = self.executor.submit(
+            local_review.review, self.holds, model=model, store=runtime.bundled_store(),
+            approved=True, halt_check=self.stopped,
+        )
+
+    def stopped(self):
+        return self.cancelled.is_set() or self.halted() is not False
+
+    def collect(self, current):
+        if self.future is None or not self.future.done():
+            raise RuntimeError("Review is not ready")
+        future, self.future = self.future, None
+        result = future.result()
+        if self.stopped() or self.holds != tuple(current):
+            return None
+        if result["execution_authorized"] is not False or result["tasks"] != research_queue(current):
+            raise ValueError("Review scope changed")
+        return result
+
+
+def describe(result):
+    tasks = result["tasks"]
+    chosen = next((item for item in tasks if item["task"] == result["highlight"]), None)
+    if chosen is not None and result["status"] in {"agrees", "disagrees"}:
+        if chosen == tasks[0]:
+            return "Matches the first check. " + tasks[0]["instruction"]
+        return "Different suggestion. " + chosen["instruction"] + " Keep the original order."
+    return {
+        "abstained": "No suggestion. Follow the existing checklist.",
+        "low_memory": "Insufficient free memory. Follow the existing checklist.",
+        "busy": "Another local review is running. Follow the existing checklist.",
+        "blocked": "Review stopped. All holds remain in place.",
+        "timeout": "Review timed out. All holds remain in place.",
+        "unavailable": "Model unavailable. Keep the included Nexus-models folder with the apps.",
+    }.get(result["status"], "Review failed verification. Follow the existing checklist.")
+
+
+class ReviewStrip:
+    """Root polls through page destruction. Never deliver to a different notice."""
+
+    def __init__(self, root, parent, job, busy, snapshot, *, example=False):
+        from tkinter import ttk
+
+        self.root = root
+        self.job = job
+        self.busy = busy
+        self.snapshot = snapshot
+        self.own = False
+        title = "Local AI  /  Experimental second opinion"
+        if example:
+            title += "  /  Fictional example"
+        self.frame = ttk.LabelFrame(parent, text=title, padding=6)
+        buttons = ttk.Frame(self.frame)
+        buttons.pack(anchor="w")
+        self.ask = []
+        for model, title in (("gemma", "Ask Gemma 4"), ("deepseek", "Ask DeepSeek")):
+            button = ttk.Button(buttons, text=title, command=partial(self.start, model))
+            button.pack(side="left", padx=(0, 5))
+            self.ask.append(button)
+        self.stop = ttk.Button(buttons, text="Stop review", state="disabled", command=self.clear)
+        self.stop.pack(side="left")
+        hint = ("Fictional example. Verify the closing time before checking costs. " if example else "")
+        self.hint = hint + "One offline check per click. The model cannot clear a hold."
+        self.label = ttk.Label(self.frame, text=self.hint, wraplength=570 if example else 730, justify="left")
+        self.label.pack(fill="x", pady=(4, 0))
+        self.frame.bind("<Destroy>", self.destroyed, add="+")
+
+    def destroyed(self, event):
+        if event.widget == self.frame and self.own:
+            self.job.cancel()
+
+    def clear(self):
+        if self.own:
+            self.job.cancel()
+        if self.frame.winfo_exists():
+            self.label.configure(text="Stopping review…" if self.own else self.hint)
+
+    def start(self, model):
+        if self.busy() or self.own:
+            self.label.configure(text="Wait for the current task to finish.")
+            return
+        if self.job.halted() is not False:
+            self.label.configure(text="Halted. Review the stop before choosing Resume offline.")
+            return
+        try:
+            identity, holds = self.snapshot()
+            self.job.start(model, holds)
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError, sqlite3.Error):
+            self.label.configure(text="No current reviewable checks. Refresh the notice or use the checklist.")
+            return
+        self.own = True
+        for button in self.ask:
+            button.configure(state="disabled")
+        self.stop.configure(state="normal")
+        name = "Gemma 4" if model == "gemma" else "DeepSeek"
+        self.label.configure(text=name + " is checking the hold codes on this computer…")
+        self.root.after(100, self.poll, identity, name)
+
+    def poll(self, identity, name):
+        from tkinter import TclError
+
+        if not self.job.future.done():
+            self.root.after(100, self.poll, identity, name)
+            return
+        current = ()
+        try:
+            if self.frame.winfo_exists() and not self.job.stopped():
+                key, holds = self.snapshot()
+                if key == identity:
+                    current = tuple(holds)
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, TclError, sqlite3.Error):
+            self.job.cancel()
+        try:
+            result = self.job.collect(current)
+            text = (name + " · " + describe(result) if result is not None
+                    else "Review discarded. All holds remain in place.")
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, MemoryError):
+            text = "Review unavailable. Keep all original checks."
+        self.own = False
+        if self.frame.winfo_exists():
+            for button in self.ask:
+                button.configure(state="normal")
+            self.stop.configure(state="disabled")
+            self.label.configure(text=text)

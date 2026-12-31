@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools import gguf_runtime as rt
+from nexus_exchange import gguf_runtime as rt
 
 
 class WorkerTests(unittest.TestCase):

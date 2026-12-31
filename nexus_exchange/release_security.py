@@ -5,17 +5,16 @@ history scan, independent audit or legal/license approval.
 """
 import argparse
 import ast
-from hashlib import sha256
-from importlib import metadata
 import json
-import os
-from pathlib import Path
 import re
 import sqlite3
 import ssl
 import stat
 import sys
 import unicodedata
+from hashlib import sha256
+from importlib import metadata
+from pathlib import Path
 
 from .preview_security import MAX_SOURCE_BYTES, MAX_SOURCE_FILES, MAX_TOTAL_SOURCE_BYTES
 
@@ -96,6 +95,14 @@ def scan_source(path,raw):
     def finding(code,line):
         findings.add((code,line))
 
+    # Only the reviewed CPU worker may read Windows RAM and spawn the pinned offline
+    # engine. Path and normalized bytes are both required, including in source CI.
+    cpu_path = path == "nexus_exchange/gguf_runtime.py"
+    cpu_pinned = cpu_path and _hash(raw.replace(b"\r\n", b"\n")) == (
+        "54059ae3fa45ca290b397e1bccb4e7dc39693c55e1456c18de86cc0adff05515")
+    if cpu_path and not cpu_pinned:
+        finding("LOCAL_CPU_WORKER_REVIEW_REQUIRED",1)
+
     # Admit only this exact, read-only candidate, not general socket access.
     # Normalize checkout line endings for Windows; any other source change
     # requires a new explicit review of the connector and its pin.
@@ -128,7 +135,9 @@ def scan_source(path,raw):
             aliases[local]=resolved
             if root not in sys.stdlib_module_names and root not in ("nexus_exchange","desktop"):
                 finding("NON_STDLIB_APPLICATION_IMPORT",node.lineno)
-            if root in _UNSAFE_IMPORTS and not (path == "nexus_exchange/account_vault.py" and root == "ctypes"):
+            if (root in _UNSAFE_IMPORTS
+                    and not (path == "nexus_exchange/account_vault.py" and root == "ctypes")
+                    and not (cpu_pinned and imported in ("subprocess","ctypes"))):
                 finding("RESTRICTED_IMPORT",node.lineno)
             # urllib.parse is local URL manipulation and is not itself a network call.
             if any(_within(imported,n) or _within(resolved,n) for n in _NETWORK_ROOTS):
@@ -158,7 +167,8 @@ def scan_source(path,raw):
             continue
         call=name(node.func)
         if call in _UNSAFE_CALLS or call.startswith(("subprocess.","os.exec","os.spawn")):
-            finding("RESTRICTED_DYNAMIC_OR_PROCESS_CALL",node.lineno)
+            if not (cpu_pinned and call == "subprocess.Popen"):
+                finding("RESTRICTED_DYNAMIC_OR_PROCESS_CALL",node.lineno)
         if isinstance(node.func,ast.Attribute) and node.func.attr in ("enable_load_extension","load_extension","executescript"):
             finding("RESTRICTED_SQLITE_CALL",node.lineno)
         if any(kw.arg=="shell" and isinstance(kw.value,ast.Constant) and kw.value.value is True
@@ -243,7 +253,7 @@ def _license_hint(value):
 def inventory(distributions,*,expect_packager=False):
     if type(expect_packager) is not bool:
         raise ValueError("explicit packager check required")
-    rows=[]
+    rows: list[dict] = []
     names=set()
     for dist in distributions:
         if len(rows)>=MAX_DIST:

@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import gguf_runtime as rt
+from nexus_exchange import gguf_runtime as rt
+from nexus_exchange.governor import Action
 from tools import local_review as review
 
 
@@ -212,11 +213,11 @@ class ReviewTests(unittest.TestCase):
         data = ["CONTRACTOR_INTELLIGENCE_ONLY", "OWNER_APPROVAL_REQUIRED"]
         with (
             patch.object(rt, "classify", side_effect=AssertionError),
-            patch.object(review, "decide") as gate,
+            patch("nexus_exchange.local_review.decide") as gate,
         ):
             gate.return_value.allowed = False
             card = review.review(data, model="gemma", store="no", approved=True, halt_check=lambda: False)
-            gate.assert_called_once_with(review.Action.RESEARCH_LOCAL, halted=False)
+            gate.assert_called_once_with(Action.RESEARCH_LOCAL, halted=False)
         self.assertEqual(card["status"], "blocked")
         self.assertEqual([t["task"] for t in card["tasks"]], ["AWARD_HISTORY"])
         with self.assertRaises(ValueError):

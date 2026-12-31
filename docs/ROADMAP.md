@@ -2,9 +2,10 @@
 
 ## Local review checkpoint
 
-E16 / E27 / E37 / E38 now have a [source-only checklist experiment](LOCAL_REVIEW.md).
-Scout holds feed a fixed checklist. A separately approved local CPU process
-may highlight an existing item. The default stays rules-only. Native Windows
+E16 / E27 / E37 / E38 have an [offline checklist experiment](LOCAL_REVIEW.md).
+Research, selected notices and saved review checklists now offer an explicit
+Gemma 4 or DeepSeek second opinion. A local CPU process may highlight an
+existing check. A changed notice or halt invalidates a pending answer. The default stays rules-only. Native Windows
 verification, production containment, Operator integration and independent
 acceptance remain open. No release gate or external action is authorized.
 

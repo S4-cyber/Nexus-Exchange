@@ -2,8 +2,9 @@
 
 Owner directive, 2026-12-03: Operator must produce substantial digital deliverables, including generated images and video, with a heavyweight standalone local AI and persistent learning shared with Scout and Council. Retain all existing no-spend, no-custody, no-inventory, no-live-action and release safeguards. This is a new capability track within E01–E42, not extra accepted gates.
 
-The [local checklist tool](LOCAL_REVIEW.md) is available for offline
-Scout research. It is separate from the Operator runtime and the Windows
+The [local checklist tool](LOCAL_REVIEW.md) is available in the Research
+tab, Scout notices, saved checklists and CLI. It can run one pinned CPU
+model on hold codes at the user's request. It is separate from the Operator runtime and the Windows
 AI03 approval path. Production dependency and containment reviews remain
 required before any Operator worker or generated document can be connected.
 

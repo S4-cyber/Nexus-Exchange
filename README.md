@@ -8,8 +8,10 @@ Independent commercial intelligence and review-only intermediary workflow resear
 Scout's **Capability search planner** builds explicit read-only search options from the current declared owner profile and implemented Operator service. See [capability discovery](docs/SCOUT_CAPABILITY_DISCOVERY.md). In the manual planner each search requires separate consent; no automatic outreach or transactions. Completed capability searches are recorded with their archive observations and recent repeat hints; see [search history](docs/SCOUT_SEARCH_HISTORY.md). The [search performance](docs/SCOUT_DISCOVERY_PERFORMANCE.md) view orders unchanged local search options using bounded, archive-consistent historical evidence.
 
 For a printable Scout checklist, run `python -m tools.local_review --example --markdown`
-from source. The [optional offline reviewer](docs/LOCAL_REVIEW.md) can flag
-a different check for a person to inspect. It cannot clear a hold.
+from source. In the offline edition, **Research → Local AI** offers a
+[Gemma 4 or DeepSeek review](docs/LOCAL_REVIEW.md) of a fictional example.
+Selected Scout notices and saved checklists also support this check.
+The model cannot clear a hold.
 
 ### Engage on Windows
 

@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from tools import gguf_runtime as rt
+from nexus_exchange import gguf_runtime as rt
 
 ARCHIVES = {
     "linux": (
@@ -135,7 +135,7 @@ def extract(archive, engine, system):
 def install(root, specs):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     weights = root / "weights"
-    engine = root / "engine"
+    engine = rt.engine_directory(root)
     with rt.exclusive(root):
         weights.mkdir(mode=0o700, exist_ok=True)
         rt.plain(weights, directory=True)
