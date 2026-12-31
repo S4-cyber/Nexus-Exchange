@@ -75,3 +75,46 @@ class IntegratedReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.job.start("gemma",["IGNORE_POLICY"])
         self.assertFalse(self.job.pending())
+
+    def test_unchanged_holds_cannot_move_a_result_to_another_selection(self):
+        from unittest.mock import Mock
+        from nexus_exchange.scout_review import ReviewStrip
+
+        for change in ("notice", "profile", "replaced", "current"):
+            with self.subTest(change=change):
+                strip = Mock(spec=ReviewStrip)
+                strip.root = Mock()
+                strip.job = self.job
+                strip.own = False
+                strip.busy = lambda: False
+                strip.frame = Mock()
+                strip.refresh = Mock()
+                strip.snapshot = Mock(return_value=(("old-id", "v1"), self.holds))
+                ReviewStrip.start(strip, "gemma")
+                with patch.object(rt, "classify", return_value="VERIFY_DEADLINE") as infer:
+                    self.pool.run()
+                self.assertNotIn("old-id", infer.call_args.args[2])
+                if change == "notice":
+                    strip.snapshot.return_value = (("new-id", "v1"), self.holds)
+                if change == "profile":
+                    strip.snapshot.return_value = (("old-id", "v2"), self.holds)
+                if change == "replaced":
+                    strip.snapshot.side_effect = ValueError("Observation has changed")
+                ReviewStrip.poll(strip, *strip.root.after.call_args.args[2:])
+                text = strip.refresh.call_args.args[0]
+                self.assertIn("Matches" if change == "current" else "discarded", text)
+                self.assertFalse(strip.own or self.job.pending())
+
+    def test_invalid_worker_card_never_reaches_the_review_label(self):
+        for change in ({"model": "deepseek"}, {"highlight": "OTHER"},
+                       {"status": "disagrees"}, {"status": "abstained"},
+                       {"execution_authorized": True}):
+            with self.subTest(change=change):
+                self.job.start("gemma", self.holds)
+                card = review.review(self.holds)
+                card.update(model="gemma", status="agrees", highlight="VERIFY_DEADLINE")
+                card.update(change)
+                self.pool.future.set_result(card)
+                with self.assertRaises(ValueError):
+                    self.job.collect(self.holds)
+                self.assertFalse(self.job.pending())

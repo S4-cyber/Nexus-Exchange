@@ -92,6 +92,36 @@ class WorkerTests(unittest.TestCase):
             api.UnlockFile.assert_called_once_with(*api.LockFile.call_args.args)
             self.assertEqual(api.LockFile.call_args.args[0].value, 0x123456789)
 
+    def test_windows_unlock_error_closes_handle_and_allows_next_request(self):
+        api, crt = Mock(), Mock()
+        handles = []
+        fdopen = os.fdopen
+
+        def track(*args):
+            handle = fdopen(*args)
+            handles.append(handle)
+            return handle
+
+        crt.get_osfhandle.return_value = 123
+        api.LockFile.return_value = 1
+        api.UnlockFile.side_effect = [0, 1]
+        with (patch.object(rt.sys, "platform", "win32"),
+              patch.dict(rt.sys.modules, {"msvcrt": crt}),
+              patch.object(ctypes, "WinDLL", return_value=api, create=True),
+              patch.object(ctypes, "get_last_error", return_value=6, create=True),
+              patch.object(ctypes, "WinError", side_effect=OSError, create=True) as failure,
+              patch.object(rt.os, "fdopen", side_effect=track)):
+            with self.assertRaises(OSError) as caught, rt.exclusive(self.root):
+                self.assertFalse(handles[0].closed)
+            self.assertIs(type(caught.exception), OSError)
+            failure.assert_called_once_with(6)
+            self.assertTrue(handles[0].closed)
+            with rt.exclusive(self.root):
+                self.assertFalse(handles[1].closed)
+            self.assertTrue(handles[1].closed)
+            self.assertEqual(api.LockFile.call_count, 2)
+            self.assertEqual(api.UnlockFile.call_count, 2)
+
     def test_shared_lock_and_stop_latch(self):
         with rt.exclusive(self.root), self.assertRaises(BlockingIOError), rt.exclusive(self.root):
             self.fail("second worker entered")

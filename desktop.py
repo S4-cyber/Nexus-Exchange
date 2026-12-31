@@ -217,7 +217,7 @@ def main(*, data_directory=None, gui_smoke=False):
         return
     from weakref import WeakSet
 
-    from nexus_exchange.scout_review import ReviewJob, ReviewStrip
+    from nexus_exchange.scout_review import ReviewJob, ReviewStrip, resolve_selected_notice
 
     executor = ThreadPoolExecutor(max_workers=1)
     local_job = ReviewJob(executor, stop.is_set)
@@ -827,21 +827,16 @@ def main(*, data_directory=None, gui_smoke=False):
                     webbrowser.open(link_for(lead["notice_id"]),new=2)
                 except (ValueError,OSError):
                     messagebox.showerror("Browser unavailable","Unable to open official notice.",parent=window)
+        def current_result(index):
+            return resolve_selected_notice(directory, report, index, now=datetime.now(timezone.utc),
+                                           halted=stop.is_set())
+
         def review_checklist():
             index = selected_index()
             if index is None:
                 return
             try:
-                if stop.is_set():
-                    raise PermissionError
-                archive_path = directory / "scout-leads.sqlite3"
-                if not archive_path.exists():
-                    raise ResultChangedError("No saved search results.")
-                with ProfileStore(directory / "owner-profile.sqlite3") as profiles:
-                    profile = profiles.load(halted=stop.is_set())
-                with LeadStore(archive_path) as archive:
-                    row = archive.resolve_result(report, index, now=datetime.now(timezone.utc),
-                                                 profile=profile, halted=stop.is_set())
+                row = current_result(index)
                 checklist_window(row, window, previous=content if embed else None)
             except PermissionError:
                 message.configure(text="Select Resume offline in the main window, then reopen the checklist.")
@@ -862,8 +857,9 @@ def main(*, data_directory=None, gui_smoke=False):
             position = selected_index()
             if position is None:
                 raise ValueError("No selected notice")
-            lead = leads[position]
-            return (position, lead["notice_id"]), tuple(lead["blockers"])
+            # Check the same committed observation and preferences again on delivery.
+            lead = current_result(position)
+            return (position, context_for(lead)), tuple(lead["blockers"])
 
         selected_review = add_review(content, selected_holds)
         if leads:

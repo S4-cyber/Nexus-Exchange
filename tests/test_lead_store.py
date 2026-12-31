@@ -141,6 +141,46 @@ class LeadStoreTests(unittest.TestCase):
                     self.assertEqual(context_for(result), context_for(archived[0]))
                     self.assertEqual(context_for(result)["profile_revision"], profile_revision(profile))
 
+    def test_second_opinion_resolves_saved_observation_and_profile_without_writes(self):
+        from nexus_exchange.owner_profile import ProfileStore
+        from nexus_exchange.scout_review import resolve_selected_notice
+
+        report = reports()[0]
+        directory = self.path.parent
+        archive = directory / "scout-leads.sqlite3"
+        preferences = directory / "owner-profile.sqlite3"
+        later = NOW + timedelta(minutes=1)
+
+        def resolve(halted=False):
+            return resolve_selected_notice(directory, report, 0, now=later, halted=halted)
+
+        with self.assertRaises(ResultChangedError):
+            resolve()
+        self.assertFalse(archive.exists() or preferences.exists())
+        with LeadStore(archive) as store:
+            store.record(report, now=NOW, halted=False)
+        before = archive.read_bytes()
+        row = resolve()
+        self.assertIn("HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED", row["blockers"])
+        self.assertIsNone(context_for(row)["profile_revision"])
+        self.assertFalse(preferences.exists())
+        with self.assertRaises(PermissionError):
+            resolve(halted=True)
+        profile = dict(mode="genesis", budget="0", hours_per_week=5, sources=["sam"],
+                       naics=[], cpv=[], keywords=[])
+        with ProfileStore(preferences) as profiles:
+            profiles.save(profile, halted=False)
+        saved = preferences.read_bytes()
+        self.assertEqual(context_for(resolve())["profile_revision"], profile_revision(profile))
+        self.assertEqual(saved, preferences.read_bytes())
+        self.assertEqual(before, archive.read_bytes())
+        newer = copy.deepcopy(report)
+        newer["leads"][0].update(title="Revised", retrieved_at=later.isoformat())
+        with LeadStore(archive) as store:
+            store.record(newer, now=later, halted=False)
+        with self.assertRaises(ResultChangedError):
+            resolve()
+
     def test_selected_row_rejects_missing_changed_and_superseded_results(self):
         report = sam_search.search(sam.QUERY, sam.KEY,
             transport=Mock(return_value=(200, sam.page([sam.notice(1), sam.notice(2)]))), **OPTS)

@@ -5,7 +5,29 @@ from threading import Event
 
 from . import gguf_runtime as runtime
 from . import local_review
+from .lead_store import LeadStore, ResultChangedError
+from .owner_profile import ProfileStore
 from .research_queue import KNOWN, research_queue
+
+
+def resolve_selected_notice(directory, report, index, *, now, halted):
+    """Read the committed selection on the UI thread without creating missing stores."""
+    if halted is not False:
+        raise PermissionError("Review blocked")
+    directory = directory.absolute()
+    archive_path = directory / "scout-leads.sqlite3"
+    if not archive_path.exists():
+        raise ResultChangedError("No saved search results.")
+    profile_path = directory / "owner-profile.sqlite3"
+    try:
+        profile_path.lstat()
+    except FileNotFoundError:
+        profile = None  # Preferences are optional on first use.
+    else:
+        with ProfileStore.open_read_only(profile_path) as profiles:
+            profile = profiles.load(halted=halted)
+    with LeadStore.open_read_only(archive_path) as archive:
+        return archive.resolve_result(report, index, now=now, profile=profile, halted=halted)
 
 
 class ReviewJob:
@@ -14,6 +36,7 @@ class ReviewJob:
         self.halted = halted
         self.future = None
         self.cancelled = Event()
+        self.model = None
         self.holds: tuple[str, ...] = ()
 
     def pending(self):
@@ -28,6 +51,7 @@ class ReviewJob:
         research_queue(holds)
         if model not in runtime.MODELS or not holds or set(holds) - KNOWN:
             raise ValueError("Unrecognized model or hold")
+        self.model = model
         self.holds = tuple(holds)
         self.cancelled = Event()
         self.future = self.executor.submit(
@@ -45,8 +69,19 @@ class ReviewJob:
         result = future.result()
         if self.stopped() or self.holds != tuple(current):
             return None
-        if result["execution_authorized"] is not False or result["tasks"] != research_queue(current):
+        tasks = research_queue(current)
+        if (result["execution_authorized"] is not False or result["model"] != self.model
+                or result["tasks"] != tasks):
             raise ValueError("Review scope changed")
+        choice = result["highlight"]
+        if choice is None:
+            if result["status"] not in {"abstained", "invalid_reply", "blocked", "busy",
+                                        "low_memory", "timeout", "unavailable", "verification_or_engine_error"}:
+                raise ValueError("Invalid review status")
+        else:
+            codes = [task["task"] for task in tasks]
+            if choice not in codes or result["status"] != ("agrees" if choice == codes[0] else "disagrees"):
+                raise ValueError("Invalid review highlight")
         return result
 
 

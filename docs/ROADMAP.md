@@ -7,6 +7,16 @@ CPU workers, automatic AVX2 selection and two real model requests. Validate
 the exact candidate on Windows before marking native acceptance. Keep the
 model advisory and leave all release gates unchanged.
 
+## Scout selection freshness
+
+Selected results and their checklists now resolve the same saved notice
+through read-only stores. Local advice rechecks the observation, preference
+revision and current holds on delivery. An unavailable archive, superseded
+result, false model label or inconsistent highlight prevents display.
+The worker receives only the hold codes. Run `tests/test_integrated_review.py`
+and `tests/test_lead_store.py` with the Scout fixtures before changing this
+path. Both apps also check Windows file closure on failed unlock.
+
 ## Local review checkpoint
 
 E16 / E27 / E37 / E38 have an [offline checklist experiment](LOCAL_REVIEW.md).
