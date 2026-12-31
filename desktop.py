@@ -672,6 +672,9 @@ def main(*, data_directory=None, gui_smoke=False):
         except Exception:
             halt_status.configure(text="HALTED — recovery or local persistence requires review")
             return
+        for strip in list(strips):
+            strip.refresh()
+        sync_history_admission()
         launch.configure(state="normal")
         importer.configure(state="normal")
         simulator.configure(state="normal")
@@ -2034,7 +2037,7 @@ def main(*, data_directory=None, gui_smoke=False):
     halt_button.pack(side="right")
     resume_button = ttk.Button(settings, text="Resume offline", command=resume)
     # Advanced manual tools can be enabled separately in Settings.
-    halt_status = ttk.Label(chrome.safety, text="Ready · Select Engage on Home.")
+    halt_status = ttk.Label(chrome.safety, text="Halted · For local review, choose Settings → Resume offline.")
     halt_status.pack(fill="x", pady=(2, 0))
     if stop.status()["advisory_cleanup_unconfirmed"]:
         halt_status.configure(text="HALTED — previous advisory worker cleanup is unconfirmed. "
@@ -2146,6 +2149,13 @@ def main(*, data_directory=None, gui_smoke=False):
         if (not stop.is_set() or str(launch.cget("state"))!="disabled"
                 or str(reference_inspector.cget("state"))!="disabled"):
             raise RuntimeError("desktop did not start halted")
+        def check_review_controls(halted):
+            if (local_job.pending() or example_review.own
+                    or not example_review.stop.instate(["disabled"])
+                    or any(button.instate(["disabled"]) != halted for button in example_review.ask)
+                    or ("Halted" in example_review.label.cget("text")) != halted):
+                raise RuntimeError("Local review controls diverged from the Governor")
+        check_review_controls(True)
         from time import monotonic, sleep
         root.geometry("800x550")
         root.deiconify()
@@ -2301,7 +2311,9 @@ def main(*, data_directory=None, gui_smoke=False):
                 or str(reference_inspector.cget("state"))!="disabled"
                 or not manifest_exporter.instate(["disabled"])):
             raise RuntimeError("desktop emergency halt failed")
+        check_review_controls(True)
         resume()
+        check_review_controls(False)
         if stop.is_set():
             raise RuntimeError("desktop smoke resume failed")
         if any(str(button.cget("state"))!="normal" for button in (preparer, reference_inspector, *diagnostic_buttons)):

@@ -91,11 +91,24 @@ class ReviewStrip:
             self.ask.append(button)
         self.stop = ttk.Button(buttons, text="Stop review", state="disabled", command=self.clear)
         self.stop.pack(side="left")
-        hint = ("Fictional example. Verify the closing time before checking costs. " if example else "")
+        hint = ("Verify the closing time before checking costs. " if example else "")
         self.hint = hint + "One offline check per click. The model cannot clear a hold."
         self.label = ttk.Label(self.frame, text=self.hint, wraplength=570 if example else 730, justify="left")
         self.label.pack(fill="x", pady=(4, 0))
         self.frame.bind("<Destroy>", self.destroyed, add="+")
+        self.refresh()
+
+    def refresh(self, text=None):
+        """Only show an answer and enable review when the Governor allows it."""
+        if not self.frame.winfo_exists():
+            return
+        halted = self.job.halted() is not False
+        for button in self.ask:
+            button.configure(state="disabled" if halted or self.own else "normal")
+        self.stop.configure(state="normal" if self.own else "disabled")
+        if halted:
+            text = "Halted. Check the stop before choosing Settings → Resume offline."
+        self.label.configure(text=text or self.hint)
 
     def destroyed(self, event):
         if event.widget == self.frame and self.own:
@@ -104,15 +117,14 @@ class ReviewStrip:
     def clear(self):
         if self.own:
             self.job.cancel()
-        if self.frame.winfo_exists():
-            self.label.configure(text="Stopping review…" if self.own else self.hint)
+        self.refresh("Stopping review…" if self.own else None)
 
     def start(self, model):
         if self.busy() or self.own:
             self.label.configure(text="Wait for the current task to finish.")
             return
         if self.job.halted() is not False:
-            self.label.configure(text="Halted. Review the stop before choosing Resume offline.")
+            self.refresh()
             return
         try:
             identity, holds = self.snapshot()
@@ -121,11 +133,8 @@ class ReviewStrip:
             self.label.configure(text="No current reviewable checks. Refresh the notice or use the checklist.")
             return
         self.own = True
-        for button in self.ask:
-            button.configure(state="disabled")
-        self.stop.configure(state="normal")
         name = "Gemma 4" if model == "gemma" else "DeepSeek"
-        self.label.configure(text=name + " is checking the hold codes on this computer…")
+        self.refresh(name + " is checking the hold codes on this computer…")
         self.root.after(100, self.poll, identity, name)
 
     def poll(self, identity, name):
@@ -149,8 +158,4 @@ class ReviewStrip:
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, MemoryError):
             text = "Review unavailable. Keep all original checks."
         self.own = False
-        if self.frame.winfo_exists():
-            for button in self.ask:
-                button.configure(state="normal")
-            self.stop.configure(state="disabled")
-            self.label.configure(text=text)
+        self.refresh(text)
