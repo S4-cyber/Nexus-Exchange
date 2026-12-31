@@ -1,5 +1,10 @@
 # Nexus Exchange
 
+For the complete Windows x64 review archive, extract everything and open
+`Start Exchange.cmd`. See [local AI and offline verification](docs/LOCAL_REVIEW.md).
+The Git checkout excludes model files and executable dependencies.
+
+
 Independent commercial intelligence and review-only intermediary workflow research.
 
 ## Development status

@@ -1,0 +1,60 @@
+name: Windows portable model review
+on:
+  push:
+    branches: [codex/windows-portable-20261231]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Build pinned x64 CPU workers and private Python runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          folder="$RUNNER_TEMP/Nexus"
+          python3 tools/windows_review/prepare.py "$folder"
+          mkdir "$folder/Nexus-Exchange"
+          git archive HEAD | tar -x -C "$folder/Nexus-Exchange"
+          cp 'tools/windows_review/Start Exchange.cmd' "$folder/"
+          cd "$folder"
+          zip -qr "$RUNNER_TEMP/portable.zip" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: runtime
+          path: ${{ runner.temp }}/portable.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  verify:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runtime
+      - name: Extract a fresh copy and stage the two pinned public weights
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'Nexus review'
+          Expand-Archive -LiteralPath 'portable.zip' -DestinationPath $folder
+          Set-Location "$folder\Nexus-Exchange"
+          & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m tools.install_review --model both --store "$folder\Nexus-models" --download
+          if ($LASTEXITCODE -ne 0) { throw 'Weight verification failed' }
+      - name: Run both real models via the offline Windows launcher
+        shell: cmd
+        run: |
+          cd /d "%RUNNER_TEMP%\Nexus review"
+          if errorlevel 1 exit /b 1
+          set "PATH=%SystemRoot%\system32;%SystemRoot%"
+          set "HTTP_PROXY=http://127.0.0.1:9"
+          set "HTTPS_PROXY=http://127.0.0.1:9"
+          set "NO_PROXY=127.0.0.1,localhost"
+          call "Start Exchange.cmd" --check
+          exit /b %errorlevel%

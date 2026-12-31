@@ -22,6 +22,27 @@ weights and native engines. To build a store from source see the optional
 installation below. Run the commands from this project's root with Python
 3.10 or later.
 
+## Portable Windows x64 edition
+
+Extract the complete archive to a writable local folder and open
+`Start Exchange.cmd`. The included Python, libraries and CPU workers require
+no installer. The two workers are alternatives for baseline x64 and
+AVX2-capable machines. Only one process loads a model at a time.
+The launcher also accepts `--check` to exercise both local models with
+disposable examples. This is optional. No network fetch occurs in the check.
+
+The desktop check starts a fresh, halted Scout instance and drives
+the real example buttons. It verifies offline resume, one review at a
+time, worker cleanup and emergency halt without engaging a public source.
+
+The build recipe in `tools/windows_review/prepare.py` uses Python 3.12 on
+a Linux x64 build host, verifies public build inputs and cross-compiles
+the two workers. It verifies the binary hashes and permits only four
+Windows system DLL imports. The Windows test workflow stages public weights
+separately before running the offline check. Never commit downloaded assets.
+Native validation requires a successful Windows run for the exact source.
+Compatibility-layer runs count only as local development evidence.
+
 ## Generate a checklist
 
 ```sh
@@ -68,9 +89,9 @@ under the MIT license. The two Q4_K_M text conversions come from Unsloth.
 | `gemma` | [3,106,738,272](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/tree/0314792d7f1f7e229411f620751375812bb9faf2) | [Google Gemma 4 E2B IT](https://huggingface.co/google/gemma-4-E2B-it), Apache 2.0 |
 
 The installer accepts `--model both`. Inference always uses one model.
-Linux x86-64 was exercised. The Windows x64 archive projection was
-verified on Linux. Native Windows inference and packaged use still need
-separate review. No GPU build, projector, speculative model, server or
+The optional source installer uses upstream llama.cpp binaries.
+Its Windows archive has different runtime dependencies from the bundled
+static workers. No GPU build, projector, speculative model, server or
 RPC backend is installed.
 
 ## Run only when local research is permitted and unhalted

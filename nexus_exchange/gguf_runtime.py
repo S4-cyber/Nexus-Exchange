@@ -49,6 +49,35 @@ ENGINES = {
 }
 
 
+# Pin both self-contained Windows executables together. The CLI installer can
+# still use the separate, fully pinned upstream engine in an older store.
+WINDOWS_BUNDLE = "ddab2f841e72fee912f7b0718650a4469ae6bea405a3bc732a42b3711c94e184"
+
+
+def engine_verified(engine):
+    digest = engine_digest(engine)
+    if sys.platform == "win32" and engine.name == "engine-win32" and digest == WINDOWS_BUNDLE:
+        return True
+    return digest == ENGINES[sys.platform][1]
+
+
+def avx2_available():
+    """Use the OS check, which accounts for CPU state supported by the kernel."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    query = ctypes.WinDLL("kernel32.dll").IsProcessorFeaturePresent
+    return bool(query(40))  # PF_AVX2_INSTRUCTIONS_AVAILABLE
+
+
+def worker_name(engine):
+    if (sys.platform == "win32" and engine.name == "engine-win32"
+            and (engine / "llama-avx2.exe").is_file() and avx2_available()):
+        return "llama-avx2.exe"
+    return ENGINES[sys.platform][0]
+
+
 def bundled_store():
     """Resolve only from an installed executable or checkout, never from a client or cwd."""
     if getattr(sys, "frozen", False):
@@ -182,7 +211,7 @@ def command(engine, weight, model, text, labels):
     )
     grammar = "root ::= " + " | ".join(f'"{label}"' for label in labels)
     args = [
-        str(engine / ENGINES[sys.platform][0]),
+        str(engine / worker_name(engine)),
         "--offline",
         "-m",
         str(weight),
@@ -291,7 +320,7 @@ def classify(store, model, text, labels, *, approved, halt_check, inspect_weight
             raise MemoryError("insufficient headroom")
         before = plain(weight)
         inspect_weights(weight.parent, spec, halted)
-        if engine_digest(engine) != ENGINES[sys.platform][1] or before != plain(weight):
+        if not engine_verified(engine) or before != plain(weight):
             raise ValueError("artifact integrity failure")
         if halted():
             raise PermissionError("review stopped")

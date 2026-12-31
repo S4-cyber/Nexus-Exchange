@@ -149,7 +149,7 @@ def install(root, specs):
                 continue
             fetch(root / name, *notice)
         if engine.exists():
-            if rt.engine_digest(engine) != rt.ENGINES[sys.platform][1]:
+            if not rt.engine_verified(engine):
                 raise ValueError("unexpected existing engine")
         else:
             suffix, size, pin = ARCHIVES[sys.platform]

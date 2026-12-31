@@ -1,5 +1,12 @@
 # Nexus Exchange — Development Roadmap
 
+## Windows offline review
+
+[Portable x64 checks](LOCAL_REVIEW.md) now cover private Python, static
+CPU workers, automatic AVX2 selection and two real model requests. Validate
+the exact candidate on Windows before marking native acceptance. Keep the
+model advisory and leave all release gates unchanged.
+
 ## Local review checkpoint
 
 E16 / E27 / E37 / E38 have an [offline checklist experiment](LOCAL_REVIEW.md).

@@ -18,6 +18,38 @@ class WorkerTests(unittest.TestCase):
         self.engine.mkdir()
         self.labels = ["ABSTAIN", "CHECK_COSTS"]
 
+    def test_windows_store_is_distinct_from_the_legacy_download(self):
+        win = self.root / "engine-win32"
+        with patch.object(rt.sys, "platform", "win32"):
+            self.assertEqual(rt.engine_directory(self.root), self.engine)
+            win.mkdir()
+            self.assertEqual(rt.engine_directory(self.root), win)
+            with patch.object(rt, "engine_digest", return_value=rt.WINDOWS_BUNDLE):
+                self.assertTrue(rt.engine_verified(win))
+                self.assertFalse(rt.engine_verified(self.engine))
+            with patch.object(rt, "engine_digest", return_value=rt.ENGINES["win32"][1]):
+                self.assertTrue(rt.engine_verified(self.engine))
+                self.assertTrue(rt.engine_verified(win))
+            with patch.object(rt, "engine_digest", return_value="0" * 64):
+                self.assertFalse(rt.engine_verified(win))
+        with patch.object(rt.sys, "platform", "linux"):
+            self.assertEqual(rt.engine_directory(self.root), self.engine)
+            with patch.object(rt, "engine_digest", return_value=rt.WINDOWS_BUNDLE):
+                self.assertFalse(rt.engine_verified(win))
+
+    def test_acceleration_needs_both_the_packaged_worker_and_os_support(self):
+        win = self.root / "engine-win32"
+        win.mkdir()
+        with patch.object(rt.sys, "platform", "win32"), patch.object(rt, "avx2_available") as cpu:
+            cpu.return_value = True
+            self.assertEqual(rt.worker_name(win), "llama-completion.exe")
+            (win / "llama-avx2.exe").touch()
+            self.assertEqual(rt.worker_name(win), "llama-avx2.exe")
+            cpu.return_value = False
+            self.assertEqual(rt.worker_name(win), "llama-completion.exe")
+        with patch.object(rt.sys, "platform", "linux"):
+            self.assertEqual(rt.worker_name(win), "llama-completion")
+
     def test_strict_complete_output(self):
         for suffix in (b" [end of text]\n\n\n", b" [end of text]\r\n\r\n\r\n"):
             self.assertEqual(rt.decode(b"CHECK_COSTS" + suffix, self.labels), "CHECK_COSTS")
