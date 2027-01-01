@@ -30,6 +30,26 @@ jobs:
           import unittest
           from pathlib import Path
 
+          def verify_native_matrix(cases, result):
+              if (not result.wasSuccessful() or result.unexpectedSuccesses or result.expectedFailures
+                      or result.testsRun != 49 or len(cases) != 49 or len(set(cases)) != 49):
+                  raise SystemExit("Windows test failure or incomplete collection")
+              # Each pair checks opposite values of the same Windows owner condition.
+              # Require one consistent profile across all three operations. Do not
+              # change user tokens, permissions or the six fixture assertions.
+              prefix = "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_"
+              operations = ("checkpoint_recovery", "passphrase_provisioning", "real_protected_storage")
+              profiles = ("matching", "mismatched")
+              outcomes = [
+                  {(prefix + f"{op}_{profile}_default_owner", f"{profile} default owner unavailable")
+                   for op in operations} for profile in profiles
+              ]
+              skipped = {(test.id(), reason) for test, reason in result.skipped}
+              if (len(result.skipped) != 3 or skipped not in outcomes or
+                      any(name not in cases for outcome in outcomes for name, _ in outcome)):
+                  raise SystemExit("Missing owner coverage or unexpected Windows skip")
+              print("Windows supplemental checks passed for 46 cases. Three complementary owner cases remain unverified.")
+
           if __name__ == "__main__":
               sys.path[:0] = [str(Path.cwd()), str(Path.cwd() / "tests")]
               cases = [
@@ -85,10 +105,7 @@ jobs:
               ]
               suite = unittest.defaultTestLoader.loadTestsFromNames(cases)
               result = unittest.TextTestRunner(verbosity=2).run(suite)
-              if (not result.wasSuccessful() or result.skipped or result.unexpectedSuccesses
-                      or result.expectedFailures or result.testsRun != 49):
-                  raise SystemExit("Windows cases were incomplete")
-              print("All 49 additional Windows cases passed without skips.")
+              verify_native_matrix(cases, result)
       - run: python desktop.py --self-test
       - run: python desktop.py --gui-self-test
       - run: python desktop.py --fixture-process-self-test
