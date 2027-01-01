@@ -1,6 +1,7 @@
 """No downloads, native workers or model data are needed for this suite."""
 
 import ctypes
+from contextlib import contextmanager
 import os
 import sys
 import unittest
@@ -166,8 +167,8 @@ class WorkerTests(unittest.TestCase):
             (False, -1, TimeoutError),
             (False, 60, RuntimeError),
         ):
-            with patch.object(rt.subprocess, "Popen") as launch:
-                child = launch.return_value
+            with patch.object(rt, "_launch") as launch:
+                child = launch.return_value.__enter__.return_value
                 child.communicate.return_value = (b"ABSTAIN [end of text]\n\n\n", b"")
                 child.returncode = None if halt or deadline < 0 else 1
                 with self.assertRaises(error):
@@ -197,15 +198,16 @@ class WorkerTests(unittest.TestCase):
 
     def test_live_pressure_reaps_the_child_and_releases_the_store(self):
         children = []
-        popen = rt.subprocess.Popen
+        launch = rt._launch
 
+        @contextmanager
         def track(*args, **kwargs):
-            child = popen(*args, **kwargs)
-            children.append(child)
-            return child
+            with launch(*args, **kwargs) as child:
+                children.append(child)
+                yield child
 
-        with (patch.object(rt.subprocess, "Popen", side_effect=track),
-              patch.object(rt, "available_memory", side_effect=[10**10, 0]),
+        with (patch.object(rt, "_launch", side_effect=track),
+              patch.object(rt, "available_memory", side_effect=[10**10] * (2 if sys.platform == "win32" else 1) + [0]),
               self.assertRaises(MemoryError), rt.exclusive(self.root)):
             self.run_process("import time; time.sleep(15)", seconds=3)
         self.assertEqual(len(children), 1)
@@ -216,11 +218,11 @@ class WorkerTests(unittest.TestCase):
             pass
 
     def check_late_exit(self, *, cancel):
-        with (patch.object(rt.subprocess, "Popen") as launch,
+        with (patch.object(rt, "_launch") as launch,
               patch.object(rt, "available_memory", return_value=10**10),
               patch.object(rt, "time") as clock):
             clock.monotonic.return_value = 0
-            child = launch.return_value
+            child = launch.return_value.__enter__.return_value
             child.returncode = None
             halted = Mock(return_value=False)
 
@@ -242,3 +244,183 @@ class WorkerTests(unittest.TestCase):
 
     def test_deadline_racing_successful_exit_rejects_the_reply(self):
         self.check_late_exit(cancel=False)
+
+    def test_windows_setup_denial_cannot_fall_back_to_an_unowned_worker(self):
+        from nexus_exchange import gguf_windows
+
+        with (rt.exclusive(self.root), patch.object(rt.sys, "platform", "win32"),
+              patch.object(gguf_windows, "spawn", side_effect=OSError("job denied")) as guarded,
+              patch.object(rt.subprocess, "Popen") as ordinary,
+              self.assertRaisesRegex(OSError, "job denied")):
+            rt.run_worker(["test"], {}, self.engine, lambda: False)
+        guarded.assert_called_once()
+        ordinary.assert_not_called()
+        with rt.exclusive(self.root):
+            pass
+
+    def test_windows_limits_and_startup_layout_match_x64(self):
+        from nexus_exchange import gguf_windows as win
+
+        if ctypes.sizeof(ctypes.c_void_p) != 8:
+            self.skipTest("The offline Windows edition is x64 only")
+        self.assertEqual(ctypes.sizeof(win._Limits), 144)
+        self.assertEqual(win._Limits.active_limit.offset, 40)
+        self.assertEqual(win._Limits.flags.offset, 16)
+        self.assertEqual(ctypes.sizeof(win._Startup), 112)
+        self.assertEqual(win._Startup.attributes.offset, 104)
+        self.assertEqual(win._Startup.stdout.offset, 88)
+        api = Mock()
+        win._limit_job(api, 12)
+        handle, kind, data, size = api.SetInformationJobObject.call_args.args
+        self.assertEqual((handle, kind, size), (12, 9, 144))
+        limits = ctypes.cast(data, ctypes.POINTER(win._Limits)).contents
+        self.assertEqual((limits.flags, limits.active_limit), (0x2008, 1))
+
+    def test_suspended_worker_requires_membership_count_and_last_stop_check(self):
+        from nexus_exchange import gguf_windows as win
+
+        for members, count, stop, previous, failure in (
+            ([False], 1, False, 1, OSError),
+            ([True], 0, False, 1, OSError),
+            ([True], 2, False, 1, OSError),
+            ([True, False], 1, False, 1, OSError),
+            ([True, True], 1, True, 1, PermissionError),
+            ([True, True], 1, False, 0, OSError),
+            ([True, True], 1, False, 2, OSError),
+            ([True, True], 1, False, 0xffffffff, OSError),
+            ([True, True], 1, False, 1, None),
+        ):
+            api = Mock()
+            api.ResumeThread.return_value = previous
+            ready = Mock(side_effect=PermissionError if stop else None)
+            with (self.subTest(members=members, count=count, stop=stop, previous=previous),
+                  patch.object(win, "_member", side_effect=members) as check,
+                  patch.object(win, "_active", return_value=count)):
+                if failure:
+                    with self.assertRaises(failure):
+                        win._resume(api, 11, 12, 13, ready)
+                else:
+                    win._resume(api, 11, 12, 13, ready)
+                check.assert_called_with(api, 11, 12)
+                if members == [True, True] and not stop:
+                    ready.assert_called_once_with()
+                    api.ResumeThread.assert_called_once_with(13)
+                else:
+                    api.ResumeThread.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "requires the Windows kernel")
+    def test_windows_denies_a_second_process_in_the_worker_job(self):
+        code = """import subprocess, sys
+try:
+    child = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'pass'])
+except OSError:
+    print('denied', end='')
+else:
+    child.wait()
+    print('spawned', end='')
+"""
+        with patch.object(rt, "available_memory", return_value=10**10):
+            self.assertEqual(self.run_process(code), b"denied")
+
+    def test_windows_owner_death_kills_busy_worker_and_allows_next_review(self):
+        if sys.platform != "win32":
+            self.skipTest("requires the Windows kernel")
+        import subprocess
+        import time
+
+        # Keep a real wait handle. PID reuse cannot make a survivor look dead.
+        api = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+        api.OpenProcess.restype = ctypes.c_void_p
+        marker = self.engine / "ready"
+        body = ("import os,pathlib,time; "
+                "path=pathlib.Path('pending'); path.write_text(str(os.getpid()),encoding='ascii'); "
+                "path.replace('ready'); time.sleep(45)")
+        owner = f"""import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(Path(rt.__file__).resolve().parents[1])!r})
+from nexus_exchange import gguf_runtime as rt
+rt.available_memory = lambda: 10**10
+with rt.exclusive(Path({str(self.root)!r})):
+    rt.run_worker([sys.executable,'-I','-B','-c',{body!r}],
+                  {{'SystemRoot': os.environ['SystemRoot']}}, Path({str(self.engine)!r}), lambda: False)
+"""
+        with subprocess.Popen([sys.executable, "-I", "-B", "-c", owner]) as parent:
+            try:
+                deadline = time.monotonic() + 12
+                while not marker.exists() or not marker.stat().st_size:
+                    self.assertIsNone(parent.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                pid = int(marker.read_text(encoding="ascii"))
+                handle = ctypes.c_void_p(api.OpenProcess(0x100000, False, pid))
+                self.assertTrue(handle.value)
+                self.addCleanup(api.CloseHandle, handle)
+                self.assertEqual(api.WaitForSingleObject(handle, 0), 258)
+                with self.assertRaises(BlockingIOError), rt.exclusive(self.root):
+                    self.fail("worker should own the slot")
+            finally:
+                parent.kill()
+                parent.wait(timeout=5)
+        self.assertEqual(api.WaitForSingleObject(handle, 5000), 0)
+        with rt.exclusive(self.root), patch.object(rt, "available_memory", return_value=10**10):
+            self.assertEqual(self.run_process("print('fresh', end='')"), b"fresh")
+
+    def test_windows_startup_passes_only_pipe_null_and_own_job(self):
+        from nexus_exchange import gguf_windows as win
+
+        api = Mock()
+
+        def initialize(block, count, flags, size):
+            self.assertEqual((count, flags), (2, 0))
+            ctypes.cast(size, ctypes.POINTER(ctypes.c_size_t))[0] = 96
+            return int(block is not None)
+
+        api.InitializeProcThreadAttributeList.side_effect = initialize
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                api.reset_mock()
+                api.UpdateProcThreadAttribute.side_effect = [True, complete]
+                if complete:
+                    with win._attributes(api, 0x101, 0x202, 0x303):
+                        api.DeleteProcThreadAttributeList.assert_not_called()
+                else:
+                    with self.assertRaises(OSError), win._attributes(api, 0x101, 0x202, 0x303):
+                        self.fail("job attachment was not configured")
+                seen = [(call.args[2], list(call.args[3])) for call in api.UpdateProcThreadAttribute.call_args_list]
+                self.assertEqual(seen, [(0x20002, [0x202, 0x303]), (0x2000D, [0x101])])
+                api.DeleteProcThreadAttributeList.assert_called_once()
+
+    def test_worker_wait_never_infers_success_from_an_unconfirmed_exit(self):
+        from nexus_exchange import gguf_windows as win
+
+        api = Mock()
+        child = win._Process(api, 55, None)
+        api.TerminateProcess.return_value = False
+        api.WaitForSingleObject.return_value = 258
+        with self.assertRaises(TimeoutError):
+            child.wait(timeout=.2)
+        api.WaitForSingleObject.assert_called_once_with(55, 200)
+        with self.assertRaises(OSError):
+            child.kill()
+        api.WaitForSingleObject.return_value = 0xffffffff
+        with self.assertRaises(OSError):
+            child.wait()
+        api.WaitForSingleObject.assert_called_with(55, 5000)
+        api.GetExitCodeProcess.assert_not_called()
+        self.assertIsNone(child.returncode)
+        api.WaitForSingleObject.return_value = 0
+        child.kill()
+        self.assertEqual(child.wait(), 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "requires the Windows kernel")
+    def test_windows_halt_before_resume_prevents_first_instruction(self):
+        code = "from pathlib import Path; Path('started').touch()"
+        args = [sys.executable, "-I", "-B", "-c", code]
+        env = {"SystemRoot": os.environ["SystemRoot"]}
+        with (patch.object(rt, "available_memory", return_value=10**10),
+              self.assertRaises(PermissionError), rt.exclusive(self.root)):
+            rt.run_worker(args, env, self.engine, lambda: True, seconds=5)
+        self.assertFalse((self.engine / "started").exists())
+        with rt.exclusive(self.root), patch.object(rt, "available_memory", return_value=10**10):
+            self.assertEqual(self.run_process(code), b"")
+        self.assertTrue((self.engine / "started").is_file())

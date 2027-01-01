@@ -49,6 +49,27 @@ separately before running the offline check. Never commit downloaded assets.
 Native validation requires a successful Windows run for the exact source.
 Compatibility-layer runs count only as local development evidence.
 
+### What happens when a Windows review stops
+
+Windows 10 and 11 x64 must allow a private Job Object for each review.
+The app starts the selected worker suspended in that job, verifies that
+it is the only member and checks stop, memory and time again before it
+can run. The worker inherits the reply pipe and the null device. The job
+handle stays in the app. Windows limits the job to one process and ends
+it when the last job handle closes, including after an app crash.
+
+If Windows denies the job, keep the checklist and finish manually.
+Do not disable device management or endpoint protection. No alternative
+engine or remote service starts. After a crash, reopen the app, review
+the halt state and request a new opinion only when safe. A previous
+request is never replayed. The operating system may take time to release
+memory.
+
+These controls bound the lifetime of the pinned Windows reviewer. The
+worker still has the user's file and network permissions. Linux source
+runs retain direct child supervision while the parent is alive. They do
+not have the Windows crash guarantee.
+
 ## Generate a checklist
 
 ```sh
@@ -142,6 +163,13 @@ user, with a restricted environment. The tool cannot isolate a hostile
 filesystem or replace OS sandboxing.
 
 ## Maintenance
+
+Keep the corresponding `gguf_windows.py` files identical. Each must use a
+single creation-time job list and a separate handle list. Exercise
+`tests/test_gguf_runtime.py` on native Windows, including child creation
+denial, stop before resume and forced owner exit followed by a new review.
+Use an isolated store and a synthetic child for these tests. Exchange
+checks separate source hashes for the process owner and the CPU reviewer.
 
 Keep `nexus_exchange/gguf_runtime.py` byte-identical to its counterpart in the
 other project. Exchange checks its reviewed source digest before allowing

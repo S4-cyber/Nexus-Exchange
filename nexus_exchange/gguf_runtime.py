@@ -318,9 +318,15 @@ def _read_ready(stream, limit):
     return stream.read(min(pending.value, limit)) if pending.value else None
 
 
-def run_worker(args, env, engine, halt_check, *, seconds=90):
-    end = time.monotonic() + seconds
-    child = subprocess.Popen(
+@contextmanager
+def _launch(args, env, engine, ready):
+    if sys.platform == "win32":
+        from . import gguf_windows
+
+        with gguf_windows.spawn(args[0], subprocess.list2cmdline(args), env, engine, ready) as child:
+            yield child
+        return
+    yield subprocess.Popen(
         args,
         cwd=engine,
         env=env,
@@ -328,8 +334,24 @@ def run_worker(args, env, engine, halt_check, *, seconds=90):
         stdout=subprocess.PIPE,
         bufsize=0,
         stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+
+
+def run_worker(args, env, engine, halt_check, *, seconds=90):
+    end = time.monotonic() + seconds
+
+    def before_resume():
+        if halt_state(halt_check) is not False:
+            raise PermissionError("review stopped")
+        require_memory(RUN_RESERVE)
+        if time.monotonic() >= end:
+            raise TimeoutError("review timed out")
+
+    with _launch(args, env, engine, before_resume) as child:
+        return _collect(child, halt_check, end)
+
+
+def _collect(child, halt_check, end):
     try:
         output = bytearray()
         eof = False
@@ -345,7 +367,7 @@ def run_worker(args, env, engine, halt_check, *, seconds=90):
             if child.returncode is None:
                 try:
                     child.wait(timeout=min(0.2, remaining))
-                except subprocess.TimeoutExpired:
+                except (subprocess.TimeoutExpired, TimeoutError):
                     pass
                 else:
                     # A stop, memory drop or timeout can race a successful exit.

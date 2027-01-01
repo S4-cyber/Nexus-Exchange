@@ -95,12 +95,15 @@ def scan_source(path,raw):
     def finding(code,line):
         findings.add((code,line))
 
-    # Only the reviewed CPU worker may read Windows RAM and spawn the pinned offline
-    # engine. Path and normalized bytes are both required, including in source CI.
+    # Reviewed worker and Windows job owner have distinct pins. The Windows
+    # module gets ctypes only. No other source can invoke either process API.
     cpu_path = path == "nexus_exchange/gguf_runtime.py"
+    windows_path = path == "nexus_exchange/gguf_windows.py"
     cpu_pinned = cpu_path and _hash(raw.replace(b"\r\n", b"\n")) == (
-        "f3a794480560389720d0bfcf6bbfe5a333ac901fedc81fab6a6b6ab2f719beed")
-    if cpu_path and not cpu_pinned:
+        "c5658c8e31aa055aa26f63e546f326947709e63ab6990b364b649df08e865467")
+    windows_pinned = windows_path and _hash(raw.replace(b"\r\n", b"\n")) == (
+        "e7c4c9c65e9e3cc07b43043d623eb9fc1ed43e2eff70062c4245cedb6d633ee6")
+    if (cpu_path and not cpu_pinned) or (windows_path and not windows_pinned):
         finding("LOCAL_CPU_WORKER_REVIEW_REQUIRED",1)
 
     # Admit only this exact, read-only candidate, not general socket access.
@@ -137,6 +140,7 @@ def scan_source(path,raw):
                 finding("NON_STDLIB_APPLICATION_IMPORT",node.lineno)
             if (root in _UNSAFE_IMPORTS
                     and not (path == "nexus_exchange/account_vault.py" and root == "ctypes")
+                    and not (windows_pinned and imported == "ctypes")
                     and not (cpu_pinned and imported in ("subprocess","ctypes"))):
                 finding("RESTRICTED_IMPORT",node.lineno)
             # urllib.parse is local URL manipulation and is not itself a network call.
@@ -167,7 +171,7 @@ def scan_source(path,raw):
             continue
         call=name(node.func)
         if call in _UNSAFE_CALLS or call.startswith(("subprocess.","os.exec","os.spawn")):
-            if not (cpu_pinned and call == "subprocess.Popen"):
+            if not (cpu_pinned and call in ("subprocess.Popen","subprocess.list2cmdline")):
                 finding("RESTRICTED_DYNAMIC_OR_PROCESS_CALL",node.lineno)
         if isinstance(node.func,ast.Attribute) and node.func.attr in ("enable_load_extension","load_extension","executescript"):
             finding("RESTRICTED_SQLITE_CALL",node.lineno)

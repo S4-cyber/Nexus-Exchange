@@ -1,5 +1,15 @@
 # Nexus Exchange — Development Roadmap
 
+## Windows Scout review worker lifetime
+
+E16, E17, E37 and E38 have a [local worker lifecycle test](LOCAL_REVIEW.md#what-happens-when-a-windows-review-stops).
+A verified single-process job must exist before the selected worker runs.
+Retain the three native tests in `tests/test_gguf_runtime.py` and the
+Scout checklist, one-attempt and source pin checks in
+`tests/test_integrated_review.py`. A denied launch leaves the holds intact.
+The broader GRI-7 durable Council reservation, containment and independent
+review requirements remain open. H01–H08 and all 42 gates still apply.
+
 ## Offline recovery before upgrades
 
 E19, E31, E39 and E40 now have a [portable maintenance procedure](OFFLINE_RESTORE.md).

@@ -3,6 +3,8 @@
 For the complete Windows x64 review archive, extract everything and open
 `Start Exchange.cmd`. See [local AI and offline verification](docs/LOCAL_REVIEW.md).
 The Git checkout excludes model files and executable dependencies.
+On Windows x64, [closing the app ends its AI worker](docs/LOCAL_REVIEW.md#what-happens-when-a-windows-review-stops).
+If the worker cannot start safely, the checklist remains available.
 
 Before upgrading, halt and close the app. Open `Recovery Exchange.cmd`
 in the portable folder to [back up your data and test a restore](docs/OFFLINE_RESTORE.md).

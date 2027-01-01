@@ -169,3 +169,45 @@ class IntegratedReviewTests(unittest.TestCase):
         with patch.object(rt, "classify", return_value="ABSTAIN"):
             self.pool.run()
         self.assertEqual(self.job.collect(self.holds)["status"], "abstained")
+
+    def test_worker_admission_failure_keeps_scout_holds_and_releases_slot(self):
+        from tempfile import TemporaryDirectory
+
+        original = self.holds.copy()
+        tasks = review.review(original)["tasks"]
+        with TemporaryDirectory() as tmp:
+            weights = Path(tmp) / "weights"
+            weights.mkdir()
+            (weights / rt.MODELS["gemma"].filename).touch()
+            with (patch.object(rt, "bundled_store", return_value=Path(tmp)),
+                  patch.object(rt, "available_memory", return_value=10**10),
+                  patch.object(rt, "engine_verified", return_value=True),
+                  patch.object(review, "inspect_weights"),
+                  patch.object(rt, "_launch", side_effect=OSError("private job diagnostic")) as launch):
+                self.job.start("gemma", self.holds)
+                self.pool.run()
+            launch.assert_called_once()
+            with rt.exclusive(Path(tmp)):
+                self.assertEqual(self.job.collect(self.holds), {
+                    "tasks": tasks, "model": "gemma", "status": "unavailable",
+                    "highlight": None, "execution_authorized": False,
+                })
+        self.assertFalse(self.job.pending())
+        self.assertEqual(self.holds, original)
+        self.job.start("deepseek", self.holds)
+        with patch.object(rt, "classify", return_value="ABSTAIN"):
+            self.pool.run()
+        self.assertEqual(self.job.collect(self.holds)["status"], "abstained")
+
+    def test_windows_worker_requires_its_own_path_and_source_pin(self):
+        from nexus_exchange import gguf_windows
+
+        path = "nexus_exchange/gguf_windows.py"
+        raw = Path(gguf_windows.__file__).read_bytes().replace(b"\r\n", b"\n")
+        for copy in (raw, raw.replace(b"\n", b"\r\n")):
+            self.assertFalse(scan_source(path, copy)["findings"])
+        changed = {f["code"] for f in scan_source(path, raw + b"\n")["findings"]}
+        self.assertIn("LOCAL_CPU_WORKER_REVIEW_REQUIRED", changed)
+        self.assertIn("RESTRICTED_IMPORT", changed)
+        moved = scan_source("nexus_exchange/other.py", raw)
+        self.assertIn("RESTRICTED_IMPORT", {f["code"] for f in moved["findings"]})
