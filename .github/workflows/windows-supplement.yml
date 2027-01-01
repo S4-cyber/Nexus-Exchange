@@ -1,0 +1,133 @@
+name: Windows supplemental checks
+on:
+  push:
+    branches: [codex/v1-windows-coverage-20270101]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          ref: '90fffde9a9e2282e31038fd30c1c5e2dec8009af'
+      - name: Confirm the exact application revision under test
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -cne '90fffde9a9e2282e31038fd30c1c5e2dec8009af') { throw 'Unexpected application revision' }
+          Write-Host "Application revision $head"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Run 49 Windows cases outside the portable worker job
+        shell: python
+        run: |
+          import sys
+          import unittest
+          from pathlib import Path
+
+          if __name__ == "__main__":
+              sys.path[:0] = [str(Path.cwd()), str(Path.cwd() / "tests")]
+              cases = [
+                  "test_diplomat_archive.WindowsDraftArchiveTest.test_real_dpapi_roundtrip",
+                  "test_engagement.EngageTests.test_native_protection_roundtrip_tamper_and_forget",
+                  "test_hardware_capacity.WindowsCapacityCollectorTests.test_owner_helper_real_host_and_fixture_gpu",
+                  "test_history_panel_admission.HistoryPanelWidgetTests.test_native_widget_runtime_retention_after_halt",
+                  "test_licensing_vault.LicensingVaultTests.test_native_protected_roundtrip",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_checkpoint_recovery_matching_default_owner",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_checkpoint_recovery_mismatched_default_owner",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_passphrase_provisioning_matching_default_owner",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_passphrase_provisioning_mismatched_default_owner",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_real_protected_storage_matching_default_owner",
+                  "test_owner_atomic_windows_fixture.NativeProtectedEnrollmentFixture.test_real_protected_storage_mismatched_default_owner",
+                  "test_owner_enrollment_recovery.EnrollmentRecoveryTests.test_windows_dpapi_restart_after_lost_commit_acknowledgement_with_simulated_acls",
+                  "test_owner_handle_descriptor.HandleDescriptorTests.test_native_directory_and_file",
+                  "test_owner_storage_acl_profile.OwnerStorageAclProfileTests.test_native_handle_diagnostic_is_read_only",
+                  "test_owner_storage_acl_profile.OwnerStorageAclProfileTests.test_native_positive_and_broad_grant_in_memory",
+                  "test_owner_windows_acl_volume.OwnerWindowsAclVolumeTests.test_native_temporary_volume_supports_acl",
+                  "test_owner_windows_dacl_metadata.OwnerWindowsDaclMetadataTests.test_native_temporary_directory_descriptor",
+                  "test_owner_windows_fixed_drive.OwnerWindowsFixedDriveTests.test_all_storage_entrypoints_deny_before_filesystem_inspection",
+                  "test_owner_windows_fixed_drive.OwnerWindowsFixedDriveTests.test_native_fixed_drive_query",
+                  "test_owner_windows_storage_name.OwnerWindowsStorageNameTests.test_both_stores_reject_before_filesystem_access",
+                  "test_owner_windows_storage_name.OwnerWindowsStorageNameTests.test_enrollment_rejects_unc_before_filesystem_access",
+                  "test_runtime_transaction_history_integration.RuntimeTransactionHistoryIntegrationTests.test_native_history_across_owned_sessions",
+                  "test_runtime_transaction_history_integration.RuntimeTransactionHistoryIntegrationTests.test_native_retention_stale_plan_and_restart",
+                  "test_sam_registration_status.NativeStatusTests.test_native_dpapi_and_authenticated_ledger_lifecycle",
+                  "test_shared_knowledge.WindowsKnowledgeTests.test_actual_dpapi_roundtrip",
+                  "test_system32_measurement.NativeRootTests.test_native_registry_root",
+                  "test_usaspending_history_vault.VaultHistoryTests.test_native_restart_replay_and_revision",
+                  "test_windows_build.WindowsBuildTests.test_native_registry_observation",
+                  "test_windows_job_creation_native.NativeCreationTests.test_bound_runner_cancellation_before_resume",
+                  "test_windows_job_creation_native.NativeCreationTests.test_bound_runner_cancellation_during_resume",
+                  "test_windows_job_creation_native.NativeCreationTests.test_bound_runner_timeout_drains_native_member",
+                  "test_windows_job_creation_native.NativeCreationTests.test_creation_time_member_adopted_and_drained",
+                  "test_windows_job_creation_native.NativeCreationTests.test_creation_time_member_single_resume_then_drain",
+                  "test_windows_job_creation_native.NativeCreationTests.test_creation_time_member_without_post_creation_assignment",
+                  "test_windows_known_dlls.KnownDllTests.test_native_read",
+                  "test_windows_staged_child.NativeStagedChildTests.test_admitted_job_member_cancelled_before_resume",
+                  "test_windows_staged_child.NativeStagedChildTests.test_admitted_job_member_claim_drift_during_write",
+                  "test_windows_staged_child.NativeStagedChildTests.test_admitted_job_member_receives_real_ledger_frame",
+                  "test_windows_staged_child.NativeStagedChildTests.test_claimed_job_member_cancelled_before_resume_preserves_claim",
+                  "test_windows_staged_child.NativeStagedChildTests.test_claimed_job_member_receipt_drift_during_write_drains_without_eof",
+                  "test_windows_staged_child.NativeStagedChildTests.test_claimed_job_member_receives_real_ledger_staged_frame",
+                  "test_windows_staged_child.NativeStagedChildTests.test_created_job_member_cancelled_before_resume_transfers_nothing",
+                  "test_windows_staged_child.NativeStagedChildTests.test_created_job_member_receives_exact_staged_frame_and_eof",
+                  "test_windows_staged_child.NativeStagedChildTests.test_scoped_native_delivery",
+                  "test_windows_staged_child.NativeStagedChildTests.test_scoped_partial_creation_cleanup",
+                  "test_windows_worker_cleanup.NativeCleanupTests.test_failed_assignment_aborts_owned_suspended_child",
+                  "test_windows_worker_cleanup.NativeCleanupTests.test_job_owner_abrupt_exit_kills_owned_fixture",
+                  "test_windows_worker_job.NativeJobTests.test_suspended_child_and_descendant_drained",
+                  "test_zoho_vault.ZohoVaultTests.test_real_windows_dpapi_round_trip",
+              ]
+              suite = unittest.defaultTestLoader.loadTestsFromNames(cases)
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if (not result.wasSuccessful() or result.skipped or result.unexpectedSuccesses
+                      or result.expectedFailures or result.testsRun != 49):
+                  raise SystemExit("Windows cases were incomplete")
+              print("All 49 additional Windows cases passed without skips.")
+      - run: python desktop.py --self-test
+      - run: python desktop.py --gui-self-test
+      - run: python desktop.py --fixture-process-self-test
+      - run: python desktop.py --recovery-self-test
+      - run: python desktop.py --genesis-self-test
+      - run: python -m nexus_exchange.release_security source .
+      - run: python -m venv .preview-build-env
+      - shell: pwsh
+        run: |
+          & .\.preview-build-env\Scripts\python.exe -m pip install --disable-pip-version-check --only-binary=:all: --no-deps -r requirements-build-windows.txt
+          if ($LASTEXITCODE -ne 0) { throw "Pinned build environment install failed" }
+          & .\.preview-build-env\Scripts\python.exe -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "Build dependency consistency failed" }
+          & .\.preview-build-env\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed --icon resources/desktop/exchange.ico --add-data "resources/desktop:resources/desktop" --name NexusExchange desktop.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed" }
+          & .\.preview-build-env\Scripts\python.exe -m nexus_exchange.release_security build --expect-packager --output dist/BUILD-INVENTORY.json
+          if ($LASTEXITCODE -ne 0) { throw "Build package inventory failed" }
+          & .\.preview-build-env\Scripts\python.exe -m nexus_exchange.release_security source . --output dist/SOURCE-REVIEW.json
+          if ($LASTEXITCODE -ne 0) { throw "Source review tripwires failed" }
+      - shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Executable smoke test failed" }
+          $g = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--gui-self-test' -Wait -PassThru
+          if ($g.ExitCode -ne 0) { throw "Executable GUI smoke test failed" }
+          $f = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--fixture-process-self-test' -Wait -PassThru
+          if ($f.ExitCode -ne 0) { throw "Executable fixture process smoke test failed" }
+          $r = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList '--recovery-self-test' -Wait -PassThru
+          if ($r.ExitCode -ne 0) { throw "Executable recovery smoke test failed" }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve checkout commit" }
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Cannot resolve checkout tree" }
+          python -m nexus_exchange.preview_bundle write dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports --recovery-smoke
+          if ($LASTEXITCODE -ne 0) { throw "Preview bundle generation failed" }
+          $reportSha = (Get-Content -Raw dist/GENESIS.json | ConvertFrom-Json).report_sha256
+          if ($reportSha -cnotmatch '^[0-9a-f]{64}$') { throw "Invalid source Genesis digest" }
+          $e = Start-Process -FilePath dist/NexusExchange.exe -ArgumentList @('--genesis-self-test', "--genesis-expected-sha256=$reportSha") -Wait -PassThru
+          if ($e.ExitCode -ne 0) { throw "Executable Genesis lifecycle or source parity failed" }
+          python -m nexus_exchange.preview_bundle verify dist --commit "$commit" --tree "$tree" --run-id "$env:GITHUB_RUN_ID" --attempt "$env:GITHUB_RUN_ATTEMPT" --event "$env:GITHUB_EVENT_NAME" --require-security-reports --require-recovery-smoke --strict-directory
+          if ($LASTEXITCODE -ne 0) { throw "Preview bundle verification failed" }
+          Write-Host "Windows executable passed all five diagnostics and bundle verification."
