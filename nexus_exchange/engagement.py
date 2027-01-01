@@ -8,7 +8,7 @@ from . import canada_search, fts_search, sam_search, ted_search, cf_search
 from .discovery_phrases import PUBLIC_SOURCES, starter_cpv, fts_window, cf_window, sam_starter_scope, ted_starter_scope
 from .account_providers import balances, planning_limit, renew_document
 from .account_vault import AccountVault, sam_renewal_status
-from .cycle_history import BRIEF, CycleHistory
+from .cycle_history import BRIEF as BRIEF, CycleHistory
 from .shortlist_review import (SHORTLIST_LIMIT, bind_observation, observation_label,
                                observation_state, review_scope_text)
 from .cycle_recovery import CycleRecovery, CycleMaintenanceRequired
@@ -308,6 +308,9 @@ def compile_brief(path, profile, bank, now, stopped, *, observations=None, with_
     return finish(rows[:SHORTLIST_LIMIT], history, len(rows))
 
 
+CAPACITY_UNAVAILABLE = "Scout archive capacity could not be verified. Review local storage."
+
+
 def capacity_messages(capacity):
     remaining = capacity["observation_remaining"]
     receipts = capacity["receipt_remaining"]
@@ -466,7 +469,7 @@ def cycle(directory, stopped, progress, *, default_search=search_default, clock=
             except PermissionError:
                 raise
             except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
-                archive_hold = "Scout archive capacity could not be verified. Review local storage."
+                archive_hold = CAPACITY_UNAVAILABLE
             ensure_active(stopped)
             hold = archive_hold or receipt_hold
             if hold:

@@ -62,6 +62,25 @@ def demo(*, halted=False):
         value=dict(amount=1000,currency="USD")))
     return evaluate_snapshots("demo",[release],"https://example.org/demo",stamp,now=now,halted=halted)
 
+class ScoutSearchHeld(RuntimeError):
+    """Only fixed local capacity guidance can be shown to the operator."""
+
+
+def require_search_space(leads, *, requires_receipt, stop):
+    try:
+        capacity = leads.capacity_status(requires_receipt=requires_receipt,
+                                         halted=stop.is_set() if stop is not None else False)
+        archive, receipts, _ = engagement.capacity_messages(capacity)
+    except PermissionError:
+        raise
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        raise ScoutSearchHeld(engagement.CAPACITY_UNAVAILABLE) from None
+    if stop is not None and stop.is_set():
+        raise PermissionError("Search halted during capacity check.")
+    if archive or receipts:
+        raise ScoutSearchHeld(archive or receipts)
+
+
 def run_logged(store, stop=None, archive=None, *, work=None, target="Offline screening", lead_store=None,discovery=None):
     task = uuid4().hex
     def record(state):
@@ -73,9 +92,11 @@ def run_logged(store, stop=None, archive=None, *, work=None, target="Offline scr
         return ()
     record("running")
     try:
-        started=datetime.now(timezone.utc)
         if discovery is not None and lead_store is None:
             raise ValueError("Discovery receipt requires lead archive.")
+        if lead_store is not None:
+            require_search_space(lead_store, requires_receipt=discovery is not None, stop=stop)
+        started = datetime.now(timezone.utc)
         result = (demo if work is None else work)(halted=stop.is_set() if stop is not None else False)
         if stop is not None and stop.is_set():
             record("cancelled")
@@ -85,15 +106,13 @@ def run_logged(store, stop=None, archive=None, *, work=None, target="Offline scr
                 archive.record_reviews(result)
             else:
                 archive.record(tuple(item.observation for item in result))
-        if lead_store is not None and type(result) is dict and result.get("format") in LEAD_FORMATS:
-            if discovery is None:
-                lead_store.record(result,now=datetime.now(timezone.utc),halted=stop.is_set() if stop is not None else False)
-            else:
-                lead_store.record(result,now=datetime.now(timezone.utc),halted=stop.is_set() if stop is not None else False,
-                    discovery=dict(discovery,started_at=started,task_id=task),
-                    halt_check=stop.is_set if stop is not None else None)
-        elif discovery is not None:
-            raise ValueError("Discovery task did not return a supported source report.")
+        if lead_store is not None:
+            if type(result) is not dict or result.get("format") not in LEAD_FORMATS:
+                raise ValueError("Search task did not return a supported source report.")
+            receipt = None if discovery is None else dict(discovery, started_at=started, task_id=task)
+            lead_store.record(result, now=datetime.now(timezone.utc), discovery=receipt,
+                              halted=stop.is_set() if stop is not None else False,
+                              halt_check=stop.is_set if stop is not None else None)
         if stop is not None and stop.is_set():
             record("cancelled")
             return ()
@@ -356,22 +375,28 @@ def main(*, data_directory=None, gui_smoke=False):
         clear_embedded()
         select_result()
 
-    def worker(work=None, target="Offline screening", scenario=False,discovery=None):
+    def worker(work=None, target="Offline screening", scenario=False, discovery=None, *, scout=False):
         local = EventStore(directory / "events.sqlite3")
         try:
-            if scenario:
-                with LeadStore(directory / "scout-leads.sqlite3") as leads:
+            if scout or discovery is not None:
+                try:
+                    store = LeadStore(directory / "scout-leads.sqlite3")
+                except (sqlite3.Error, OSError, ValueError):
+                    raise ScoutSearchHeld(engagement.CAPACITY_UNAVAILABLE) from None
+                with store as leads:
                     result = run_logged(local, stop, work=work, target=target, lead_store=leads,discovery=discovery)
                     if isinstance(result, dict) and result.get("format") in LEAD_FORMATS and not stop.is_set():
                         source = LEAD_FORMATS[result["format"]][0]
                         ActivityFeed(local.db).put("manual", [finding_row(source, SOURCE_LABELS[source], r)
                                                 for r in result["leads"]], datetime.now(timezone.utc))
                     return result
+            if scenario:
+                return run_logged(local, stop, work=work, target=target)
             with OpportunityArchive(directory / "archive.sqlite3") as archive:
                 return run_logged(local, stop, archive, work=work, target=target)
         finally:
             local.close()
-    def run(work=None, target="Offline screening", scenario=False,discovery=None):
+    def run(work=None, target="Offline screening", scenario=False, discovery=None, *, scout=False):
         nonlocal future, scenario_report
         if stop.is_set() or busy():
             return
@@ -390,7 +415,7 @@ def main(*, data_directory=None, gui_smoke=False):
         output.delete("1.0", "end")
         output.insert("end", f"Running {target}…")
         output.configure(state="disabled")
-        future = executor.submit(worker, work, target, scenario,discovery)
+        future = executor.submit(worker, work, target, scenario, discovery, scout=scout)
         poll(future)
     def poll(pending: Future):
         nonlocal future, scenario_report, latest_results_window
@@ -419,6 +444,8 @@ def main(*, data_directory=None, gui_smoke=False):
             for item in (() if type(result) is dict else result):
                 o=item.observation.opportunity
                 output.insert("end",f"{o.title}\nValue: {o.currency} {o.amount}\nReview eligible: {item.screening.eligible_for_review}\nReasons: {item.screening.reasons}\n{next_check(item.screening.reasons)}\nHistorical observation; source assertions are unverified.\n")
+        except ScoutSearchHeld as exc:
+            output.insert("end", f"Search not attempted. {exc}")
         except Exception as exc:
             output.insert("end",f"Task failed: {str(exc) if type(exc) is SearchError else type(exc).__name__}")
         finally:
@@ -1003,7 +1030,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_ted(request,approved=True,halt_check=stop.is_set)
-            run(work,target="TED public notice discovery",scenario=True)
+            run(work,target="TED public notice discovery", scout=True)
             write_details("Search requested. See main dashboard for results.")
         def run_fts():
             source=selected()
@@ -1023,7 +1050,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_fts(request,approved=True,halt_check=stop.is_set)
-            run(work,target="UK public release discovery",scenario=True)
+            run(work,target="UK public release discovery", scout=True)
             write_details("Search requested. See main dashboard for results.")
         def run_canada():
             source=selected()
@@ -1042,7 +1069,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_canada(request,approved=True,halt_check=stop.is_set)
-            run(work,target="CanadaBuys public tender discovery",scenario=True)
+            run(work,target="CanadaBuys public tender discovery", scout=True)
             write_details("Search requested. See main dashboard for results.")
         def run_spending():
             source=selected()
@@ -1071,7 +1098,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_spending(request,approved=True,halt_check=stop.is_set)
-            run(work,target="USAspending contractor research",scenario=True)
+            run(work,target="USAspending contractor research", scout=True)
             write_details("Research requested. See the dashboard for results.")
         def run_cf():
             source=selected()
@@ -1101,7 +1128,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_cf(request,approved=True,halt_check=stop.is_set)
-            run(work,target="UK Contracts Finder public release discovery",scenario=True)
+            run(work,target="UK Contracts Finder public release discovery", scout=True)
             write_details("Search requested. See main dashboard; original notice and terms require review.")
         def run_fx():
             source=selected()
@@ -1281,7 +1308,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 if halted is not False:
                     raise PermissionError("HALTED_OR_UNKNOWN")
                 return search_sam(query,key,approved=True,halt_check=stop.is_set)
-            run(work,target="SAM read-only notice discovery",scenario=True)
+            run(work,target="SAM read-only notice discovery", scout=True)
             result.configure(text="Search requested. See the main dashboard for results.")
         buttons=ttk.Frame(content)
         buttons.pack(before=settings, anchor="w", padx=15, pady=4)
@@ -1304,7 +1331,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 approved=approved,halt_check=stop.is_set,api_key=api_key)
         if council_blocked():
             raise PermissionError("Runtime changed before search.")
-        run(work,target="Capability discovery: "+row["source"]+" / "+plan["service_label"],scenario=True,
+        run(work,target="Capability discovery: "+row["source"]+" / "+plan["service_label"],
             discovery=dict(plan=plan,option_id=option_id,profile=profile))
         return True
     def discovery_window(*,smoke=False):
@@ -2746,7 +2773,7 @@ def main(*, data_directory=None, gui_smoke=False):
         atlas_window.destroy()
         atlas_path.unlink()
 
-        run(lambda *, halted: saved_report, target="Synthetic search result", scenario=True)
+        run(lambda *, halted: saved_report, target="Synthetic search result", scout=True)
         deadline = monotonic() + 20
         while future is not None:
             if monotonic() >= deadline:
@@ -3087,6 +3114,8 @@ if __name__ == "__main__":
         sys.exit(0)
     if "--self-test" in sys.argv:
         import tkinter
+        if not callable(tkinter.Tk):
+            raise RuntimeError("Tk desktop unavailable")
         result=demo()
         sys.exit(0 if len(result)==1 and result[0].screening.eligible_for_review else 1)
     main()

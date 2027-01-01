@@ -1,5 +1,9 @@
 # Nexus Exchange
 
+Before contacting a public source, manual Scout searches now
+[check archive space](docs/SCOUT_SEARCH_HISTORY.md#before-a-manual-search).
+If a search is held, review the storage message before trying again.
+
 For the complete Windows x64 review archive, extract everything and open
 `Start Exchange.cmd`. See [local AI and offline verification](docs/LOCAL_REVIEW.md).
 The Git checkout excludes model files and executable dependencies.

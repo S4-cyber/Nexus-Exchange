@@ -1,5 +1,22 @@
 # Capability search history and repeat hints
 
+## Before a manual search
+
+TED, Find a Tender, CanadaBuys, USAspending, Contracts Finder and SAM
+require space for a complete 75-observation batch before the desktop calls
+the provider. A capability search also needs one free search receipt.
+A full receipt history alone still allows direct manual searches.
+Offline scenarios, reference FX and SEC research use separate paths.
+
+If the dashboard says **Search not attempted**, check local storage and
+the archive counts. No quota was used for that attempt. Preserve the
+archive and its linked history. No records are evicted and there is no
+automatic retry. A successful count reserves no space. If capacity changes
+after contact, the transaction can still fail and provider quota may have
+been used. A halt before commit rolls back the new observations and receipt.
+
+## Capability receipts
+
 Base #90 7b891d4ff0ecc44d3fa81222e052f3e43f9170da passed both Python suites (783 tests) and full
 Windows verification (45649247055).
 

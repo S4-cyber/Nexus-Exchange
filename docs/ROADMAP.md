@@ -1,5 +1,13 @@
 # Nexus Exchange — Development Roadmap
 
+## Manual Scout searches
+
+E11, E12, E17 and E18 have new [capacity and halt checks](SCOUT_SEARCH_HISTORY.md#before-a-manual-search).
+The six manual sources and the capability planner now follow the hourly
+cycle's storage policy before using provider quota. Keep
+`tests/test_manual_search_capacity.py` in Windows review. The fixture
+uses a synthetic transport. Provider access and release acceptance remain open.
+
 ## Windows Scout review worker lifetime
 
 E16, E17, E37 and E38 have a [local worker lifecycle test](LOCAL_REVIEW.md#what-happens-when-a-windows-review-stops).
