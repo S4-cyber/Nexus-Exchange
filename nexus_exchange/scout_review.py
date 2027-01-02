@@ -6,14 +6,14 @@ from threading import Event
 
 from . import gguf_runtime as runtime
 from . import local_review
-from .checklist_store import context_for
+from .checklist_store import STATES, context_for
 from .cycle_history import latest
 from .cycle_journal import shortlist_digest
 from .discovery_history import receipt_snapshot
 from .event_store import read_projection
 from .lead_store import LeadStore, ResultChangedError
 from .owner_profile import ProfileStore
-from .research_queue import KNOWN, research_queue
+from .research_queue import KNOWN, next_check, research_queue
 from .review_contract import verified_review
 
 
@@ -107,6 +107,55 @@ def resolve_saved_notice(directory, initial, *, now, halted):
 def review_snapshot(lead):
     """Keep transient holds separate from the persistent owner notes key."""
     return context_for(lead), tuple(lead["blockers"])
+
+
+def require_review_snapshot(lead, expected):
+    """A new release may affect an old one even if its observation digest is unchanged."""
+    if review_snapshot(lead) != expected:
+        raise ResultChangedError("Notice, holds or profile changed. Reopen the checklist.")
+    return True
+
+
+_HOLD_LABELS = {
+    "LATER_UK_EVENT_IN_ARCHIVE": "Later UK release on file",
+    "AMBIGUOUS_UK_EVENT_IN_ARCHIVE": "Multiple latest UK releases",
+    "UK_PROCESS_IDENTITY_CONFLICT_IN_ARCHIVE": "Conflicting UK process IDs",
+    "UK_RELEASE_STATUS_CONFLICT_IN_ARCHIVE": "Conflicting UK statuses",
+    "REPORTED_DEADLINE_PASSED": "Reported deadline passed",
+    "REPORTED_DEADLINE_DATE_PASSED_OR_TODAY": "Deadline today or earlier",
+    "OBSERVATION_STALE": "Observation stale",
+    "OBSERVATION_IN_FUTURE": "Observation dated in the future",
+}
+
+
+def qualification_progress(lead, saved):
+    """Combine a validated checklist and current holds without exposing owner notes."""
+    context, holds = review_snapshot(lead)
+    flags = ("execution_eligible", "external_authority", "independent_verification_complete")
+    tasks = saved.get("tasks")
+    if (saved.get("context") != context or any(saved.get(flag) is not False for flag in flags)
+            or type(tasks) is not list or len(tasks) != len(lead["todo"])
+            or type(saved.get("total")) is not int or saved["total"] != len(tasks)):
+        raise ValueError("Checklist does not match this notice.")
+    groups: dict[str, list] = {state: [] for state in STATES}
+    for task, required in zip(tasks, lead["todo"]):
+        if (type(task) is not dict or task.get("independently_verified") is not False
+                or type(task.get("state")) is not str or task["state"] not in groups
+                or any(task.get(k) != required[k] for k in ("key", "instruction"))):
+            raise ValueError("Invalid qualification check.")
+        groups[task["state"]].append(required["key"])
+    counts = {key: len(items) for key, items in groups.items()}
+    if type(saved.get("evidence_noted")) is not int or saved["evidence_noted"] != counts["evidence_noted"]:
+        raise ValueError("Inconsistent checklist totals.")
+    outstanding = groups["needs_followup"] or groups["pending"]
+    lines = [f"{counts['pending']} pending   ·   {counts['needs_followup']} follow-up   ·   "
+             f"{counts['evidence_noted']} of {len(tasks)} noted   ·   Independent verification pending",
+             f"{len(holds)} holds   ·   {next_check(holds)}"]
+    alerts = [label for code, label in _HOLD_LABELS.items() if code in holds]
+    if alerts:
+        lines.append(" • ".join(alerts))
+    return dict(next_key=outstanding[0] if outstanding else None, text="\n".join(lines),
+                hold_count=len(holds), **counts, **dict.fromkeys(flags, False))
 
 
 class ReviewJob:

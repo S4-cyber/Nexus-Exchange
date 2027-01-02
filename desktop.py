@@ -238,7 +238,7 @@ def main(*, data_directory=None, gui_smoke=False):
 
     from nexus_exchange.scout_review import (
         ReviewJob, ReviewStrip, resolve_notice_details, resolve_receipt_notice, resolve_saved_notice,
-        resolve_selected_notice, review_snapshot,
+        resolve_selected_notice, review_snapshot, require_review_snapshot, qualification_progress,
     )
 
     executor = ThreadPoolExecutor(max_workers=1)
@@ -1488,25 +1488,26 @@ def main(*, data_directory=None, gui_smoke=False):
         load()
         return window
     def checklist_window(row,parent,*,smoke=False,previous=None,recheck=None):
-        initial=context_for(row)
+        expected = review_snapshot(row)
+        initial = expected[0]
         def current_notice():
-            if recheck is not None:
-                latest=recheck()
-                if context_for(latest)!=initial:
-                    raise ValueError("Observation or profile changed. Reopen the receipt.")
-                return latest
-            return resolve_saved_notice(directory, initial, now=datetime.now(timezone.utc),
-                                        halted=stop.is_set())
+            latest = recheck() if recheck is not None else resolve_saved_notice(
+                directory, initial, now=datetime.now(timezone.utc), halted=stop.is_set())
+            require_review_snapshot(latest, expected)
+            if stop.is_set() is not False:
+                raise PermissionError("Research stopped.")
+            return latest
 
         def current_context():
             current_notice()
             return initial
 
         def saved_holds():
-            latest = current_notice()
-            if latest["blockers"] != row["blockers"]:
-                raise ValueError("Notice holds changed")
-            return review_snapshot(latest)
+            return review_snapshot(current_notice())
+
+        def confirm_save():
+            current_notice()
+            return True
         current_context()
         if previous is None:
             window, content = open_workspace(parent, "Nexus Exchange | Persistent To Do", 1000, 720)
@@ -1525,8 +1526,8 @@ def main(*, data_directory=None, gui_smoke=False):
             wraplength=940).pack(pady=4)
         saved_review = add_review(content, saved_holds)
         saved_review.frame.pack(fill="x", padx=12, pady=4)
-        summary=ttk.Label(content)
-        summary.pack()
+        summary=ttk.Label(content, wraplength=920, justify="left")
+        summary.pack(fill="x", padx=12, pady=4)
         tree=ttk.Treeview(content,columns=("instruction","state"),show="headings",height=9)
         tree.heading("instruction",text="Required check")
         tree.heading("state",text="Owner review state")
@@ -1559,6 +1560,7 @@ def main(*, data_directory=None, gui_smoke=False):
                 reference.set(task["reference"])
         def populate(result,selected=None):
             nonlocal data
+            progress = qualification_progress(row, result)
             data=result
             tasks.clear()
             for item in tree.get_children():
@@ -1566,17 +1568,47 @@ def main(*, data_directory=None, gui_smoke=False):
             for task in result["tasks"]:
                 tasks[task["key"]]=task
                 tree.insert("","end",iid=task["key"],values=(task["instruction"],labels[task["state"]]))
-            summary.configure(text=f"{result['evidence_noted']} / {result['total']} evidence references noted — independent verification pending")
+            summary.configure(text=progress["text"])
+            next_button.configure(state="normal" if progress["next_key"] else "disabled")
             if tasks:
-                tree.selection_set(selected if selected in tasks else next(iter(tasks)))
+                tree.selection_set(selected if selected in tasks else progress["next_key"] or next(iter(tasks)))
                 select()
-        def reload():
+        def clear_checklist():
             nonlocal data
+            data = None
             saved_review.clear()
-            data=None
+            tasks.clear()
+            for item in tree.get_children():
+                tree.delete(item)
+            state.set(labels["pending"])
+            reference.set("")
+            instruction.configure(text="")
+            next_button.configure(state="disabled")
+            summary.configure(text="Review unavailable. Reopen this notice to check the current holds.")
+        def next_outstanding():
+            if data is None:
+                return
             try:
                 with ChecklistStore(directory / "scout-todo.sqlite3") as store:
-                    populate(store.load(current_context(),halted=stop.is_set()))
+                    fresh = store.load(current_context(), halted=stop.is_set())
+                if fresh["revision"] != data["revision"]:
+                    raise ResultChangedError("Notes changed.")
+                key = qualification_progress(row, fresh)["next_key"]
+                if key is not None:
+                    tree.selection_set(key)
+                    tree.see(key)
+                    select()
+                    message.configure(text="Follow-ups come first, then pending checks.")
+            except Exception:
+                clear_checklist()
+                message.configure(text="Review changed or stopped. Reload or reopen the notice.")
+        def reload():
+            selection = tree.selection()
+            clear_checklist()
+            try:
+                with ChecklistStore(directory / "scout-todo.sqlite3") as store:
+                    populate(store.load(current_context(),halted=stop.is_set()),
+                             selection[0] if selection else None)
                 message.configure(text="Local review notes loaded.")
             except Exception:
                 message.configure(text="Unable to load current context. Refresh Scout history or resume.")
@@ -1587,10 +1619,14 @@ def main(*, data_directory=None, gui_smoke=False):
             try:
                 with ChecklistStore(directory / "scout-todo.sqlite3") as store:
                     result=store.save(current_context(),selection[0],values[state.get()],reference.get(),
-                        now=datetime.now(timezone.utc),expected_revision=data["revision"],halted=stop.is_set())
+                        now=datetime.now(timezone.utc),expected_revision=data["revision"],halted=stop.is_set(),
+                        before_commit=confirm_save)
                 populate(result,selection[0])
                 message.configure(text="Saved locally. No commercial authority granted.")
-            except (ValueError,PermissionError) as exc:
+            except (ResultChangedError, PermissionError):
+                clear_checklist()
+                message.configure(text="Save blocked. Resume and reopen the notice to review current holds.")
+            except ValueError as exc:
                 message.configure(text=str(exc))
             except Exception:
                 message.configure(text="Save failed. Reload before retrying.")
@@ -1609,7 +1645,11 @@ def main(*, data_directory=None, gui_smoke=False):
                 reference.set(ref)
                 message.configure(text="File fingerprint created. Save selected task to retain it. Contents and path are not stored.")
                 return True
-            except (EvidenceError,PermissionError,ValueError):
+            except (ResultChangedError,PermissionError):
+                clear_checklist()
+                message.configure(text="Fingerprint blocked. Reopen the notice to review current holds.")
+                return False
+            except (EvidenceError,ValueError):
                 message.configure(text="File fingerprint unavailable, invalid or context changed. Reload and select a local file.")
                 return False
             except Exception:
@@ -1641,7 +1681,11 @@ def main(*, data_directory=None, gui_smoke=False):
                 message.configure(text=("Byte fingerprint matches saved reference." if result["byte_match"]
                     else "File differs from saved fingerprint.")+" Content accuracy, origin and authorization remain unverified.")
                 return result
-            except (EvidenceError,PermissionError,ValueError):
+            except (ResultChangedError,PermissionError):
+                clear_checklist()
+                message.configure(text="Check blocked. Reopen the notice to review current holds.")
+                return None
+            except (EvidenceError,ValueError):
                 message.configure(text="Check unavailable or evidence/context changed. Reload before retrying.")
                 return None
             except Exception:
@@ -1653,6 +1697,8 @@ def main(*, data_directory=None, gui_smoke=False):
         ttk.Button(buttons,text="Check saved fingerprint",command=check_evidence).pack(side="left",padx=5)
         ttk.Button(buttons,text="Save selected task",command=save).pack(side="left")
         ttk.Button(buttons,text="Reload",command=reload).pack(side="left",padx=8)
+        next_button = ttk.Button(buttons, text="Next outstanding", command=next_outstanding)
+        next_button.pack(side="left")
         tree.bind("<<TreeviewSelect>>",select)
         reload()
         if smoke:
@@ -1671,6 +1717,10 @@ def main(*, data_directory=None, gui_smoke=False):
             checked=check_evidence(synthetic)
             if checked is None or not checked["byte_match"] or checked["independently_verified"]:
                 raise RuntimeError("evidence GUI failed to compare saved fingerprint")
+            next_outstanding()
+            if (data is None or tree.selection() != (data["tasks"][1]["key"],)
+                    or "Independent verification pending" not in summary.cget("text")):
+                raise RuntimeError("checklist GUI failed to advance")
             synthetic.unlink()
         return window
     def ranked_matrix(initial_source=None,parent=None):

@@ -4,6 +4,10 @@ To follow up on a saved search, open **Review receipt** in the capability
 planner. Select **Open checklist** and enter the observation number to
 [review that edition locally](docs/SCOUT_RECEIPT_REVIEW.md#open-a-checklist).
 
+The [owner checklist](docs/PERSISTENT_TODO.md) shows current notice holds,
+pending checks and follow-ups. **Next outstanding** selects a follow-up
+before a pending item. A changed notice or hold can block a save.
+
 Before contacting a public source, manual Scout searches now
 [check archive space](docs/SCOUT_SEARCH_HISTORY.md#before-a-manual-search).
 If a search is held, review the storage message before trying again.

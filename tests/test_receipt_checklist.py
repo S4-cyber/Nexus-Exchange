@@ -96,3 +96,17 @@ class ReceiptChecklistTests(unittest.TestCase):
         with self.assertRaises(ResultChangedError):
             self.resolve()
         self.assertFalse(self.path.exists())
+
+    def test_a_new_edition_of_one_result_does_not_block_the_other(self):
+        newer = copy.deepcopy(self.response)
+        later = NOW + timedelta(minutes=1)
+        selected = self.resolve(0)
+        unchanged = self.resolve(1)
+        for item in newer["leads"]:
+            if item["notice_id"] == selected["notice_id"]:
+                item["retrieved_at"] = later.isoformat()
+        with LeadStore(self.path) as store:
+            store.record(newer, now=later, halted=False)
+        with self.assertRaises(ResultChangedError):
+            self.resolve(0, now=later)
+        self.assertEqual(self.resolve(1, now=later), unchanged)

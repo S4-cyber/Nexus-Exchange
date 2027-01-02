@@ -139,7 +139,8 @@ class ChecklistStore:
             total=len(tasks),independent_verification_complete=False,
             execution_eligible=False,external_authority=False)
 
-    def save(self,context,task_key,state,reference,*,now,expected_revision,halted=None):
+    def save(self,context,task_key,state,reference,*,now,expected_revision,halted=None,before_commit=None):
+        """Recheck an optional live notice guard after writing, while rollback is possible."""
         _permit(halted)
         context=_context(context)
         if type(task_key) is not str or task_key not in {k for k,_ in _definitions(context)}:
@@ -170,6 +171,8 @@ class ChecklistStore:
             self.db.execute("""INSERT INTO scout_checklists_v1 VALUES (?,?,?)
                 ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload,digest=excluded.digest""",
                 (scope,encoded,digest))
+            if before_commit is not None and before_commit() is not True:
+                raise PermissionError("Unable to confirm the current notice. Reopen the checklist.")
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:

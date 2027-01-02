@@ -1,5 +1,15 @@
 # Nexus Exchange — Development Roadmap
 
+## Qualification checklist and changing notices
+
+E07, E12, E14, E18, E21 and E31 include [outstanding checks](PERSISTENT_TODO.md)
+and rollback if the saved notice, profile or holds change before commit.
+Keep `tests/test_qualification_review.py` for same-process releases,
+time changes and rollback. `tests/test_receipt_checklist.py` also covers
+a second receipt item that remains current. The desktop self-test checks
+fingerprint selection after reload and explicit navigation. Independent
+qualification, provider freshness and release acceptance remain open.
+
 ## From a search receipt to owner review
 
 E12, E18, E31 and E38 now include [a guarded checklist handoff](SCOUT_RECEIPT_REVIEW.md#open-a-checklist).
