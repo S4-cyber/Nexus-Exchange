@@ -1,0 +1,61 @@
+name: Paired Windows offline review
+on:
+  push:
+    branches: [codex/v1-paired-check-20270102]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  paired:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          path: checks
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: S4-cyber/Nexus-Operative
+          ref: 2ac60d44f5ef3584ab55c356737e05869542cd4e
+          persist-credentials: false
+          path: operative
+      - name: Reuse the exact Exchange build from the same release pair
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: runtime
+          run-id: 53250799626
+          github-token: ${{ github.token }}
+          path: runtime
+      - name: Match both application trees, runtime and launchers before execution
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'Paired Nexus'
+          Expand-Archive -LiteralPath runtime/portable.zip -DestinationPath $folder
+          git -C operative -c core.autocrlf=false archive --format=zip --output="$env:RUNNER_TEMP/operative.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Missing Operative revision' }
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/operative.zip" -DestinationPath "$folder/Nexus-Operative"
+          Copy-Item "$folder/Nexus-Operative/tools/windows_review/*.cmd" -Destination $folder
+          Copy-Item 'checks/tools/windows_review/Check Windows.cmd' -Destination $folder
+          python -IB checks/tools/windows_review/paired_files.py "$folder" apps
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected package files' }
+          Push-Location "$folder/Nexus-Exchange"
+          & "$folder/runtime-win/python.exe" -E -s -B -X utf8 -m tools.install_review --model both --store "$folder/Nexus-models" --download
+          if ($LASTEXITCODE -ne 0) { throw 'Weight installation failed' }
+          Pop-Location
+          python -IB checks/tools/windows_review/paired_files.py "$folder" weights
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected shared model files' }
+      - name: Run the combined launcher and cancel competing local requests in both directions
+        shell: cmd
+        run: |
+          cd /d "%RUNNER_TEMP%\Paired Nexus"
+          if errorlevel 1 exit /b 1
+          set "PATH=%SystemRoot%\system32;%SystemRoot%"
+          set "HTTP_PROXY=http://127.0.0.1:9"
+          set "HTTPS_PROXY=http://127.0.0.1:9"
+          set "NO_PROXY=127.0.0.1,localhost"
+          call "Check Windows.cmd" --batch
+          if errorlevel 1 exit /b 1
+          "runtime-win\python.exe" -IB "%GITHUB_WORKSPACE%\checks\tools\windows_review\paired_workers.py" .
+          if errorlevel 1 exit /b 1
+          echo Paired Windows launch, contention and cleanup passed
