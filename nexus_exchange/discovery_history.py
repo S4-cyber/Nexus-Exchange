@@ -4,6 +4,7 @@ Stored atomically with the corresponding archive observations. No API key,
 raw provider report, personal profile, source text or automatic replay.
 Local hashes establish consistency, not authenticated search evidence.
 """
+from contextlib import contextmanager
 from datetime import date, timedelta
 import json
 import re
@@ -235,8 +236,8 @@ def read_history(db,*,now,limit=100,halted=None):
         raise ValueError("Invalid search history limit.")
     if db.in_transaction:
         raise ValueError("Search history requires an idle archive connection.")
-    rows=[]
-    cache={}
+    rows: list[dict]=[]
+    cache: dict[tuple[str, str, str], str]={}
     total=0
     db.execute("BEGIN")
     try:
@@ -268,6 +269,12 @@ def read_history(db,*,now,limit=100,halted=None):
 
 
 def review_receipt(db,task_id,expected_sha256,*,now,halted=None):
+    with receipt_snapshot(db,task_id,expected_sha256,now=now,halted=halted) as report:
+        return report
+
+
+@contextmanager
+def receipt_snapshot(db,task_id,expected_sha256,*,now,halted=None):
     """Inspect exact referenced observations and same-identity archive drift.
 
     All reads share one SQLite snapshot. The selected receipt must still
@@ -333,7 +340,7 @@ def review_receipt(db,task_id,expected_sha256,*,now,halted=None):
                 latest_observation_sha256=latest_digest,latest_state=state,
                 blockers=list(dict.fromkeys(reasons)),historical_only=True,
                 execution_eligible=False,external_authority=False))
-        return dict(format="nexus-scout-receipt-review-v1",task_id=task_id,
+        yield dict(format="nexus-scout-receipt-review-v1",task_id=task_id,
             receipt_sha256=digest,completed_at=stamp,observations=observations,
             evaluated_at=now.isoformat(timespec="microseconds"),truncated=value["truncated"],
             historical_only=True,local_archive_consistent=True,

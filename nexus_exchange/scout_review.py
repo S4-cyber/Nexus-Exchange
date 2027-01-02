@@ -9,6 +9,7 @@ from . import local_review
 from .checklist_store import context_for
 from .cycle_history import latest
 from .cycle_journal import shortlist_digest
+from .discovery_history import receipt_snapshot
 from .event_store import read_projection
 from .lead_store import LeadStore, ResultChangedError
 from .owner_profile import ProfileStore
@@ -46,6 +47,31 @@ def resolve_notice_details(directory, source, notice, *, now, halted, expected_d
     with _notice_stores(directory, halted) as (archive, profile):
         return archive.resolve_notice(source, notice, now=now, profile=profile,
                                       expected_observation_sha256=expected_digest, halted=halted)
+
+
+def resolve_receipt_notice(directory, report, index, *, now, halted):
+    """Recheck the receipt and project today's holds from one read-only snapshot."""
+    if (type(report) is not dict or report.get("format") != "nexus-scout-receipt-review-v1"
+            or type(report.get("observations")) is not list or type(index) is not int
+            or not 0 <= index < len(report["observations"])):
+        raise ValueError("Select a numbered receipt observation.")
+    selected = report["observations"][index]
+    with _notice_stores(directory, halted) as (archive, profile):
+        with receipt_snapshot(archive.db, report.get("task_id"), report.get("receipt_sha256"),
+                              now=now, halted=halted) as fresh:
+            observations = fresh["observations"]
+            if type(selected) is not dict or len(observations) != len(report["observations"]):
+                raise ResultChangedError("Receipt observations changed.")
+            current = observations[index]
+            # Age and deadline holds can change while the receipt remains open.
+            if (current["latest_state"] != "SAME_OBSERVATION" or
+                    any(selected.get(k) != v for k, v in current.items() if k != "blockers")):
+                raise ResultChangedError("Select the current edition from Scout history.")
+            lead = archive.resolve_notice(current["source"], current["notice_id"], now=now,
+                profile=profile, expected_observation_sha256=current["observation_sha256"], halted=halted)
+            if any(lead[k] != current[k] for k in ("key", "retrieved_at", "title", "source_url")):
+                raise ResultChangedError("Observation changed.")
+            return lead
 
 
 def resolve_brief_notice(directory, history, index, *, digest, pinned, now, halted):

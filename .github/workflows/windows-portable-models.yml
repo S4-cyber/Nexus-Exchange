@@ -1,7 +1,7 @@
 name: Windows portable model review
 on:
   push:
-    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness, codex/v1-review-limits-20261231, codex/v1-offline-restore-20261231, codex/v1-worker-lifetime-20270101, codex/v1-review-preflight-20270101]
+    branches: [codex/windows-portable-20261231, codex/v1-offline-readiness, codex/v1-review-limits-20261231, codex/v1-offline-restore-20261231, codex/v1-worker-lifetime-20270101, codex/v1-review-preflight-20270101, codex/v1-evidence-20270102]
 permissions:
   contents: read
 jobs:
@@ -53,6 +53,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Scout archive checks failed' }
           & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m unittest discover -s tests -p test_manual_search_capacity.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Manual search preflight failed' }
+          & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m unittest discover -s tests -p test_receipt_checklist.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Receipt checklist checks failed' }
+          $env:TCL_LIBRARY = "$folder\runtime-win\tcl\tcl8.6"
+          $env:TK_LIBRARY = "$folder\runtime-win\tcl\tk8.6"
+          & "$folder\runtime-win\python.exe" -E -s -B -X utf8 desktop.py --gui-self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop receipt rehearsal failed' }
+          Write-Host 'Windows desktop receipt rehearsal passed'
           python -B -m unittest discover -s tests -p test_gguf_runtime.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Worker resource checks failed' }
           & "$folder\runtime-win\python.exe" -E -s -B -X utf8 -m tools.install_review --model both --store "$folder\Nexus-models" --download

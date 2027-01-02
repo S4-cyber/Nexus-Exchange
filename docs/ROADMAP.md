@@ -1,5 +1,12 @@
 # Nexus Exchange — Development Roadmap
 
+## From a search receipt to owner review
+
+E12, E18, E31 and E38 now include [a guarded checklist handoff](SCOUT_RECEIPT_REVIEW.md#open-a-checklist).
+The desktop rehearsal covers selection, cancellation and view changes.
+Keep `tests/test_receipt_checklist.py` for archive, time and profile changes.
+Provider freshness, independent verification and formal acceptance remain open.
+
 ## Manual Scout searches
 
 E11, E12, E17 and E18 have new [capacity and halt checks](SCOUT_SEARCH_HISTORY.md#before-a-manual-search).

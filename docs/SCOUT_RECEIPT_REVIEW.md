@@ -110,3 +110,20 @@ checks and artifact upload (runs 45746144597, 45746144735). Full local
 checkout DNS failed; new hosted tests and independent review pending.
 No provider calls, actual inference, dependency additions, authority or
 spending; no Operative writes. Formal accepted gates remain 0/42.
+
+## Open a checklist
+
+1. In the capability search planner, choose **Review receipt** and enter a receipt number.
+2. Find an observation marked `SAME_OBSERVATION`. This means it matches the
+   latest local edition for that source and key. It can still be stale or past deadline.
+3. Choose **Open checklist** and enter the observation number. Cancel to keep
+   reading. Switching views clears the selection.
+
+The planner reads existing archives and settings without initializing their schemas.
+The checklist checks the receipt digest, the selected edition and its latest
+local match in a single read transaction. It uses current owner preferences
+and recalculates holds. Loading, saving and local review repeat the check.
+If the notice or profile changes, reopen the receipt or use Scout history.
+Older and future editions remain view-only. No search, outreach or bid starts.
+The existing To Do store keeps notes under the same notice and profile key
+whether opened from a receipt or Scout history.

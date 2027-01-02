@@ -56,7 +56,7 @@ def load_profile(directory,*,halt_check):
     path=Path(directory)/"owner-profile.sqlite3"
     if not path.exists():
         raise NoSavedProfile("Save a declared owner profile before planning searches.")
-    with ProfileStore(path) as store:
+    with ProfileStore.open_read_only(path.absolute()) as store:
         profile=store.load(halted=False)
     _live(halt_check)
     if profile is None:
@@ -239,7 +239,8 @@ def option_text(plan,row):
         "A search is not a buyer requirement, eligibility, authority or income. No automatic search."])
 
 
-def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edit_profile=None,smoke=False):
+def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edit_profile=None,
+                          open_checklist=None,smoke=False):
     """Show one local plan; only an explicit current row may be launched."""
     import tkinter as tk
     from tkinter import ttk, messagebox, simpledialog
@@ -270,12 +271,16 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
     output=ScrolledText(content,height=11,wrap="word",state="disabled")
     output.pack(fill="both",expand=True,padx=12,pady=6)
     plan=None
-    rows={}
-    search_history={"rows":[]}
+    rows: dict[str, dict]={}
+    search_history: dict={"rows":[]}
     performance=None
-    priorities={}
+    priorities: dict[str, dict]={}
+    displayed_receipt: dict | None=None
 
     def write(value):
+        nonlocal displayed_receipt
+        displayed_receipt=None
+        checklist_button.configure(state="disabled")
         output.configure(state="normal");output.delete("1.0","end")
         output.insert("end",value);output.configure(state="disabled")
 
@@ -324,7 +329,7 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
             archive=Path(directory)/"scout-leads.sqlite3"
             search_history=empty_history(now)
             if archive.is_file():
-                with LeadStore(archive) as store:
+                with LeadStore.open_read_only(archive.absolute()) as store:
                     search_history=store.search_history(now=now,halted=halt_check())
             performance=analyze(profile,plan,search_history,now=now,halted=halt_check())
             original={row["option_id"]:row for row in plan["options"]}
@@ -382,7 +387,7 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
             if not archive.is_file():
                 write("No completed capability-search receipts yet.")
                 return
-            with LeadStore(archive) as store:
+            with LeadStore.open_read_only(archive.absolute()) as store:
                 history=store.search_history(now=datetime.now(timezone.utc),halted=halt_check())
             lines=["COMPLETED CAPABILITY SEARCHES — historical only",
                    "Showing "+str(history["returned"])+" of "+str(history["total"])+
@@ -402,6 +407,7 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
 
 
     def show_receipt(choose_index=None):
+        nonlocal displayed_receipt
         try:
             if blocked_check() is not False or halt_check() is not False:
                 raise PermissionError("Local research unavailable.")
@@ -409,7 +415,7 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
             if not archive.is_file():
                 write("No completed capability-search receipts yet.")
                 return
-            with LeadStore(archive) as store:
+            with LeadStore.open_read_only(archive.absolute()) as store:
                 history=store.search_history(now=datetime.now(timezone.utc),halted=halt_check())
             if not history["rows"]:
                 write("No completed capability-search receipts yet.")
@@ -429,14 +435,42 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
             if blocked_check() is not False or halt_check() is not False or not archive.is_file():
                 raise PermissionError("Local research unavailable.")
             item=history["rows"][index-1]
-            with LeadStore(archive) as store:
+            with LeadStore.open_read_only(archive.absolute()) as store:
                 report=review_receipt(store.db,item["task_id"],item["receipt_sha256"],
                                       now=datetime.now(timezone.utc),halted=halt_check())
             if blocked_check() is not False or halt_check() is not False:
                 raise PermissionError("Local research unavailable.")
-            write(receipt_review_text(report))
+            write(receipt_review_text(report)+"\nOnly SAME_OBSERVATION entries can open a local checklist.")
+            if open_checklist is not None and any(
+                    entry["latest_state"]=="SAME_OBSERVATION" for entry in report["observations"]):
+                displayed_receipt=report
+                checklist_button.configure(state="normal")
         except (ValueError,PermissionError,OSError,sqlite3.Error):
             write("Receipt review unavailable. The selection may be legacy, changed, future-dated, or inconsistent.")
+
+    def open_receipt_checklist(choose_index=None):
+        report=displayed_receipt
+        if report is None or open_checklist is None:
+            return None
+        try:
+            if blocked_check() is not False or halt_check() is not False:
+                raise PermissionError("Research unavailable.")
+            selector=simpledialog.askinteger if choose_index is None else choose_index
+            observations=report["observations"]
+            count=len(observations)
+            number=selector("Open checklist","Enter the number of a current observation.",
+                            minvalue=1,maxvalue=count,parent=window)
+            if number is None or report is not displayed_receipt:
+                return None
+            if (type(number) is not int or not 1<=number<=count or
+                    observations[number-1]["latest_state"]!="SAME_OBSERVATION"):
+                raise ValueError("Select a current observation.")
+            if blocked_check() is not False or halt_check() is not False:
+                raise PermissionError("Research unavailable.")
+            return open_checklist(report,number-1)
+        except (ValueError,PermissionError,OSError,sqlite3.Error):
+            write("Checklist unavailable. Reopen the receipt when idle or select a current notice in Scout history.")
+            return None
 
     def show_performance():
         if performance is None or halt_check() is not False or blocked_check() is not False:
@@ -453,6 +487,8 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
         ttk.Button(history_controls,text="Search settings",command=open_settings).pack(side="left",padx=4)
     ttk.Button(history_controls,text="Search history",command=show_history).pack(side="left",padx=4)
     ttk.Button(history_controls,text="Review receipt",command=show_receipt).pack(side="left",padx=4)
+    checklist_button=ttk.Button(history_controls,text="Open checklist",command=open_receipt_checklist,state="disabled")
+    checklist_button.pack(side="left",padx=4)
     ttk.Button(history_controls,text="Search performance",command=show_performance).pack(side="left",padx=4)
     tree.bind("<<TreeviewSelect>>",display,add="+")
     chooser.bind("<<ComboboxSelected>>",lambda _event:refresh(),add="+")
@@ -483,7 +519,17 @@ def open_discovery_window(parent,*,directory,halt_check,blocked_check,launch,edi
                 or "SAME_OBSERVATION" not in reviewed
                 or "HISTORICAL_OBSERVATION_REVALIDATION_REQUIRED" not in reviewed):
             raise RuntimeError("Capability discovery GUI exact receipt review missing")
+        if open_checklist is not None:
+            if (str(checklist_button.cget("state"))!="normal" or
+                    open_receipt_checklist(choose_index=lambda *a,**kw:None) is not None):
+                raise RuntimeError("Receipt checklist selection or cancellation failed")
+            child=open_receipt_checklist(choose_index=lambda *a,**kw:1)
+            if child is None or not child.winfo_exists():
+                raise RuntimeError("Receipt did not open the matching checklist")
+            child.destroy()
         show_receipt(choose_index=lambda *args,**kwargs:0)
+        if str(checklist_button.cget("state"))!="disabled" or displayed_receipt is not None:
+            raise RuntimeError("Receipt selection survived a view change")
         if "Receipt review unavailable" not in output.get("1.0","end"):
             raise RuntimeError("Capability discovery GUI accepted an invalid receipt selection")
         show_performance()

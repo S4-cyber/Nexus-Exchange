@@ -237,7 +237,8 @@ def main(*, data_directory=None, gui_smoke=False):
     from weakref import WeakSet
 
     from nexus_exchange.scout_review import (
-        ReviewJob, ReviewStrip, resolve_notice_details, resolve_saved_notice, resolve_selected_notice, review_snapshot,
+        ReviewJob, ReviewStrip, resolve_notice_details, resolve_receipt_notice, resolve_saved_notice,
+        resolve_selected_notice, review_snapshot,
     )
 
     executor = ThreadPoolExecutor(max_workers=1)
@@ -1335,7 +1336,15 @@ def main(*, data_directory=None, gui_smoke=False):
             discovery=dict(plan=plan,option_id=option_id,profile=profile))
         return True
     def discovery_window(*,smoke=False):
+        def receipt_checklist(report,index):
+            def resolve():
+                if council_blocked() is not False:
+                    raise PermissionError("Research unavailable.")
+                return resolve_receipt_notice(directory,report,index,now=datetime.now(timezone.utc),
+                                              halted=stop.is_set())
+            return checklist_window(resolve(),root,recheck=resolve)
         return open_discovery_window(root,directory=directory,halt_check=stop.is_set,
+            open_checklist=receipt_checklist,
             blocked_check=council_blocked,launch=planned_discovery,edit_profile=owner_profile_window,smoke=smoke)
     def owner_profile_window(*, parent=root, on_changed=None):
         window, content = open_workspace(parent, "Nexus Exchange | Search settings", 720, 490)
@@ -1478,9 +1487,14 @@ def main(*, data_directory=None, gui_smoke=False):
         ttk.Button(buttons, text="Use public presets", command=use_public_presets).pack(side="left", padx=4)
         load()
         return window
-    def checklist_window(row,parent,*,smoke=False,previous=None):
+    def checklist_window(row,parent,*,smoke=False,previous=None,recheck=None):
         initial=context_for(row)
         def current_notice():
+            if recheck is not None:
+                latest=recheck()
+                if context_for(latest)!=initial:
+                    raise ValueError("Observation or profile changed. Reopen the receipt.")
+                return latest
             return resolve_saved_notice(directory, initial, now=datetime.now(timezone.utc),
                                         halted=stop.is_set())
 
